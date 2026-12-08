@@ -5621,6 +5621,16 @@
         }
       }
     },
+    "L’Esclop has no permission to read this file.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’Esclop no té permís per llegir aquest fitxer."
+          }
+        }
+      }
+    },
     "L’Esclop has no permission to write in that folder.": {
       "localizations": {
         "ca": {
