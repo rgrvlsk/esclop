@@ -154,10 +154,10 @@ import Testing
         try Data([1]).write(to: source)
         defer { try? FileManager.default.removeItem(at: source) }
         let refused = card(.failed(CardPresentation.message(for: EsclopError.notPermitted(EsclopError.noReadPermission))), source: source)
-        refused.readAccess = .appData(appName: "Telegram")
+        refused.readAccess = .appData(appName: "Telegram", bundleID: "ru.keepcoder.Telegram")
         #expect(refused.presentation.actions.first == .grantAccess)
         #expect(try render(object(refused), name: "result-no-read-permission", scheme: scheme).width == Metrics.thumbnailWidth)
-        for (name, access) in [("access-guide-app-data", ReadAccess.appData(appName: "Telegram")), ("access-guide-folder", .downloads)] {
+        for (name, access) in [("access-guide-app-data", ReadAccess.appData(appName: "Telegram", bundleID: "ru.keepcoder.Telegram")), ("access-guide-folder", .downloads)] {
             let size = try render(AccessGuideView(access: access, row: "L'Esclop.app") {}, name: name, scheme: scheme)
             #expect(size == CGSize(width: AccessGuidePanel.size.width, height: AccessGuidePanel.size.height), "\(name) is the panel's size")
         }

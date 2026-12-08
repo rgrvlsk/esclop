@@ -23,8 +23,8 @@ import Testing
         let names = ["ru.keepcoder.Telegram": "Telegram"]
         func needed(_ url: URL) -> ReadAccess? { ReadAccess.needed(for: url, home: home) { names[$0] } }
 
-        #expect(needed(try file("Library/Containers/ru.keepcoder.Telegram/Data/tmp/photo.jpg", in: home)) == .appData(appName: "Telegram"))
-        #expect(needed(try file("Library/Containers/com.example.gone/Data/a.png", in: home)) == .appData(appName: "com.example.gone"), "an app no longer installed goes by its bundle id")
+        #expect(needed(try file("Library/Containers/ru.keepcoder.Telegram/Data/tmp/photo.jpg", in: home)) == .appData(appName: "Telegram", bundleID: "ru.keepcoder.Telegram"))
+        #expect(needed(try file("Library/Containers/com.example.gone/Data/a.png", in: home)) == .appData(appName: "com.example.gone", bundleID: "com.example.gone"), "an app no longer installed goes by its bundle id")
         #expect(needed(try file("Desktop/shots/a.png", in: home)) == .desktop)
         #expect(needed(try file("Documents/a.png", in: home)) == .documents)
         #expect(needed(try file("Downloads/a.png", in: home)) == .downloads)

@@ -13,7 +13,7 @@ import Foundation
 public enum ReadAccess: Equatable, Sendable {
     case desktop, documents, downloads, removableVolumes, networkVolumes
     /// Files another app keeps in its container, under that app's name.
-    case appData(appName: String)
+    case appData(appName: String, bundleID: String)
 
     /// The switch's label, in System Settings' own words.
     public var switchName: String {
@@ -23,7 +23,7 @@ public enum ReadAccess: Equatable, Sendable {
         case .downloads: return Strings.text("Downloads")
         case .removableVolumes: return Strings.text("Removable Volumes")
         case .networkVolumes: return Strings.text("Network Volumes")
-        case let .appData(name): return name
+        case let .appData(name, _): return name
         }
     }
 
@@ -42,7 +42,7 @@ public enum ReadAccess: Equatable, Sendable {
             return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : nil
         }
         if let rest = inside(Paths.appContainers(in: home)), let bundleID = rest.split(separator: "/").first.map(String.init) {
-            return .appData(appName: appName(bundleID) ?? bundleID)
+            return .appData(appName: appName(bundleID) ?? bundleID, bundleID: bundleID)
         }
         if inside(home.appendingPathComponent("Desktop")) != nil { return .desktop }
         if inside(home.appendingPathComponent("Documents")) != nil { return .documents }

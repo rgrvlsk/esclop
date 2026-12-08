@@ -9,6 +9,7 @@
 
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class AccessGuidePanel {
@@ -139,27 +140,23 @@ struct AccessGuideView: View {
     @State private var nudge = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 48, height: 48)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(Ink.warm)
-                        .offset(y: nudge ? -3 : 1)
-                        .accessibilityHidden(true)
-                    Text(Strings.text("Let L’Esclop read the file"))
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Ink.text)
-                }
-                step(1, Strings.format("In the list above, open “%@”.", row))
-                step(2, Strings.format("Turn on “%@”. L’Esclop then tries again by itself.", access.switchName))
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Ink.warm)
+                    .offset(y: nudge ? -3 : 1)
+                    .accessibilityHidden(true)
+                Text(Strings.text("Let L’Esclop read the file"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Ink.text)
             }
-            Spacer(minLength: 0)
+            // Each row as System Settings shows it: the icon, then the name.
+            step(1, Strings.text("In the list above, open"), icon: NSImage(named: NSImage.applicationIconName) ?? NSImage(), name: row)
+            step(2, Strings.text("Turn on"), icon: Self.icon(for: access), name: access.switchName)
+            Text(Strings.text("L’Esclop then tries again by itself."))
+                .font(.system(size: 11))
+                .foregroundStyle(Ink.secondary)
         }
         .padding(.leading, 18)
         .padding(.trailing, 30)
@@ -183,15 +180,39 @@ struct AccessGuideView: View {
         }
     }
 
-    private func step(_ number: Int, _ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+    private func step(_ number: Int, _ text: String, icon: NSImage, name: String) -> some View {
+        HStack(spacing: 6) {
             Text("\(number).")
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Ink.secondary)
             Text(text)
                 .font(.system(size: 12))
                 .foregroundStyle(Ink.text)
-                .fixedSize(horizontal: false, vertical: true)
+            // Drawn at its size: a whole icon family (up to 1024 px) can wash out the rendering.
+            Image(nsImage: NSImage(size: NSSize(width: 20, height: 20), flipped: false) { icon.draw(in: $0); return true })
+                .accessibilityHidden(true)
+            Text(name)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Ink.text)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(number). \(text) \(name)")
+    }
+
+    /// The icon System Settings shows beside the switch: the app's, the folder's, a drive's.
+    static func icon(for access: ReadAccess) -> NSImage {
+        let workspace = NSWorkspace.shared
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        switch access {
+        case .desktop: return workspace.icon(forFile: home.appendingPathComponent("Desktop").path)
+        case .documents: return workspace.icon(forFile: home.appendingPathComponent("Documents").path)
+        case .downloads: return workspace.icon(forFile: home.appendingPathComponent("Downloads").path)
+        case .removableVolumes: return NSImage(systemSymbolName: "externaldrive", accessibilityDescription: nil) ?? NSImage()
+        case .networkVolumes: return NSImage(systemSymbolName: "network", accessibilityDescription: nil) ?? NSImage()
+        case let .appData(_, bundleID):
+            return workspace.urlForApplication(withBundleIdentifier: bundleID).map { workspace.icon(forFile: $0.path) }
+                ?? workspace.icon(for: .application)
         }
     }
 }

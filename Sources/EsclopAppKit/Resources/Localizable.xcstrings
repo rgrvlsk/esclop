@@ -5131,12 +5131,12 @@
         }
       }
     },
-    "In the list above, open “%@”.": {
+    "In the list above, open": {
       "localizations": {
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "A la llista de dalt, obre «%@»."
+            "value": "A la llista de dalt, obre"
           }
         }
       }
@@ -5747,6 +5747,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Configuració de L’Esclop"
+          }
+        }
+      }
+    },
+    "L’Esclop then tries again by itself.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Després L’Esclop ho torna a provar tot sol."
           }
         }
       }
@@ -9371,12 +9381,12 @@
         }
       }
     },
-    "Turn on “%@”. L’Esclop then tries again by itself.": {
+    "Turn on": {
       "localizations": {
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "Activa «%@». Després L’Esclop ho torna a provar tot sol."
+            "value": "Activa"
           }
         }
       }
