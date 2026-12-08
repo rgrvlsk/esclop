@@ -442,6 +442,32 @@ import UniformTypeIdentifiers
         #expect(board.string(forType: .string) == png.path)
     }
 
+    @Test func pixelsStandInForAFileSealedInAnAppsContainer() throws {
+        // As Telegram copies a photo: its file in Telegram's container, which macOS does not let
+        // L'Esclop open, and its TIFF pixels on a second item.
+        let board = pasteboard()
+        defer { board.releaseGlobally() }
+        let containers = try Harness.folder()
+        let photo = containers.appendingPathComponent("ru.keepcoder.Telegram/Data/tmp/photo.jpg")
+        try FileManager.default.createDirectory(at: photo.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([0xFF, 0xD8, 0xFF]).write(to: photo)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: photo.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: photo.path) }
+        let pixels = NSPasteboardItem()
+        pixels.setData(Data([0x4D, 0x4D, 0x00, 0x2A]), forType: .tiff)
+        board.clearContents()
+        board.writeObjects([photo as NSURL, pixels])
+
+        let content = Clipboard.read(board, containers: containers)
+        guard case let .image(_, type) = content else {
+            Issue.record("expected the copied pixels, got \(content)")
+            return
+        }
+        #expect(type == .tiff)
+        // Outside an app's container, the file stays the copy even when it can't be read.
+        #expect(Clipboard.read(board, containers: containers.appendingPathComponent("elsewhere")) == .files([photo.standardizedFileURL]))
+    }
+
     @Test func imageDataIsSavedToAFile() throws {
         let board = pasteboard()
         defer { board.releaseGlobally() }

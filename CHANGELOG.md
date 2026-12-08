@@ -311,6 +311,8 @@ Mac's own encoders.
   button is Stop. The detail shows the whole picture, never a crop.
 
 ### Fixed
+- A photo copied in Telegram is optimised from its copied pixels. It used to fail as a damaged
+  file: Telegram copies its file from its own container, which macOS does not let L'Esclop open.
 - Undo puts back the original of that exact result, also when the file was optimised again
   later or Recent was cleared. Restoring no longer loses work: a file changed since, and a
   converted copy, go to the Trash instead of being overwritten. A failed restore no longer
