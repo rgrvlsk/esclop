@@ -57,6 +57,9 @@ public enum ReadAccess: Equatable, Sendable {
 
     /// Whether the file's own permissions let this user read it, so that only macOS stands in the
     /// way. A file another user keeps to themselves stays unreadable whatever the switches say.
+    // ponytail: owner and other bits only. A file readable only through its group or an ACL gets
+    // the plain permission message without Grant Access…; check group membership and ACLs if one
+    // is reported.
     static func openToUser(_ file: URL) -> Bool {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
               let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue

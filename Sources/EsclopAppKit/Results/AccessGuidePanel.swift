@@ -21,6 +21,13 @@ final class AccessGuidePanel {
     private var sawSettings = false
     private var shownAt = Date()
     private var checkedAt = Date.distantPast
+    /// System Settings' window as last looked up, and the timer ticks since `show`.
+    private var settingsFrame: NSRect?
+    private var ticks = 0
+    /// Where the window list is read: it waits on the window server, 5 to 10 ms a time with 60
+    /// windows on screen, which the main thread would spend 60 times a second.
+    private let lookups = DispatchQueue(label: "dev.esclop.access-guide")
+    private var lookingUp = false
     private var granted: () -> Bool = { false }
     private var onGranted: () -> Void = {}
 
@@ -47,6 +54,9 @@ final class AccessGuidePanel {
         sawSettings = false
         shownAt = Date()
         checkedAt = Date()
+        ticks = 0
+        settingsFrame = nil
+        lookUp()
         // Invisible until it docks, so it never shows away from System Settings.
         panel.alphaValue = 0
         panel.orderFrontRegardless()
@@ -64,6 +74,9 @@ final class AccessGuidePanel {
     }
 
     private func tick() {
+        // Look System Settings up 10 times a second and glide toward it at 60.
+        ticks += 1
+        if ticks % 6 == 0 { lookUp() }
         dock()
         guard panel != nil, Date().timeIntervalSince(checkedAt) >= 1 else { return }
         checkedAt = Date()
@@ -75,7 +88,7 @@ final class AccessGuidePanel {
 
     private func dock() {
         guard let panel else { return }
-        guard let frame = Self.systemSettingsFrame() else {
+        guard let frame = settingsFrame else {
             // Closed after it appeared, or never opened: nothing to dock to.
             if sawSettings || Date().timeIntervalSince(shownAt) > 15 { close() }
             return
@@ -105,23 +118,43 @@ final class AccessGuidePanel {
         panel.setFrameOrigin(NSPoint(x: current.x + dx * 0.25, y: current.y + dy * 0.25))
     }
 
-    /// The largest normal-layer System Settings window, in Cocoa coordinates. Window bounds and
-    /// owners need no Screen Recording permission; only titles and contents would.
-    private static func systemSettingsFrame() -> NSRect? {
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
-        let mainHeight = NSScreen.screens.first?.frame.height ?? 0
+    /// Reads System Settings' window on `lookups` and keeps it as `settingsFrame`, one read at a time.
+    private func lookUp() {
+        guard !lookingUp else { return }
+        lookingUp = true
+        lookups.async {
+            let window = Self.systemSettingsWindow()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let guide = AccessGuidePanel.shared
+                    guide.lookingUp = false
+                    let mainHeight = NSScreen.screens.first?.frame.height ?? 0
+                    guide.settingsFrame = window.map { NSRect(x: $0.minX, y: mainHeight - $0.maxY, width: $0.width, height: $0.height) }
+                }
+            }
+        }
+    }
+
+    /// The largest normal-layer System Settings window, in the window server's coordinates (top
+    /// left). Window bounds and owners need no Screen Recording permission; only titles and
+    /// contents would.
+    nonisolated private static func systemSettingsWindow() -> CGRect? {
+        // One lookup for System Settings, not one per window (each costs about 0.1 ms).
+        let settings = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").map(\.processIdentifier))
+        guard !settings.isEmpty,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
         let frames = windows.compactMap { window -> CGRect? in
             guard window[kCGWindowLayer as String] as? Int == 0,
                   let pid = window[kCGWindowOwnerPID as String] as? pid_t,
-                  NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.systempreferences",
+                  settings.contains(pid),
                   let bounds = window[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
                   rect.width > 200, rect.height > 200
             else { return nil }
             return rect
         }
-        guard let rect = frames.max(by: { $0.width * $0.height < $1.width * $1.height }) else { return nil }
-        return NSRect(x: rect.minX, y: mainHeight - rect.maxY, width: rect.width, height: rect.height)
+        return frames.max(by: { $0.width * $0.height < $1.width * $1.height })
     }
 }
 
@@ -231,5 +264,11 @@ extension AppModel {
             let waiting = cards.filter { $0.readAccess == access && $0.failure == .optimise }
             waiting.forEach { self.perform(.retry, on: $0) }
         }
+        // The guide never takes focus, so VoiceOver hears its steps here.
+        Self.postAnnouncement([
+            Strings.text("Let L’Esclop read the file"),
+            "\(Strings.text("In the list above, open")) \(Bundle.main.bundleURL.lastPathComponent)",
+            "\(Strings.text("Turn on")) \(access.switchName)",
+        ].joined(separator: ". "))
     }
 }

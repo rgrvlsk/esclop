@@ -466,6 +466,17 @@ import UniformTypeIdentifiers
         #expect(type == .tiff)
         // Outside an app's container, the file stays the copy even when it can't be read.
         #expect(Clipboard.read(board, containers: containers.appendingPathComponent("elsewhere")) == .files([photo.standardizedFileURL]))
+
+        // A sealed video stays the copy too: the pixels next to it are its preview.
+        let video = photo.deletingLastPathComponent().appendingPathComponent("clip.mp4")
+        try Data([0]).write(to: video)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: video.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: video.path) }
+        let preview = NSPasteboardItem()
+        preview.setData(Data([0x4D, 0x4D, 0x00, 0x2A]), forType: .tiff)
+        board.clearContents()
+        board.writeObjects([video as NSURL, preview])
+        #expect(Clipboard.read(board, containers: containers) == .files([video.standardizedFileURL]))
     }
 
     @Test func imageDataIsSavedToAFile() throws {

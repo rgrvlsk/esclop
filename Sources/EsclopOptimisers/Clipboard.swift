@@ -54,10 +54,13 @@ public enum Clipboard {
             .map(\.standardizedFileURL)
         // A sandboxed app can copy a file from its own container, which macOS keeps L'Esclop out
         // of: Telegram copies a photo as its file in there plus its TIFF pixels. Copied pixels
-        // stand in only for such files. Elsewhere an unreadable file stays the copy (and fails),
-        // as the pixels next to it need not be the file's.
-        let sealed = !urls.isEmpty && urls.allSatisfy {
-            $0.path.hasPrefix(containers.standardizedFileURL.path + "/") && !FileManager.default.isReadableFile(atPath: $0.path)
+        // stand in only for one such image: next to a video or a document they are its preview,
+        // and several files share one picture. Anything else stays the copy (and fails), as the
+        // pixels next to it need not be the file's.
+        let sealed = urls.count == 1 && urls.allSatisfy {
+            $0.path.hasPrefix(containers.standardizedFileURL.path + "/")
+                && UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true
+                && !FileManager.default.isReadableFile(atPath: $0.path)
         }
         if !urls.isEmpty, !sealed { return .files(urls) }
         for (type, utType) in imageTypes {
