@@ -515,14 +515,37 @@ final class Flag: @unchecked Sendable {
     }
 
     /// W3: when FSEvents refuses the stream, nothing claims to be watched.
-    @Test func aStreamThatCannotStartIsNotWatching() throws {
+    @Test func aStreamThatCannotStartIsNotWatching() async throws {
         let tooLong = "/" + Array(repeating: "x", count: 600).joined(separator: "/")
         let rig = try Rig(alsoWatching: [tooLong])
-        #expect(rig.folders.isWatching == false)
+        #expect(await eventually { rig.folders.isWatching == false })
         #expect(rig.folders.statuses[WatchPlan.canonical(rig.folder.path)] == .notWatching)
         #expect(rig.harness.model.watchedFolderCount == 0)
         #expect(FolderRow.problem(.notWatching) != nil, "the Settings row says so")
-        #expect(FolderWatcher { _, _ in }.start([URL(fileURLWithPath: tooLong)]) == false)
+        let started = await withCheckedContinuation { done in
+            FolderWatcher { _, _ in }.start([URL(fileURLWithPath: tooLong)]) { done.resume(returning: $0) }
+        }
+        #expect(started == false)
+    }
+
+    /// W5: making the stream can wait. The root watch opens each folder, and macOS holds that
+    /// open while it asks about Desktop, Documents or Downloads; a FIFO holds it the same way until
+    /// a writer comes. Starting returns at once, and a file that lands meanwhile is not missed.
+    @Test(.timeLimit(.minutes(1))) func aStreamThatWaitsToBeMadeHoldsNothingUp() async throws {
+        let parent = TempDir()
+        let pipe = parent.url.appendingPathComponent("pipe")
+        #expect(mkfifo(pipe.path, 0o600) == 0)
+        let rig = try Rig(alsoWatching: [pipe.path])
+        #expect(rig.folders.isWatching)
+        _ = rig.land("while-waiting.png")
+        try await Task.sleep(for: .milliseconds(500))
+        // The writer lets FSEvents' open of the FIFO return, and the stream is made.
+        let writer = open(pipe.path, O_WRONLY | O_NONBLOCK)
+        defer { close(writer) }
+        #expect(writer >= 0)
+        #expect(await eventually { rig.harness.model.recent.count == 1 }, "the file that landed while it waited")
+        #expect(rig.harness.model.recent.first?.source.lastPathComponent == "while-waiting.png")
+        rig.folders.stop()
     }
 
     /// W4: events for a file that is already on its way, while its job runs, start nothing more.

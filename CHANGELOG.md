@@ -408,6 +408,9 @@ Mac's own encoders.
 - Turning "Strip metadata" off in a file's options now keeps its metadata while the setting is
   on. A request's `stripMetadata` is now optional: `true` strips, `false` keeps, and leaving it
   out follows the setting.
+- L'Esclop no longer freezes at launch while macOS asks for access to a watched Desktop,
+  Documents or Downloads folder. A file that lands there while macOS asks is optimised once
+  access is given.
 
 ### Removed
 - The dimmed glyph while paused: the menu bar panel says "Paused · Resume" instead.
