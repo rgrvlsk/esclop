@@ -55,6 +55,9 @@ public final class ResultCard: Identifiable {
     public var optionsTab: OptionsTab = .optimise
     /// Where Save put a copy of a copied image; Show in Finder shows it from then on.
     public var savedCopy: URL?
+    /// The switch in Files & Folders that would let L'Esclop read the file, when it failed for
+    /// want of it (`ReadAccess.needed`).
+    public var readAccess: ReadAccess?
     /// What optimising took from the picture's metadata, worked out when the detail opens
     /// (`RemovedMetadata`). Empty until then, and for anything but a picture.
     public var removedMetadata: [MetadataKind] = []

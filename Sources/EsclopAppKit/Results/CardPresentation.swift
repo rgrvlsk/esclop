@@ -22,6 +22,9 @@ public struct CardPresentation: Equatable, Sendable {
         case openDetail
         case closeDetail
         case retry
+        /// A file macOS keeps L'Esclop from reading: opens Files & Folders with the guide that
+        /// names the switch (`ReadAccess`, `AccessGuidePanel`).
+        case grantAccess
         case reveal
         case copy
         case dismiss
@@ -65,6 +68,7 @@ public struct CardPresentation: Equatable, Sendable {
             case .openDetail: return Strings.text("Show details")
             case .closeDetail: return Strings.text("Hide details")
             case .retry: return Strings.text("Retry")
+            case .grantAccess: return Strings.text("Grant Access…")
             case .reveal: return Strings.text("Show in Finder")
             case .copy: return Strings.text("Copy")
             case .dismiss: return Strings.text("Dismiss")
@@ -118,6 +122,7 @@ public struct CardPresentation: Equatable, Sendable {
             case .openDetail: return "rectangle.expand.vertical"
             case .closeDetail, .dismiss, .stop: return "xmark"
             case .retry: return "arrow.clockwise"
+            case .grantAccess: return "lock.open"
             case .reveal: return "folder"
             case .copy: return "square.on.square"
             case .upload, .retryUpload: return "icloud.and.arrow.up"
@@ -325,7 +330,7 @@ public struct CardPresentation: Equatable, Sendable {
             caption = message
             tone = .error
             let exists = FileManager.default.fileExists(atPath: card.source.path)
-            actions = exists ? [.retry, .reveal, .dismiss] : [.dismiss]
+            actions = exists ? (card.readAccess == nil ? [] : [.grantAccess]) + [.retry, .reveal, .dismiss] : [.dismiss]
             accessibilityLabel = f("%@, not optimised: %@ The original is kept.", name, message)
         case let .notice(title, message):
             fileName = ""

@@ -45,6 +45,14 @@ public enum Paths {
         FileManager.default.temporaryDirectory.appendingPathComponent("esclop", isDirectory: true)
     }
 
+    /// Where macOS keeps sandboxed apps' files, one folder per app named by its bundle id. It does
+    /// not let other apps read them until the person allows it in System Settings › Privacy &
+    /// Security › Files & Folders, under the reading app, per app ("Telegram").
+    /// ponytail: app containers only; add ~/Library/Group Containers if an app copies from there.
+    public static func appContainers(in home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        home.appendingPathComponent("Library/Containers", isDirectory: true)
+    }
+
     /// Creates the folder if needed and returns it.
     @discardableResult
     public static func ensure(_ url: URL) throws -> URL {

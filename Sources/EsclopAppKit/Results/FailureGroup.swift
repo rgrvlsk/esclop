@@ -139,6 +139,9 @@ struct FailureGroup: View {
     }
 
     /// Retry, or Upload Again, where another try can help; nil for a file that is gone.
+    // ponytail: a file L'Esclop may not read offers Retry here, not Grant Access… (Retry All must
+    // not open System Settings once per file); give the row its own button if two such failures
+    // are seen in the list.
     static func retry(for card: ResultCard) -> CardPresentation.Action? {
         let actions = card.presentation.actions
         return [CardPresentation.Action.retryUpload, .retry].first(where: actions.contains)

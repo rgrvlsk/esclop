@@ -64,6 +64,14 @@ drags out as the file (the original after a restore). Undo never deletes: when i
 version edited after optimising to the Trash, the restored card says "Your edited version is in
 the Trash". Errors keep the original and say so in
 plain words ("This file isn't a video L'Esclop can read. It may be damaged.").
+A file macOS keeps L'Esclop from reading says so ("L’Esclop has no permission to read this
+file.") and leads with Grant Access… where a switch in System Settings › Privacy & Security ›
+Files & Folders would let it in. Grant Access… opens that page with the access guide: a
+440×124 pt glass panel docked under the System Settings window, centred under its list and
+gliding after it, with L'Esclop's icon, an amber arrow pointing up and two steps that name
+L'Esclop's row ("L'Esclop.app") and the switch in System Settings' own words ("Telegram",
+"Downloads"). It goes once the file can be read, and L'Esclop tries the file again; it also
+goes when System Settings closes, or with its close button.
 Several results in a row: show the newest three, newest at the bottom, older ones go to the
 menu-bar history; never stack expanded details. A file at work keeps its place, with its Stop,
 while newer results arrive; a result that lands behind newer ones comes to the front, and so

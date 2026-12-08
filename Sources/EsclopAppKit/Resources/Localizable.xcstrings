@@ -3461,6 +3461,36 @@
         }
       }
     },
+    "Desktop": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escriptori"
+          }
+        }
+      }
+    },
+    "Documents": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Documents"
+          }
+        }
+      }
+    },
+    "Downloads": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descàrregues"
+          }
+        }
+      }
+    },
     "DPI above": {
       "localizations": {
         "ca": {
@@ -5101,6 +5131,16 @@
         }
       }
     },
+    "In the list above, open “%@”.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A la llista de dalt, obre «%@»."
+          }
+        }
+      }
+    },
     "Interface": {
       "localizations": {
         "ca": {
@@ -5407,6 +5447,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Treu-la: el pas fa servir el valor per defecte"
+          }
+        }
+      }
+    },
+    "Let L’Esclop read the file": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permet que L’Esclop llegeixi el fitxer"
           }
         }
       }
@@ -6117,6 +6167,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Necessita atenció"
+          }
+        }
+      }
+    },
+    "Network Volumes": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volums de la xarxa"
           }
         }
       }
@@ -8021,6 +8081,16 @@
         }
       }
     },
+    "Removable Volumes": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volums extraïbles"
+          }
+        }
+      }
+    },
     "Remove": {
       "localizations": {
         "ca": {
@@ -9297,6 +9367,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Prova-ho…"
+          }
+        }
+      }
+    },
+    "Turn on “%@”. L’Esclop then tries again by itself.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activa «%@». Després L’Esclop ho torna a provar tot sol."
           }
         }
       }
