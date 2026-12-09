@@ -8,7 +8,8 @@
 import CoreServices
 import Foundation
 
-/// Sendable by hand: its owner sets and clears `stream` on the main actor; FSEvents calls back on `queue`.
+/// Sendable by hand: its owner sets and clears `stream` on the main actor; streams are made on
+/// `maker`; FSEvents calls back on `queue`.
 final class FolderWatcher: @unchecked Sendable {
     /// New files, and those of them renamed into place (written elsewhere first, so whole).
     typealias Handler = @Sendable (_ files: [URL], _ renamed: Set<URL>) -> Void
@@ -16,6 +17,12 @@ final class FolderWatcher: @unchecked Sendable {
     private var stream: FSEventStreamRef?
     private let queue = DispatchQueue(label: "dev.esclop.folder-watcher")
     private static let queueKey = DispatchSpecificKey<Bool>()
+    /// Where streams are made. Watching a root opens the folder and its parents, and macOS holds
+    /// that open for as long as it asks the person about Desktop, Documents or Downloads: on the
+    /// main thread, L'Esclop froze until the question was answered.
+    private let maker = DispatchQueue(label: "dev.esclop.folder-watcher.maker")
+    /// Counts `start` and `stop`: a stream made for an earlier `start` is dropped.
+    private var generation = 0
     private let handler: Handler
     /// Report every change, removals included (the pipelines folder), not only new files.
     private let everyChange: Bool
@@ -31,33 +38,63 @@ final class FolderWatcher: @unchecked Sendable {
 
     deinit { stop() }
 
-    /// Watches `folders`, replacing any earlier stream. A folder that is not there yet can be in
-    /// the list: its creation is a root change. False when FSEvents refused the stream (a path
-    /// too long, for one), so nothing is watched.
-    @discardableResult
-    func start(_ folders: [URL]) -> Bool {
+    /// Watches `folders`, replacing any earlier stream, and tells `started` on the main actor
+    /// whether FSEvents took them: false for a path too long, for one, and then nothing is
+    /// watched. A folder that is not there yet can be in the list: its creation is a root change.
+    /// The stream reports from this call on, so what lands while it is being made is not missed.
+    /// A start that a later start or `stop` replaces never calls `started`.
+    // ponytail: streams are made one at a time, so a start waits behind one macOS is still asking
+    // about, and it reports from its own call: files that landed between the two are missed.
+    // Carry the older event id, but not across a pause, if that is ever seen.
+    @MainActor
+    func start(_ folders: [URL], started: @escaping @MainActor @Sendable (Bool) -> Void = { _ in }) {
         stop()
-        guard !folders.isEmpty else { return false }
+        guard !folders.isEmpty else { return started(false) }
+        let request = generation
+        let since = FSEventsGetCurrentEventId()
+        let paths = folders.map(\.path)
+        maker.async { [self] in
+            let made = Made(stream: make(paths, since: since))
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.install(made.stream, for: request, started: started) }
+            }
+        }
+    }
+
+    /// An FSEvents stream, carried from `maker` to the main actor before anyone else sees it.
+    private struct Made: @unchecked Sendable {
+        let stream: FSEventStreamRef?
+    }
+
+    private func make(_ paths: [String], since: FSEventStreamEventId) -> FSEventStreamRef? {
         var context = FSEventStreamContext(
             version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil
         )
         var flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes
         if rootChanged != nil { flags |= kFSEventStreamCreateFlagWatchRoot }
-        guard let stream = FSEventStreamCreate(
-            nil, Self.callback, &context, folders.map(\.path) as CFArray,
-            FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.3, UInt32(flags)
-        ) else { return false }
+        return FSEventStreamCreate(nil, Self.callback, &context, paths as CFArray, since, 0.3, UInt32(flags))
+    }
+
+    @MainActor
+    private func install(_ stream: FSEventStreamRef?, for request: Int, started: @MainActor (Bool) -> Void) {
+        guard request == generation else {
+            // A later start or a stop came first: never scheduled, so released only.
+            if let stream { FSEventStreamRelease(stream) }
+            return
+        }
+        guard let stream else { return started(false) }
         FSEventStreamSetDispatchQueue(stream, queue)
         guard FSEventStreamStart(stream) else {
             FSEventStreamInvalidate(stream)
             FSEventStreamRelease(stream)
-            return false
+            return started(false)
         }
         self.stream = stream
-        return true
+        started(true)
     }
 
     func stop() {
+        generation += 1
         guard let stream else { return }
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)
@@ -86,16 +123,19 @@ final class FolderWatcher: @unchecked Sendable {
         guard let info else { return }
         let watcher = Unmanaged<FolderWatcher>.fromOpaque(info).takeUnretainedValue()
         let list = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
-        if let rootChanged = watcher.rootChanged, (0 ..< count).contains(where: { Int(flags[$0]) & kFSEventStreamEventFlagRootChanged != 0 }) {
+        // The replay from `start`'s event id ends with a history-done event: not a change.
+        let changes = (0 ..< min(count, list.count)).filter { Int(flags[$0]) & kFSEventStreamEventFlagHistoryDone == 0 }
+        guard !changes.isEmpty else { return }
+        if let rootChanged = watcher.rootChanged, changes.contains(where: { Int(flags[$0]) & kFSEventStreamEventFlagRootChanged != 0 }) {
             rootChanged()
         }
         if watcher.everyChange {
-            watcher.handler(list.map { URL(fileURLWithPath: $0) }, [])
+            watcher.handler(changes.map { URL(fileURLWithPath: list[$0]) }, [])
             return
         }
         var files: [URL] = []
         var renamed = Set<URL>()
-        for index in 0 ..< count where index < list.count && isNewFile(flags[index]) {
+        for index in changes where isNewFile(flags[index]) {
             // A rename fires for both the old and the new name; only a path that exists is new.
             guard FileManager.default.fileExists(atPath: list[index]) else { continue }
             let file = URL(fileURLWithPath: list[index])

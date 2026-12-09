@@ -26,8 +26,9 @@ public enum FolderStatus: Equatable, Sendable {
     case notWatching
 
     /// Whether the folder is there, without reading inside it. Reading a protected folder
-    /// (Desktop, Documents, Downloads) makes macOS ask for access, so the watcher only looks at
-    /// the folder itself and leaves the question for the first new file, as Clop does.
+    /// (Desktop, Documents, Downloads) makes macOS ask for access, so this looks at the folder
+    /// itself only. The stream's root watch opens the folder, though, and macOS may ask then:
+    /// `FolderWatcher` makes the stream off the main thread for that.
     public static func presence(_ folder: URL) -> FolderStatus {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else { return .missing }
@@ -121,9 +122,14 @@ public final class WatchedFolders {
             Task { @MainActor in self?.received(files, renamed: renamed) }
         }
         self.watcher = watcher
-        isWatching = watcher.start(folders)
-        if !isWatching {
+        // Watching until FSEvents says otherwise: the stream is made off the main thread, as
+        // macOS may first ask the person for access (`FolderWatcher.maker`).
+        isWatching = true
+        watcher.start(folders) { [weak self] started in
+            guard let self, !started else { return }
+            isWatching = false
             for (folder, status) in statuses where status == .watching { statuses[folder] = .notWatching }
+            model.watchedFolderCount = watchedCount
         }
     }
 
