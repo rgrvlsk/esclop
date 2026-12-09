@@ -45,6 +45,10 @@ import UniformTypeIdentifiers
         let row = BatchRow(source: URL(fileURLWithPath: "/tmp/broken.mov"), bytesBefore: 11)
         row.state = .failed(CardPresentation.message(for: EsclopError.unreadable(kind: .video)))
         #expect(BatchPresentation.status(of: row, locale: en) == "This file isn’t a video L’Esclop can read. It may be damaged.")
+        // A file macOS keeps L'Esclop out of is a permission, said as one.
+        let refused = EsclopError.notPermitted(EsclopError.noReadPermission)
+        #expect(CardPresentation.message(for: refused) == "L’Esclop has no permission to read this file.")
+        #expect(Strings.text(EsclopError.noReadPermission, locale: Locale(identifier: "ca")) == "L’Esclop no té permís per llegir aquest fitxer.")
     }
 
     // F4: a result with no saving never shows "✓ … · −0 %".

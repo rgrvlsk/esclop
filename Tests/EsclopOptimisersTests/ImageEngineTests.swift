@@ -8,6 +8,22 @@ import Testing
 import UniformTypeIdentifiers
 
 @Suite struct ImageEngineTests {
+    /// A file L'Esclop may not read says so, not "damaged" or "cannot optimise this kind":
+    /// named as an image, and without an extension.
+    @Test func aFileItMayNotReadSaysSo() async throws {
+        let world = try await TestWorld()
+        defer { Task { await world.finish() } }
+        for name in ["private.png", "private"] {
+            let file = world.file(name)
+            try Fixture.png(file)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+            await #expect(throws: EsclopError.notPermitted(EsclopError.noReadPermission)) {
+                try await world.engine.optimise(file, request: world.request(file), progress: { _ in })
+            }
+        }
+    }
+
     @Test func optimisePNGInPlaceKeepsABackupAndMarksTheFile() async throws {
         let world = try await TestWorld()
         defer { Task { await world.finish() } }

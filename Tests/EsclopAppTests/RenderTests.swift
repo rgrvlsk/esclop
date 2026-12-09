@@ -146,6 +146,23 @@ import Testing
         }
     }
 
+    /// A file macOS keeps L'Esclop from reading: the card leads with Grant Access…, and the guide
+    /// under System Settings names the row and the switch, for another app's data and a folder.
+    @Test(arguments: [ColorScheme.light, .dark])
+    func grantAccess(scheme: ColorScheme) throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("esclop-render-\(UUID().uuidString).jpg")
+        try Data([1]).write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let refused = card(.failed(CardPresentation.message(for: EsclopError.notPermitted(EsclopError.noReadPermission))), source: source)
+        refused.readAccess = .appData(appName: "Telegram", bundleID: "ru.keepcoder.Telegram")
+        #expect(refused.presentation.actions.first == .grantAccess)
+        #expect(try render(object(refused), name: "result-no-read-permission", scheme: scheme).width == Metrics.thumbnailWidth)
+        for (name, access) in [("access-guide-app-data", ReadAccess.appData(appName: "Telegram", bundleID: "ru.keepcoder.Telegram")), ("access-guide-folder", .downloads)] {
+            let size = try render(AccessGuideView(access: access, row: "L'Esclop.app") {}, name: name, scheme: scheme)
+            #expect(size == CGSize(width: AccessGuidePanel.size.width, height: AccessGuidePanel.size.height), "\(name) is the panel's size")
+        }
+    }
+
     @Test(arguments: [ColorScheme.light, .dark])
     func ruleGlyphOnTheCapsule(scheme: ColorScheme) throws {
         let ruled = card(.done(saved(after: 410_000)))

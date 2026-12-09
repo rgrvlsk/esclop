@@ -605,6 +605,7 @@ public final class AppModel {
                     announce(kept ? Strings.text("Unchanged · metadata kept (removing it would make the file larger)") : Strings.format("Already optimised · %@", Figures.bytes(bytes)))
                 }
             } else {
+                if error == .notPermitted(EsclopError.noReadPermission) { card?.readAccess = ReadAccess.needed(for: source) }
                 card?.phase = .failed(CardPresentation.message(for: error))
                 row?.state = error == .cancelled ? .cancelled : .failed(CardPresentation.message(for: error))
                 // VoiceOver hears a failure as it hears a result; a batch is told once, at its end.
@@ -1002,6 +1003,8 @@ public final class AppModel {
             interact(card, .closeDetail)
         case .retry:
             card.retry?()
+        case .grantAccess:
+            grantAccess(for: card)
         case .reveal:
             reveal([card.savedCopy ?? card.shownFile])
         case .copy:

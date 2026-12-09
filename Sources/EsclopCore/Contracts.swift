@@ -335,6 +335,11 @@ public enum EsclopError: Error, Codable, Equatable, Sendable, CustomStringConver
     /// Nothing changed: already as small as it gets, or its metadata kept.
     public var isUnchanged: Bool { self == .alreadySmaller || self == .metadataKept }
 
+    /// A file macOS or its permissions keep L'Esclop from reading (another app's container, a
+    /// private folder, another user's file), as `notPermitted`: not "damaged". The card names
+    /// the file.
+    public static let noReadPermission = "L’Esclop has no permission to read this file."
+
     /// "This file isn’t a video L'Esclop can read. It may be damaged."
     public static func unreadableMessage(_ kind: MediaKind) -> String {
         switch kind {

@@ -263,7 +263,7 @@ struct CardFooter: View {
     // forward beside it, and under them why, across the width, and that nothing was lost.
     private var failed: some View {
         // In the detail, the charcoal button is the way forward.
-        let action: CardPresentation.Action? = large ? nil : [.retryUpload, .retry, .reveal].first(where: info.actions.contains)
+        let action: CardPresentation.Action? = large ? nil : [.grantAccess, .retryUpload, .retry, .reveal].first(where: info.actions.contains)
         let kept = card.failure == .upload ? Strings.text("The file is kept.") : Strings.text("The original is untouched.")
         let title = HStack(spacing: 7) {
             Image(systemName: "exclamationmark.triangle")
