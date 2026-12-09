@@ -311,6 +311,12 @@ Mac's own encoders.
   button is Stop. The detail shows the whole picture, never a crop.
 
 ### Fixed
+- A photo copied in Telegram is optimised from its copied pixels. It used to fail as a damaged
+  file: Telegram copies its file from its own container, which macOS does not let L'Esclop open.
+- A file L'Esclop has no permission to read says so, instead of calling it damaged or of a kind
+  L'Esclop cannot optimise. Its card offers Grant Access…, which opens Files & Folders with a
+  guide under the window naming the switch to turn on (Telegram, Downloads…); L'Esclop then
+  tries the file again.
 - Undo puts back the original of that exact result, also when the file was optimised again
   later or Recent was cleared. Restoring no longer loses work: a file changed since, and a
   converted copy, go to the Trash instead of being overwritten. A failed restore no longer

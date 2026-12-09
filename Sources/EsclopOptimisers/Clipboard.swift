@@ -49,17 +49,26 @@ public enum Clipboard {
 
     /// What is on the pasteboard, most specific first: files, image data, a path, base64. Without
     /// `text`, copied text is not read at all (it can be long, and is often not wanted).
-    public static func read(_ pasteboard: NSPasteboard = .general, text readsText: Bool = true) -> ClipboardContent {
-        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           !urls.isEmpty
-        {
-            return .files(urls.map(\.standardizedFileURL))
+    public static func read(_ pasteboard: NSPasteboard = .general, text readsText: Bool = true, containers: URL = Paths.appContainers()) -> ClipboardContent {
+        let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
+            .map(\.standardizedFileURL)
+        // A sandboxed app can copy a file from its own container, which macOS keeps L'Esclop out
+        // of: Telegram copies a photo as its file in there plus its TIFF pixels. Copied pixels
+        // stand in only for one such image: next to a video or a document they are its preview,
+        // and several files share one picture. Anything else stays the copy (and fails), as the
+        // pixels next to it need not be the file's.
+        let sealed = urls.count == 1 && urls.allSatisfy {
+            $0.path.hasPrefix(containers.standardizedFileURL.path + "/")
+                && UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true
+                && !FileManager.default.isReadableFile(atPath: $0.path)
         }
+        if !urls.isEmpty, !sealed { return .files(urls) }
         for (type, utType) in imageTypes {
             if let data = pasteboard.data(forType: type), !data.isEmpty {
                 return .image(data, utType)
             }
         }
+        if !urls.isEmpty { return .files(urls) }
         if readsText, let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             if let image = decodeBase64Image(text) {
                 return .base64Image(image.data, image.type)

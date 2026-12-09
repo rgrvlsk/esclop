@@ -3461,6 +3461,36 @@
         }
       }
     },
+    "Desktop": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escriptori"
+          }
+        }
+      }
+    },
+    "Documents": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Documents"
+          }
+        }
+      }
+    },
+    "Downloads": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descàrregues"
+          }
+        }
+      }
+    },
     "DPI above": {
       "localizations": {
         "ca": {
@@ -5101,6 +5131,16 @@
         }
       }
     },
+    "In the list above, open": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A la llista de dalt, obre"
+          }
+        }
+      }
+    },
     "Interface": {
       "localizations": {
         "ca": {
@@ -5411,6 +5451,16 @@
         }
       }
     },
+    "Let L’Esclop read the file": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permet que L’Esclop llegeixi el fitxer"
+          }
+        }
+      }
+    },
     "Line %d: %@": {
       "localizations": {
         "ca": {
@@ -5621,6 +5671,16 @@
         }
       }
     },
+    "L’Esclop has no permission to read this file.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’Esclop no té permís per llegir aquest fitxer."
+          }
+        }
+      }
+    },
     "L’Esclop has no permission to write in that folder.": {
       "localizations": {
         "ca": {
@@ -5687,6 +5747,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Configuració de L’Esclop"
+          }
+        }
+      }
+    },
+    "L’Esclop then tries again by itself.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Després L’Esclop ho torna a provar tot sol."
           }
         }
       }
@@ -6107,6 +6177,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Necessita atenció"
+          }
+        }
+      }
+    },
+    "Network Volumes": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volums de la xarxa"
           }
         }
       }
@@ -8011,6 +8091,16 @@
         }
       }
     },
+    "Removable Volumes": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volums extraïbles"
+          }
+        }
+      }
+    },
     "Remove": {
       "localizations": {
         "ca": {
@@ -9287,6 +9377,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Prova-ho…"
+          }
+        }
+      }
+    },
+    "Turn on": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activa"
           }
         }
       }

@@ -246,7 +246,15 @@ public struct EsclopEngine: OptimisationEngine {
         // No or wrong extension: look at the content.
         if ImageInfo.probe(source) != nil { return .image }
         if PDFDocument(url: source) != nil { return .pdf }
-        throw EsclopError.unsupportedFile(source.lastPathComponent)
+        throw Self.readRefusal(source) ?? EsclopError.unsupportedFile(source.lastPathComponent)
+    }
+
+    /// `noReadPermission` when the file is there but L'Esclop may not read it. Asked only after a
+    /// failure, so the read itself still lets macOS ask for a protected folder.
+    static func readRefusal(_ source: URL) -> EsclopError? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: source.path), !fm.isReadableFile(atPath: source.path) else { return nil }
+        return .notPermitted(EsclopError.noReadPermission)
     }
 
     private func run(
@@ -370,7 +378,12 @@ public struct EsclopEngine: OptimisationEngine {
         for await event in events {
             progress(event)
         }
-        return try await outcome
+        do {
+            return try await outcome
+        } catch {
+            // Whichever tool failed, a source L'Esclop may not read is the reason to give.
+            throw Self.readRefusal(source) ?? error
+        }
     }
 
     /// The file already fits: nothing to encode. In place it stays untouched; elsewhere a copy
