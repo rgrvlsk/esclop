@@ -538,14 +538,32 @@ final class Flag: @unchecked Sendable {
         let rig = try Rig(alsoWatching: [pipe.path])
         #expect(rig.folders.isWatching)
         _ = rig.land("while-waiting.png")
-        try await Task.sleep(for: .milliseconds(500))
-        // The writer lets FSEvents' open of the FIFO return, and the stream is made.
-        let writer = open(pipe.path, O_WRONLY | O_NONBLOCK)
+        // A writer lets FSEvents' open of the FIFO return, and the stream is made. Until that open
+        // has started there is no reader, and a writer that does not wait is refused.
+        var writer: Int32 = -1
+        #expect(await eventually(.seconds(10)) {
+            writer = open(pipe.path, O_WRONLY | O_NONBLOCK)
+            return writer >= 0
+        })
         defer { close(writer) }
-        #expect(writer >= 0)
         #expect(await eventually { rig.harness.model.recent.count == 1 }, "the file that landed while it waited")
         #expect(rig.harness.model.recent.first?.source.lastPathComponent == "while-waiting.png")
         rig.folders.stop()
+    }
+
+    /// W6: a stream that starts from an event id ends its replay with a history-done event, which
+    /// is no change: a watcher of every change (the pipelines folder) hears nothing at start.
+    @Test func startingReportsNoChange() async throws {
+        let parent = TempDir()
+        let heard = Flag()
+        let watcher = FolderWatcher(everyChange: true) { _, _ in heard.set() }
+        let started = await withCheckedContinuation { done in
+            watcher.start([parent.url.appendingPathComponent("untouched")]) { done.resume(returning: $0) }
+        }
+        #expect(started)
+        try await Task.sleep(for: .seconds(1))
+        #expect(!heard.isSet, "no change, so no reload")
+        watcher.stop()
     }
 
     /// W4: events for a file that is already on its way, while its job runs, start nothing more.

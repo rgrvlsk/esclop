@@ -42,9 +42,10 @@ final class FolderWatcher: @unchecked Sendable {
     /// whether FSEvents took them: false for a path too long, for one, and then nothing is
     /// watched. A folder that is not there yet can be in the list: its creation is a root change.
     /// The stream reports from this call on, so what lands while it is being made is not missed.
-    // ponytail: a start that replaces one still being made (macOS still asking) reports from its
-    // own call, so files that landed between the two are missed. Carry the older event id, but
-    // not across a pause, if that is ever seen.
+    /// A start that a later start or `stop` replaces never calls `started`.
+    // ponytail: streams are made one at a time, so a start waits behind one macOS is still asking
+    // about, and it reports from its own call: files that landed between the two are missed.
+    // Carry the older event id, but not across a pause, if that is ever seen.
     @MainActor
     func start(_ folders: [URL], started: @escaping @MainActor @Sendable (Bool) -> Void = { _ in }) {
         stop()
@@ -122,16 +123,19 @@ final class FolderWatcher: @unchecked Sendable {
         guard let info else { return }
         let watcher = Unmanaged<FolderWatcher>.fromOpaque(info).takeUnretainedValue()
         let list = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
-        if let rootChanged = watcher.rootChanged, (0 ..< count).contains(where: { Int(flags[$0]) & kFSEventStreamEventFlagRootChanged != 0 }) {
+        // The replay from `start`'s event id ends with a history-done event: not a change.
+        let changes = (0 ..< min(count, list.count)).filter { Int(flags[$0]) & kFSEventStreamEventFlagHistoryDone == 0 }
+        guard !changes.isEmpty else { return }
+        if let rootChanged = watcher.rootChanged, changes.contains(where: { Int(flags[$0]) & kFSEventStreamEventFlagRootChanged != 0 }) {
             rootChanged()
         }
         if watcher.everyChange {
-            watcher.handler(list.map { URL(fileURLWithPath: $0) }, [])
+            watcher.handler(changes.map { URL(fileURLWithPath: list[$0]) }, [])
             return
         }
         var files: [URL] = []
         var renamed = Set<URL>()
-        for index in 0 ..< count where index < list.count && isNewFile(flags[index]) {
+        for index in changes where isNewFile(flags[index]) {
             // A rename fires for both the old and the new name; only a path that exists is new.
             guard FileManager.default.fileExists(atPath: list[index]) else { continue }
             let file = URL(fileURLWithPath: list[index])
