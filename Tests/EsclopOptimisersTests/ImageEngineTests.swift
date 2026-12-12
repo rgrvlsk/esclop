@@ -315,7 +315,7 @@ import UniformTypeIdentifiers
         let mark = world.file("mark.png")
         try Fixture.jpeg(jpeg)
         try Fixture.png(mark, width: 64, height: 32, alpha: true)
-        let result = try await world.engine.watermark(jpeg, image: mark, position: .topLeft, opacity: 0.5, scale: 0.25, request: world.request(jpeg, location: .sameFolder), progress: { _ in })
+        let result = try await world.engine.watermark(jpeg, image: mark, position: WatermarkCorner.topLeft, opacity: 0.5, scale: 0.25, request: world.request(jpeg, location: .sameFolder), progress: { _ in })
         #expect(Inspect.type(result.output) == .jpeg)
         #expect(Inspect.size(result.output)! == (320, 240))
         #expect(result.steps.first == "Added a watermark (topLeft)")

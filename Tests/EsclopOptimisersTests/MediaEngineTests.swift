@@ -183,7 +183,7 @@ import UniformTypeIdentifiers
         let mark = world.file("logo.png")
         try await Fixture.video(mov)
         try Fixture.png(mark, width: 64, height: 32, alpha: true)
-        let result = try await world.engine.watermark(mov, image: mark, position: .bottomRight, opacity: 0.7, scale: 0.2, request: world.request(mov, location: .temporary), progress: { _ in })
+        let result = try await world.engine.watermark(mov, image: mark, position: WatermarkCorner.bottomRight, opacity: 0.7, scale: 0.2, request: world.request(mov, location: .temporary), progress: { _ in })
         let info = try await Inspect.media(result.output)
         #expect(info.video?.width == 320)
         #expect(abs((info.duration ?? 0) - 1) < 0.2)

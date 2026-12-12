@@ -269,7 +269,7 @@ extension PipelineLanguage {
             positional: "size", example: "targetSize(size: 10MB)",
             notes: ["It already compresses: a following `optimise` only costs quality."]
         ),
-        StepSpec("stripExif", .processing, kinds: [.image, .video], summary: "Remove EXIF and GPS metadata.", example: "stripExif"),
+        StepSpec("stripExif", .processing, kinds: [.image, .video, .pdf], summary: "Remove EXIF, GPS and document metadata.", example: "stripExif"),
         StepSpec(
             "watermark", .processing, kinds: [.image, .video],
             summary: "Overlay an image, such as a logo, on the file.",
