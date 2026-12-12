@@ -351,7 +351,7 @@ extension PipelineLanguage {
         case let .targetSize(bytes, location):
             return "shrink it until it is under \(ByteSize.format(bytes))" + where_(location)
         case .stripExif:
-            return "remove its EXIF and GPS metadata"
+            return "remove its metadata"
         case let .watermark(image, position, opacity, scale, location):
             var s = "place the watermark \(template(image)) at the \(words(position.rawValue)), \(percent(scale)) of the width"
             if opacity < 1 { s += ", \(percent(opacity)) opaque" }

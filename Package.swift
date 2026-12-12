@@ -94,7 +94,7 @@ let package = Package(
         ),
 
         .testTarget(name: "EsclopCoreTests", dependencies: ["EsclopCore"]),
-        .testTarget(name: "EsclopOptimisersTests", dependencies: ["EsclopCore", "EsclopOptimisers"]),
+        .testTarget(name: "EsclopOptimisersTests", dependencies: ["EsclopCore", "EsclopOptimisers", "EsclopPipelines"]),
         .testTarget(name: "EsclopPipelinesTests", dependencies: ["EsclopPipelines"]),
         .testTarget(name: "EsclopIPCTests", dependencies: ["EsclopIPC"]),
         .testTarget(

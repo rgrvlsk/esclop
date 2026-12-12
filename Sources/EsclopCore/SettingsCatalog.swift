@@ -72,7 +72,7 @@ public enum EsclopSettings {
 
     public static let stripMetadata = Setting<Bool>(
         "stripMetadata", default: true, title: "Strip metadata",
-        description: "Remove EXIF, GPS, XMP and other metadata from optimised files. Orientation and colour profiles are kept so files still look the same.",
+        description: "Remove EXIF, GPS, XMP and other metadata from optimised files. Orientation and colour profiles are kept so files still look the same. Pipelines use their own steps to decide what to remove. Agents always respect this setting.",
         section: .general
     )
     public static let preserveDates = Setting<Bool>(

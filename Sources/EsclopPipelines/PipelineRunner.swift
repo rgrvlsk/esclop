@@ -461,7 +461,7 @@ struct FileRun {
     // MARK: Engine steps and locations
 
     func baseRequest(location: OutputLocation) -> OptimisationRequest {
-        OptimisationRequest(sources: [current], origin: options.origin, quality: options.quality, location: location, showResultUI: false)
+        OptimisationRequest(sources: [current], origin: options.origin, quality: options.quality, stripMetadata: false, location: location, showResultUI: false)
     }
 
     /// Runs an engine call with the step's location resolved, and makes its output the current file.

@@ -107,6 +107,9 @@ A plain Clop pipeline is just an `[any]` section, so Clop text is a valid `.pipe
 | `cli` | as a quick action offered by the command line |
 | `mcp` | when an AI agent asks for it; listed as a tool hint |
 
+A `folder(...)` pipeline ignores the general “Strip metadata” setting. Add `stripExif` to
+remove metadata. Plain watched folders still use the setting, as do agents running pipelines over MCP.
+
 A `folder(...)` pipeline sees the same new files as the Settings folder lists: hidden,
 temporary and already optimised files are skipped, a file still being written waits, and more
 files of one kind at once than its count (`maxImageFileCount` and the like) are left alone. The
@@ -166,7 +169,11 @@ single page, the following steps continue on that image; otherwise they continue
 1024. Check the destination's current upload limit. Do not follow it with
 `optimise`: that would compress twice.
 
-`stripExif` applies to images and video. Remove EXIF and GPS metadata.
+`stripExif` removes metadata such as EXIF, GPS and XMP from images, videos and PDFs.
+Pipelines ignore the general “Strip metadata” setting. Only `stripExif` asks to remove
+metadata, even with `optimiseFirst: true`. For example, `convert(to: webp)` keeps the
+photo’s location and `convert(to: webp) -> stripExif` removes it. Agents running pipelines
+over MCP must also strip metadata when the setting is on.
 
 `watermark(image, position?, opacity?, scale?, location?)` applies to images and video. Overlay an image.
 - `image`: path to the watermark, templates allowed (`"%P/logo.png"`). A PNG with transparency works best.
@@ -336,11 +343,11 @@ Paths and names may use these tokens. They describe the file the pipeline starte
 
 | Name | Steps |
 |---|---|
-| to WebP | `[image]` `convert(to: webp)` |
+| to WebP | `[image]` `convert(to: webp) -> stripExif` |
 | sort screenshots | `[image]` `if(regex: "^(screen\s?shot\|cleanshot)") -> optimise -> move(to: "~/Pictures/Screenshots/%y/%m/")` |
-| fit under 1 MB | `targetSize(size: 1MB)` |
-| video to GIF | `[video]` `crop(longEdge: 800) -> convert(to: gif)` |
-| pdf for sending | `[pdf]` `optimise(dpi: 150) -> targetSize(size: 10MB)` |
+| fit under 1 MB | `targetSize(size: 1MB) -> stripExif` |
+| video to GIF | `[video]` `crop(longEdge: 800) -> convert(to: gif) -> stripExif` |
+| pdf for sending | `[pdf]` `optimise(dpi: 150) -> stripExif -> targetSize(size: 10MB)` |
 
 A preset can be run by name, or installed into the pipelines folder to edit and attach.
 

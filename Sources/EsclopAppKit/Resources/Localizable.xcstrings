@@ -14786,7 +14786,7 @@
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "Treu les metadades EXIF, GPS, XMP i altres dels fitxers optimitzats. L’orientació i els perfils de color es conserven perquè els fitxers es vegin igual."
+            "value": "Treu les metadades EXIF, GPS, XMP i altres dels fitxers optimitzats. L’orientació i els perfils de color es conserven perquè els fitxers es vegin igual. Cada pipeline decideix què es treu segons els seus passos. Els agents sempre respecten aquest ajust."
           }
         }
       }
@@ -15896,7 +15896,7 @@
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "Treu les metadades EXIF i GPS."
+            "value": "Treu les metadades EXIF, les de GPS i les del document."
           }
         }
       }

@@ -123,6 +123,7 @@ Mac's own encoders.
 - Copied AVIF images are optimised.
 
 ### Changed
+- Pipelines now keep metadata such as photo locations unless you add `stripExif`. Agents still respect “Strip metadata”.
 - The first run has three steps instead of five: copy or drop an image, the same image as a
   lighter file (your own first result, or an example), and where results appear. The automatic
   switches, the Desktop's access and the agents are in Settings. Folders are watched once the

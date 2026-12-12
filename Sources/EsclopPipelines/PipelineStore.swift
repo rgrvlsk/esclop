@@ -260,7 +260,7 @@ extension PipelineStore {
         icon: photo
         ---
         [image]
-        convert(to: webp)
+        convert(to: webp) -> stripExif
         """),
         ("sort screenshots", #"""
         ---
@@ -275,7 +275,7 @@ extension PipelineStore {
         description: Shrink any file until it is under 1 MB, for forms and chat apps with upload limits
         icon: arrow.down.circle
         ---
-        targetSize(size: 1MB)
+        targetSize(size: 1MB) -> stripExif
         """),
         ("video to GIF", """
         ---
@@ -283,7 +283,7 @@ extension PipelineStore {
         icon: photo.on.rectangle.angled
         ---
         [video]
-        crop(longEdge: 800) -> convert(to: gif)
+        crop(longEdge: 800) -> convert(to: gif) -> stripExif
         """),
         ("pdf for sending", """
         ---
@@ -291,7 +291,7 @@ extension PipelineStore {
         icon: paperplane
         ---
         [pdf]
-        optimise(dpi: 150) -> targetSize(size: 10MB)
+        optimise(dpi: 150) -> stripExif -> targetSize(size: 10MB)
         """),
     ]
 }

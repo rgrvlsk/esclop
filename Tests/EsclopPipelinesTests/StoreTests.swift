@@ -111,8 +111,8 @@ func store(_ tmp: TempDir) -> PipelineStore {
 
 @Test func presetsParseAndInstall() throws {
     #expect(PipelineStore.presets.map(\.name) == ["to WebP", "sort screenshots", "fit under 1 MB", "video to GIF", "pdf for sending"])
-    #expect(PipelineStore.preset(named: "TO WEBP")?.steps(for: .image) == [.convert(to: "webp")])
-    #expect(PipelineStore.preset(named: "fit under 1 MB")?.steps(for: .video) == [.targetSize(bytes: 1_000_000)])
+    #expect(PipelineStore.preset(named: "TO WEBP")?.steps(for: .image) == [.convert(to: "webp"), .stripExif])
+    #expect(PipelineStore.preset(named: "fit under 1 MB")?.steps(for: .video) == [.targetSize(bytes: 1_000_000), .stripExif])
     #expect(PipelineStore.presets.allSatisfy { $0.description != nil && $0.icon != nil })
     let tmp = try TempDir()
     let s = store(tmp)
