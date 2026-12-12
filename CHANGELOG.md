@@ -9,7 +9,7 @@ into the body of its GitHub release.
 
 Nothing yet.
 
-## [0.2.0] - 2026-11-22
+## [0.2.0] - 2026-12-12
 
 The design's floating results, menu bar panel and drop zone; a loupe to compare; copied media
 links offered, with nothing fetched until you click; Originals, Open With and settings you can
@@ -417,6 +417,8 @@ Mac's own encoders.
 - L'Esclop no longer freezes at launch while macOS asks for access to a watched Desktop,
   Documents or Downloads folder. A file that lands there while macOS asks is optimised once
   access is given.
+- A PDF whose embedded font gives glyph offsets outside the font's own data keeps that font
+  whole instead of subsetting it. Such a font once asked for gigabytes of memory.
 
 ### Removed
 - The dimmed glyph while paused: the menu bar panel says "Paused · Resume" instead.
