@@ -58,9 +58,7 @@ extension AppModel {
         }.value
         let removed = Set(backups).subtracting(failures)
         for row in batch.rows {
-            guard var result = row.result, let url = result.backup, removed.contains(url) else { continue }
-            result.backup = nil
-            row.state = .done(result)
+            if let url = row.result?.backup, removed.contains(url) { row.backupRemoved() }
         }
         if !failures.isEmpty {
             notice(failures.count == 1 ? Strings.text("Could not remove 1 original") : Strings.format("Could not remove %d originals", failures.count),
@@ -76,7 +74,7 @@ extension AppModel {
     @discardableResult
     public func rerun(_ rows: [BatchRow], _ change: @escaping (_ original: URL) async -> ((inout OptimisationJob) -> Void)?) async -> Int {
         var unchanged = 0
-        for row in rows where row.canRunAgain {
+        for row in rows where row.isFinished {
             guard let change = await change(row.result?.backup ?? row.source) else {
                 unchanged += 1
                 continue

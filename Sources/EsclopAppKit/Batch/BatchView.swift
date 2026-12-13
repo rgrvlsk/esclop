@@ -376,26 +376,25 @@ struct BatchSelectionMenu: View {
         let finished = rows.filter(\.isFinished)
         let restorable = rows.filter(\.canRestore)
         let failed = rows.filter(\.canRetry)
-        let runnable = finished.filter(\.canRunAgain)
-        let kinds = Set(runnable.map { MediaKind.of($0.source) })
+        let kinds = Set(finished.map { MediaKind.of($0.source) })
         if rows.count == 1, let result = rows[0].result {
             // Its floating result, with the options popover's every choice.
             Button(Strings.text("Show as Result")) { app.show(result) }
             Button(Strings.text("Compare with the original…")) { app.onCompare?(result) }
             Divider()
         }
-        if !runnable.isEmpty {
+        if !finished.isEmpty {
             Menu(Strings.text("Optimise Again With")) {
                 if kinds.count == 1, let kind = kinds.first, !OptionsModel.formats(for: kind).isEmpty {
                     Section(Strings.text("Format")) {
                         ForEach(OptionsModel.formats(for: kind), id: \.self) { format in
-                            Button(format.displayName) { run { await app.rerun(runnable, as: format) } }
+                            Button(format.displayName) { run { await app.rerun(finished, as: format) } }
                         }
                     }
                 }
                 Section(Strings.text("Compression")) {
                     ForEach(OptimiseChoice.Compression.allCases, id: \.self) { compression in
-                        Button(compression.title) { run { await app.rerun(runnable, compression: compression) } }
+                        Button(compression.title) { run { await app.rerun(finished, compression: compression) } }
                     }
                 }
             }
@@ -403,14 +402,14 @@ struct BatchSelectionMenu: View {
             if kinds.isSubset(of: [.image, .video]) {
                 Menu(Strings.text("Crop")) {
                     ForEach(CropAspect.presets.filter { $0 != .free }) { aspect in
-                        Button(aspect.title) { run { await app.crop(runnable, to: aspect) } }
+                        Button(aspect.title) { run { await app.crop(finished, to: aspect) } }
                     }
                 }
                 Menu(Strings.text("Downscale")) {
                     ForEach([2000, 1280], id: \.self) { side in
-                        Button("\(side)\u{00A0}px") { run { await app.downscale(runnable, longSide: side) } }
+                        Button("\(side)\u{00A0}px") { run { await app.downscale(finished, longSide: side) } }
                     }
-                    Button(Strings.text("Half")) { run { await app.downscale(runnable, longSide: nil) } }
+                    Button(Strings.text("Half")) { run { await app.downscale(finished, longSide: nil) } }
                 }
             }
         }

@@ -66,21 +66,28 @@ import Testing
         #expect(batch.rows.allSatisfy { AppModel.size(of: $0.source) == 100_000 })
     }
 
-    /// The card's ⌘Z (or Compare's Restore Original), then the batch's Restore All.
     @Test func removingBatchCopiesLeavesResultsAndOtherBackups() async throws {
         let harness = Harness()
-        let (batch, _) = try await batch(harness)
+        let (batch, restores) = try await batch(harness)
         let copies = batch.restorable.compactMap { $0.result?.backup }
         #expect(copies.count == 4)
         let store = BackupStore(root: harness.model.service.context.locations.backups)
         let other = try store.backUp(harness.temp.file("other.png", bytes: 42))
         await harness.model.removeBatchOriginals(copies, from: batch)
         #expect(batch.restorable.isEmpty)
-        #expect(batch.rows.allSatisfy { !$0.canRunAgain && $0.result?.backup == nil })
+        let result = try #require(batch.rows.first?.result)
+        let card = harness.model.show(result)
+        let requests = harness.requests.requests.count
+        harness.model.reprocess(card, choice: OptimiseChoice(compression: .aggressive))
+        #expect(await eventually { !card.restoring && !card.isWorking })
+        #expect(restores.backups.count == 1)
+        #expect(harness.requests.requests.count == requests)
+        #expect(card.result?.id == result.id)
         #expect(batch.rows.allSatisfy { AppModel.size(of: $0.shownFile) == 40_000 })
         #expect(store.entries().map(\.id) == [other.id])
     }
 
+    /// The card's ⌘Z (or Compare's Restore Original), then the batch's Restore All.
     @Test func cardThenBatch() async throws {
         let harness = Harness()
         let (batch, restores) = try await batch(harness)

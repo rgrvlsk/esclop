@@ -1103,7 +1103,10 @@ public final class AppModel {
             var job = factory.job(for: source, origin: origin, location: wasClipboardImage ? .inPlace : nil)
             // Its card is on screen, whatever "Show floating results" says; Retry shows it too.
             job.request.showResultUI = true
-            if besideOriginal, job.request.location == .inPlace { job.request.location = .sameFolder }
+            if besideOriginal, job.request.location == .inPlace {
+                job.request.location = .sameFolder
+                job.request.locationFromSettings = false
+            }
             choice.apply(to: &job.request)
             job.request.crop = kept.crop
             job.request.downscale = kept.scale < 1 ? kept.scale : nil
