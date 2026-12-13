@@ -150,7 +150,12 @@ extension AppModel {
     /// Optimises files; results go back on the clipboard when they came from it and the setting
     /// says so.
     public func optimise(_ urls: [URL], origin: RequestOrigin, aggressive: Bool = false) {
-        optimise(urls, origin: origin, aggressive: aggressive, copy: nil)
+        if urls.count > 1, origin == .app || origin == .finder || origin == .dropZone {
+            guard let choice = chooseBatch(urls, aggressive) else { return }
+            optimise(urls, origin: origin, aggressive: aggressive, copy: nil, adjust: { choice.apply(to: &$0.request) })
+        } else {
+            optimise(urls, origin: origin, aggressive: aggressive, copy: nil)
+        }
     }
 
     /// `copied` is everything the copy put on the clipboard, in order (`urls` when nil). When the
@@ -442,7 +447,16 @@ extension AppModel {
     /// for each step, so it runs on a copy made beside the original; `dropCopySettled` removes that copy
     /// when the pipeline wrote its result elsewhere.
     private func optimiseDrop(_ files: [URL], aggressive: Bool, keepOriginals: Bool, pipeline: @escaping (URL) -> Pipeline?) {
-        guard keepOriginals else { return optimise(files, origin: .dropZone, aggressive: aggressive, copy: nil, pipeline: pipeline) }
+        let choice: OptimiseChoice?
+        if files.count > 1, files.allSatisfy({ pipeline($0) == nil }) {
+            guard let selected = chooseBatch(files, aggressive) else { return }
+            choice = selected
+        } else {
+            choice = nil
+        }
+        guard keepOriginals else {
+            return optimise(files, origin: .dropZone, aggressive: aggressive, copy: nil, adjust: { choice?.apply(to: &$0.request) }, pipeline: pipeline)
+        }
         Task {
             var sources: [URL] = []
             for file in files {
@@ -463,7 +477,11 @@ extension AppModel {
                 }
             }
             guard !sources.isEmpty else { return }
-            optimise(sources, origin: .dropZone, aggressive: aggressive, copy: nil, adjust: { $0.request.location = .sameFolder }, pipeline: pipeline)
+            optimise(sources, origin: .dropZone, aggressive: aggressive, copy: nil, adjust: {
+                choice?.apply(to: &$0.request)
+                $0.request.location = .sameFolder
+                $0.request.locationFromSettings = false
+            }, pipeline: pipeline)
         }
     }
 

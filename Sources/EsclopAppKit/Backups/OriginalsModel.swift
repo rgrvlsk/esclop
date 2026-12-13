@@ -46,7 +46,10 @@ final class OriginalsModel {
     func load() async {
         loads += 1
         let (store, log, load) = (store, app.service.results, loads)
-        let read = await Task.detached(priority: .userInitiated) { Self.items(store.entries(), log: log) }.value
+        let read = await Task.detached(priority: .userInitiated) {
+            let present = store.entries().filter { FileManager.default.fileExists(atPath: $0.backup.path) }
+            return Self.items(present, log: log)
+        }.value
         guard load == loads else { return }
         items = read
         loaded = true

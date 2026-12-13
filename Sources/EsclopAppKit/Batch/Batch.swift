@@ -67,6 +67,12 @@ public final class BatchRow: Identifiable {
         return FileManager.default.fileExists(atPath: backup.path)
     }
 
+    /// Keep the backup URL as provenance. A nil URL means the source was never replaced.
+    /// The file changed on disk, so views must check canRestore again.
+    func backupRemoved() {
+        withMutation(keyPath: \.state) {}
+    }
+
     public var isFinished: Bool {
         switch state {
         case .waiting, .working: return false

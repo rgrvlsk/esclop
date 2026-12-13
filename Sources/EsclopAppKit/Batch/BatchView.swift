@@ -23,6 +23,7 @@ public struct BatchView: View {
     @State private var pointed: BatchRow.ID?
     /// The rows ⌫ asks about before it puts their originals back, as Restore All asks.
     @State private var restoring: [BatchRow]?
+    @State private var removing: [URL]?
     @FocusState private var focused: Bool
 
     public init(batch: Batch, app: AppModel) {
@@ -82,6 +83,29 @@ public struct BatchView: View {
                 Button(Strings.text("Cancel"), role: .cancel) {}
             }
             .onChange(of: batch.rows.map(\.id)) { _, ids in selection.formIntersection(ids) }
+            if !batch.isRunning {
+                let backups = batch.restorable.compactMap { $0.result?.backup }
+                if !backups.isEmpty {
+                    Divider()
+                    HStack {
+                        Text(Strings.text("Originals"))
+                        Spacer()
+                        Button(Strings.text("Show in Finder")) { app.reveal(backups) }
+                        Button(Strings.text("Remove…"), role: .destructive) { removing = backups }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .confirmationDialog(
+                        removing?.count == 1 ? Strings.text("Remove this original?") : Strings.format("Remove %d originals?", removing?.count ?? 0),
+                        isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                        titleVisibility: .visible, presenting: removing
+                    ) { urls in
+                        Button(Strings.text("Remove"), role: .destructive) { Task { await app.removeBatchOriginals(urls, from: batch) } }
+                    } message: { _ in
+                        Text(Strings.text("These files can no longer be restored. This cannot be undone."))
+                    }
+                }
+            }
             if !selected.isEmpty {
                 Divider()
                 selectionBar
@@ -278,7 +302,7 @@ struct BatchRowView: View {
         case let .working(fraction):
             DeflateBar(end: 1, progress: fraction > 0 ? fraction : nil, tint: Ink.progress, filled: false)
         case let .done(result):
-            DeflateBar(end: result.bytesBefore > 0 ? min(1, Double(result.bytesAfter) / Double(result.bytesBefore)) : 1, progress: nil, tint: Ink.saving, filled: true)
+            DeflateBar(end: BatchPresentation.saving(before: result.bytesBefore, after: result.bytesAfter), progress: nil, tint: Ink.saving, filled: true)
         case .waiting:
             DeflateBar(end: 1, progress: nil, tint: Ink.progress, filled: false).opacity(0.5)
         default:

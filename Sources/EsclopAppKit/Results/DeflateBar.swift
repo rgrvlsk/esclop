@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The detail's deflate bar (DESIGN.md): the original size as a full-width bar that contracts to
-// the new proportion when the detail opens.
+// Batch progress while working and the fraction saved when finished.
 
 import SwiftUI
 
 struct DeflateBar: View {
-    /// 1 is the original size.
+    /// 1 means the entire original size was saved.
     var end: Double
     /// Work done while optimising, drawn in the accent over the full bar.
     var progress: Double?
@@ -19,7 +18,7 @@ struct DeflateBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.08))
                 if filled {
-                    Capsule().fill(tint).frame(width: max(6, width * end))
+                    Capsule().fill(tint).frame(width: width * end)
                 } else {
                     // An end of 0 leaves the bare track: nothing saved, nothing to show.
                     if end > 0 { Capsule().fill(Color.primary.opacity(0.18)).frame(width: max(6, width * end)) }

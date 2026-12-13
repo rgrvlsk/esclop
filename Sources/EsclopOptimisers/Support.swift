@@ -247,6 +247,9 @@ enum ResultWriter {
             try Paths.ensure(folder)
             StagedFiles.removeLeftovers(in: folder)
             try fm.moveItem(at: produced.url, to: staging)
+            if inPlace, kind == .image {
+                try copyFinderDetails(from: source, to: staging)
+            }
             if fm.fileExists(atPath: destination.path) {
                 _ = try fm.replaceItemAt(destination, withItemAt: staging)
             } else {
@@ -300,6 +303,25 @@ enum ResultWriter {
     static func markNote() -> String {
         let date = ISO8601DateFormatter().string(from: Date())
         return #"{"by":"esclop","at":"\#(date)"}"#
+    }
+
+    /// A conversion creates a new file, so Finder cannot inherit these from the destination.
+    /// Apply them on the destination volume before committing the replacement. Do not copy
+    /// the old type, creator, alias flags, embedded metadata or L’Esclop’s own marks.
+    static func copyFinderDetails(from source: URL, to staging: URL) throws {
+        for name in ["com.apple.metadata:_kMDItemUserTags", "com.apple.metadata:kMDItemFinderComment"] {
+            if let value = Xattr.get(name, at: source) { try Xattr.set(name, value, at: staging) }
+        }
+        let name = "com.apple.FinderInfo"
+        guard let info = Xattr.get(name, at: source), info.count == 32 else { return }
+        var target = Xattr.get(name, at: staging) ?? Data(count: 32)
+        guard target.count == 32 else { return }
+        // FileInfo's two flag bytes are big-endian. Keep invisibility, stationery and name
+        // lock, the Finder label and hidden extension, then the two icon coordinates.
+        target[8] = (target[8] & ~0x58) | (info[8] & 0x58)
+        target[9] = (target[9] & ~0x1E) | (info[9] & 0x1E)
+        target[10 ..< 14] = info[10 ..< 14]
+        try Xattr.set(name, target, at: staging)
     }
 
     static func copyDates(from source: URL, to target: URL) {

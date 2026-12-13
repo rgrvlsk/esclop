@@ -154,9 +154,10 @@ final class FakeDrag: NSObject, NSDraggingInfo {
         #expect(try Data(contentsOf: file) == original)
         // Another choice on the card runs again beside the original, not over it.
         let card = try #require(harness.model.cards.first)
-        harness.model.reprocess(card, choice: OptimiseChoice(compression: .aggressive))
+        harness.model.reprocess(card, choice: OptimiseChoice(format: .webp, compression: .aggressive))
         #expect(await eventually { harness.requests.requests.count == 2 && card.result != nil })
         #expect(harness.requests.requests.last?.location == .sameFolder)
+        #expect(harness.requests.requests.last?.locationFromSettings != true)
         #expect(try Data(contentsOf: file) == original)
 
         try harness.model.service.context.pipelines.save(PresetZonesTests.pipeline("Shrink", PresetZonesTests.everything))
