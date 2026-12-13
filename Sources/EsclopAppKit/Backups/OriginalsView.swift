@@ -86,6 +86,9 @@ struct OriginalsView: View {
 
     @ViewBuilder private func menu(_ items: [OriginalItem]) -> some View {
         if !items.isEmpty {
+            if items.count == 1, let item = items.first, !item.inPlace {
+                Button(Strings.text("Compare with the original…")) { model.app.onCompare?(item.result) }
+            }
             if items.contains(where: { !$0.inPlace }) { Button(Strings.text("Restore")) { restore(items) } }
             Button(Strings.text("Show in Finder")) { model.reveal(items) }
             if items.count == 1 { Button(Strings.text("Quick Look")) { QuickLookPresenter.shared.show(items[0].entry.backup) } }
@@ -165,6 +168,7 @@ struct OriginalRow: View {
             if hovering {
                 HStack(spacing: 4) {
                     if !item.inPlace {
+                        RowButton(symbol: "rectangle.split.2x1", title: Strings.text("Compare with the original…")) { model.app.onCompare?(item.result) }
                         RowButton(symbol: "arrow.uturn.backward", title: Strings.text("Restore")) { Task { await model.restore([item]) } }
                     }
                     RowButton(symbol: "folder", title: Strings.text("Show in Finder")) { model.reveal([item]) }
@@ -181,6 +185,9 @@ struct OriginalRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([item.entry.original.lastPathComponent, folder, details, item.inPlace ? Strings.text("In place") : nil].compactMap(\.self).joined(separator: ", "))
         .accessibilityActions {
+            if !item.inPlace {
+                Button(Strings.text("Compare with the original…")) { model.app.onCompare?(item.result) }
+            }
             if !item.inPlace { Button(Strings.text("Restore")) { Task { await model.restore([item]) } } }
             Button(Strings.text("Show in Finder")) { model.reveal([item]) }
             Button(Strings.text("Remove…"), action: remove)

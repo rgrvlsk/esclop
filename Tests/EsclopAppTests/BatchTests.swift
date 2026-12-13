@@ -28,6 +28,21 @@ import Testing
         (1 ... count).map { harness.temp.file("file \($0).png", bytes: bytes) }
     }
 
+    @Test func manualBatchCanCancelOrConvertWithoutReplacingOptionDroppedFiles() async throws {
+        let harness = Harness()
+        let files = files(harness, 4)
+        harness.model.chooseBatch = { _, _ in nil }
+        harness.model.optimiseChosen(files)
+        #expect(harness.model.batch == nil)
+        harness.model.chooseBatch = { _, _ in OptimiseChoice(format: .webp, compression: .aggressive) }
+        harness.model.optimiseDropped(files, harder: false, keepOriginals: true)
+        #expect(await eventually { harness.model.batch?.isRunning == false })
+        #expect(harness.requests.requests.count == 4)
+        #expect(harness.requests.requests.allSatisfy {
+            $0.format == .webp && $0.quality == .aggressive && $0.location == .sameFolder && $0.locationFromSettings != true
+        })
+    }
+
     @Test func manyDroppedFilesGoToTheBatchWindow() async throws {
         let harness = Harness()
         var shown: [Batch] = []
@@ -40,6 +55,8 @@ import Testing
         #expect(harness.model.cards.isEmpty, "no floating result per file")
         #expect(batch.optimised == 5)
         #expect(batch.bytesBefore == 500_000)
+        #expect(BatchPresentation(batch: batch).barEnd == 0.6)
+        #expect(BatchPresentation.saving(before: 100, after: 120) == 0)
         #expect(batch.bytesAfter == 200_000, "the fake engine keeps 40 %")
         #expect(harness.announcements.texts == ["Batch finished: 5 files, 300\u{00A0}kB saved"], "announced once, at the end")
     }

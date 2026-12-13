@@ -53,7 +53,7 @@ public struct BatchPresentation: Equatable {
         barIsNeutral = !batch.isRunning && !saved
         change = saved ? Figures.change(before: before, after: after, locale: locale) : nil
         percent = before > 0 && !Figures.isNoSaving(before: before, after: after) ? Figures.percent(before: before, after: after, locale: locale) : nil
-        barEnd = before > 0 ? min(1, max(0, Double(after) / Double(before))) : 1
+        barEnd = Self.saving(before: before, after: after)
         var parts: [String] = []
         if batch.optimised > 0 { parts.append(count(batch.optimised, one: "1 optimised", other: "%d optimised")) }
         if batch.unchanged > 0 { parts.append(count(batch.unchanged, one: "1 already optimised", other: "%d already optimised")) }
@@ -65,6 +65,10 @@ public struct BatchPresentation: Equatable {
         counts = parts.joined(separator: " · ")
         let savedBytes = Figures.bytes(max(0, before - after), locale: locale)
         announcement = batch.total == 1 ? f("Batch finished: 1 file, %@ saved", savedBytes) : f("Batch finished: %d files, %@ saved", batch.total, savedBytes)
+    }
+
+    static func saving(before: Int, after: Int) -> Double {
+        before > 0 ? min(1, max(0, (Double(before) - Double(after)) / Double(before))) : 0
     }
 
     /// A row's status line: "2.4 MB → 612 kB", "Waiting", "Optimising 40 %", the error.

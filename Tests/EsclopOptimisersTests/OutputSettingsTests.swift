@@ -11,9 +11,26 @@ import Testing
 import UniformTypeIdentifiers
 
 @Suite struct OutputSettingsTests {
-    /// A location from the settings sends a conversion where "Converted images go" says (next to
-    /// the original), so the in-place default no longer removes the source. An explicit in-place
-    /// request still converts in place.
+    @Test(.enabled(if: Harness.hasRealEngine)) func defaultImageConversionKeepsTheOriginalAndFinderPosition() async throws {
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        let png = world.file("photo.png")
+        try Fixture.png(png)
+        let original = try Data(contentsOf: png)
+        var info = Data(count: 32)
+        info[10 ..< 14] = Data([0, 80, 0, 120])
+        try Xattr.set("com.apple.FinderInfo", info, at: png)
+        var request = world.request(png, origin: .app)
+        request.locationFromSettings = true
+        let result = try await world.engine.convert(png, to: .jpeg, request: request, progress: { _ in })
+        #expect(result.output == world.file("photo.jpg"))
+        #expect(!FileManager.default.fileExists(atPath: png.path))
+        let backup = try #require(result.backup)
+        #expect(try Data(contentsOf: backup) == original)
+        #expect(Xattr.get("com.apple.FinderInfo", at: result.output)?[10 ..< 14] == info[10 ..< 14])
+    }
+
+    /// An explicit same-folder preference keeps the source. An explicit request overrides it.
     @Test func conversionsFollowConvertedBehaviour() async throws {
         let world = try await TestWorld()
         defer { Task { await world.finish() } }

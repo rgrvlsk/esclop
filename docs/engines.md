@@ -238,7 +238,7 @@ Swift code reads typed values: `EsclopSettings.stripMetadata.value` (or `.value(
 | `optimisedVideoBehaviour` | FileBehaviour | `.inPlace` | output | Optimised videos go |
 | `optimisedPDFBehaviour` | FileBehaviour | `.inPlace` | output | Optimised PDFs go |
 | `optimisedAudioBehaviour` | FileBehaviour | `.inPlace` | output | Optimised audio goes |
-| `convertedImageBehaviour` | FileBehaviour | `.sameFolder` | output | Converted images go |
+| `convertedImageBehaviour` | FileBehaviour | `.inPlace` | output | Converted images go |
 | `convertedVideoBehaviour` | FileBehaviour | `.inPlace` | output | Converted videos go |
 | `convertedAudioBehaviour` | FileBehaviour | `.inPlace` | output | Converted audio goes |
 | `sameFolderNameTemplate` | String | `%f-optimised` | output | File name beside the original |

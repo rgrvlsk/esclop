@@ -392,7 +392,7 @@ public enum EsclopSettings {
         description: "Replacing the original keeps it as a backup; the other places leave it untouched.", section: .output
     )
     public static let convertedImageBehaviour = Setting<FileBehaviour>(
-        "convertedImageBehaviour", default: .sameFolder, title: "Converted images go",
+        "convertedImageBehaviour", default: .inPlace, title: "Converted images go",
         description: "Replacing the original keeps it as a backup; the other places leave it untouched.", section: .output
     )
     public static let convertedVideoBehaviour = Setting<FileBehaviour>(

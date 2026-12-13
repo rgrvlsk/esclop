@@ -240,6 +240,16 @@ enum ResultWriter {
             copyDates(from: source, to: produced.url)
         }
 
+        // Finder's FileInfo stores the icon's vertical and horizontal coordinates at bytes
+        // 10...13. Carry only the position, never the old format's type or creator codes.
+        if inPlace, kind == .image, let info = Xattr.get("com.apple.FinderInfo", at: source), info.count == 32 {
+            var target = Xattr.get("com.apple.FinderInfo", at: produced.url) ?? Data(count: 32)
+            if target.count == 32 {
+                target[10 ..< 14] = info[10 ..< 14]
+                try? Xattr.set("com.apple.FinderInfo", target, at: produced.url)
+            }
+        }
+
         // Stage next to the destination so the final swap stays on one volume.
         let folder = destination.deletingLastPathComponent()
         let staging = folder.appendingPathComponent(".\(destination.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")

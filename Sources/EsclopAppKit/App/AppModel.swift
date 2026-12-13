@@ -29,6 +29,9 @@ public final class AppModel {
     /// Fetches a copied web address (`WebDownload.fetch`); a fake in tests.
     @ObservationIgnored var download: @Sendable (URL, WebDownload.Terms) async throws -> URL = { try await WebDownload.fetch($0, terms: $1) }
     /// "Optimise Files…" asks before many files from folders; an alert in the app, recorded in tests.
+    @ObservationIgnored var chooseBatch: @MainActor ([URL], Bool) -> OptimiseChoice? = { _, harder in
+        OptimiseChoice(compression: harder ? .aggressive : .adaptive)
+    }
     @ObservationIgnored var confirmFolders: @MainActor (_ question: String, _ button: String) -> Bool = FinderServices.ask
     /// Copied addresses offered this session: each is offered once.
     @ObservationIgnored var offeredAddresses: Set<URL> = []

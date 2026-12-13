@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Keep original format": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conserva el format original"
+          }
+        }
+      }
+    },
     "%@ %@ answered in %d ms: protocol %@, %d tools, jobs run %@.": {
       "localizations": {
         "ca": {

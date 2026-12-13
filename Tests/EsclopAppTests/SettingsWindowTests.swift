@@ -238,7 +238,9 @@ import Testing
         #expect(!model.isEnabled("specificFolderTemplate"), "no kind of file goes to a specific folder by default")
         model.set("optimisedPDFBehaviour", to: .string("specificFolder"))
         #expect(model.isEnabled("specificFolderTemplate"))
-        #expect(model.isEnabled("sameFolderNameTemplate"), "converted images go next to the original by default")
+        #expect(!model.isEnabled("sameFolderNameTemplate"))
+        model.set("convertedImageBehaviour", to: .string("sameFolder"))
+        #expect(model.isEnabled("sameFolderNameTemplate"))
     }
 
     // MARK: Staying in sync

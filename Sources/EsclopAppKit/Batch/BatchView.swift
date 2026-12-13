@@ -23,6 +23,7 @@ public struct BatchView: View {
     @State private var pointed: BatchRow.ID?
     /// The rows ⌫ asks about before it puts their originals back, as Restore All asks.
     @State private var restoring: [BatchRow]?
+    @State private var removing: [URL]?
     @FocusState private var focused: Bool
 
     public init(batch: Batch, app: AppModel) {
@@ -82,6 +83,29 @@ public struct BatchView: View {
                 Button(Strings.text("Cancel"), role: .cancel) {}
             }
             .onChange(of: batch.rows.map(\.id)) { _, ids in selection.formIntersection(ids) }
+            if !batch.isRunning {
+                let backups = batch.restorable.compactMap { $0.result?.backup }
+                if !backups.isEmpty {
+                    Divider()
+                    HStack {
+                        Text(Strings.text("Originals"))
+                        Spacer()
+                        Button(Strings.text("Show in Finder")) { app.reveal(backups) }
+                        Button(Strings.text("Remove…"), role: .destructive) { removing = backups }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .confirmationDialog(
+                        removing?.count == 1 ? Strings.text("Remove this original?") : Strings.format("Remove %d originals?", removing?.count ?? 0),
+                        isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                        titleVisibility: .visible, presenting: removing
+                    ) { urls in
+                        Button(Strings.text("Remove"), role: .destructive) { Task { await app.removeBatchOriginals(urls, from: batch) } }
+                    } message: { _ in
+                        Text(Strings.text("These files can no longer be restored. This cannot be undone."))
+                    }
+                }
+            }
             if !selected.isEmpty {
                 Divider()
                 selectionBar
@@ -278,7 +302,7 @@ struct BatchRowView: View {
         case let .working(fraction):
             DeflateBar(end: 1, progress: fraction > 0 ? fraction : nil, tint: Ink.progress, filled: false)
         case let .done(result):
-            DeflateBar(end: result.bytesBefore > 0 ? min(1, Double(result.bytesAfter) / Double(result.bytesBefore)) : 1, progress: nil, tint: Ink.saving, filled: true)
+            DeflateBar(end: BatchPresentation.saving(before: result.bytesBefore, after: result.bytesAfter), progress: nil, tint: Ink.saving, filled: true)
         case .waiting:
             DeflateBar(end: 1, progress: nil, tint: Ink.progress, filled: false).opacity(0.5)
         default:
@@ -352,25 +376,26 @@ struct BatchSelectionMenu: View {
         let finished = rows.filter(\.isFinished)
         let restorable = rows.filter(\.canRestore)
         let failed = rows.filter(\.canRetry)
-        let kinds = Set(finished.map { MediaKind.of($0.source) })
+        let runnable = finished.filter(\.canRunAgain)
+        let kinds = Set(runnable.map { MediaKind.of($0.source) })
         if rows.count == 1, let result = rows[0].result {
             // Its floating result, with the options popover's every choice.
             Button(Strings.text("Show as Result")) { app.show(result) }
             Button(Strings.text("Compare with the original…")) { app.onCompare?(result) }
             Divider()
         }
-        if !finished.isEmpty {
+        if !runnable.isEmpty {
             Menu(Strings.text("Optimise Again With")) {
                 if kinds.count == 1, let kind = kinds.first, !OptionsModel.formats(for: kind).isEmpty {
                     Section(Strings.text("Format")) {
                         ForEach(OptionsModel.formats(for: kind), id: \.self) { format in
-                            Button(format.displayName) { run { await app.rerun(finished, as: format) } }
+                            Button(format.displayName) { run { await app.rerun(runnable, as: format) } }
                         }
                     }
                 }
                 Section(Strings.text("Compression")) {
                     ForEach(OptimiseChoice.Compression.allCases, id: \.self) { compression in
-                        Button(compression.title) { run { await app.rerun(finished, compression: compression) } }
+                        Button(compression.title) { run { await app.rerun(runnable, compression: compression) } }
                     }
                 }
             }
@@ -378,14 +403,14 @@ struct BatchSelectionMenu: View {
             if kinds.isSubset(of: [.image, .video]) {
                 Menu(Strings.text("Crop")) {
                     ForEach(CropAspect.presets.filter { $0 != .free }) { aspect in
-                        Button(aspect.title) { run { await app.crop(finished, to: aspect) } }
+                        Button(aspect.title) { run { await app.crop(runnable, to: aspect) } }
                     }
                 }
                 Menu(Strings.text("Downscale")) {
                     ForEach([2000, 1280], id: \.self) { side in
-                        Button("\(side)\u{00A0}px") { run { await app.downscale(finished, longSide: side) } }
+                        Button("\(side)\u{00A0}px") { run { await app.downscale(runnable, longSide: side) } }
                     }
-                    Button(Strings.text("Half")) { run { await app.downscale(finished, longSide: nil) } }
+                    Button(Strings.text("Half")) { run { await app.downscale(runnable, longSide: nil) } }
                 }
             }
         }

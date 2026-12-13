@@ -76,6 +76,7 @@ public final class AppServices {
         model.onOpenPipelines = { [weak pipelinesWindow] name in pipelinesWindow?.show(name) }
         let compareWindow = CompareWindowController(model: CompareModel(app: model))
         self.compareWindow = compareWindow
+        model.chooseBatch = AppModel.askBatchOptions
         model.onCompare = { [weak compareWindow] result in compareWindow?.show(result) }
         let panels = FloatingPanelController(model: model)
         self.panels = panels

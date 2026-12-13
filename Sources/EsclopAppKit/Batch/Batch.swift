@@ -27,7 +27,7 @@ public final class BatchRow: Identifiable {
             switch (lhs, rhs) {
             case (.waiting, .waiting), (.unchanged, .unchanged), (.cancelled, .cancelled): return true
             case let (.working(a), .working(b)): return a == b
-            case let (.done(a), .done(b)), let (.restored(a), .restored(b)): return a.id == b.id
+            case let (.done(a), .done(b)), let (.restored(a), .restored(b)): return a.id == b.id && a.backup == b.backup
             case let (.failed(a), .failed(b)): return a == b
             default: return false
             }
@@ -65,6 +65,14 @@ public final class BatchRow: Identifiable {
     public var canRestore: Bool {
         guard let backup = result?.backup else { return false }
         return FileManager.default.fileExists(atPath: backup.path)
+    }
+
+    /// A removed backup must never turn a re-run into a second compression of the output.
+    var canRunAgain: Bool {
+        guard let result else { return isFinished }
+        if result.backup != nil { return true } // Restore reports a copy removed externally.
+        return result.source.standardizedFileURL != result.output.standardizedFileURL
+            && FileManager.default.fileExists(atPath: result.source.path)
     }
 
     public var isFinished: Bool {

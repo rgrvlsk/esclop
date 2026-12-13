@@ -67,6 +67,20 @@ import Testing
     }
 
     /// The card's ⌘Z (or Compare's Restore Original), then the batch's Restore All.
+    @Test func removingBatchCopiesLeavesResultsAndOtherBackups() async throws {
+        let harness = Harness()
+        let (batch, _) = try await batch(harness)
+        let copies = batch.restorable.compactMap { $0.result?.backup }
+        #expect(copies.count == 4)
+        let store = BackupStore(root: harness.model.service.context.locations.backups)
+        let other = try store.backUp(harness.temp.file("other.png", bytes: 42))
+        await harness.model.removeBatchOriginals(copies, from: batch)
+        #expect(batch.restorable.isEmpty)
+        #expect(batch.rows.allSatisfy { !$0.canRunAgain && $0.result?.backup == nil })
+        #expect(batch.rows.allSatisfy { AppModel.size(of: $0.shownFile) == 40_000 })
+        #expect(store.entries().map(\.id) == [other.id])
+    }
+
     @Test func cardThenBatch() async throws {
         let harness = Harness()
         let (batch, restores) = try await batch(harness)
