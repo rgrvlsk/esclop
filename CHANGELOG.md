@@ -12,7 +12,7 @@ Nothing yet.
 ## [0.2.1] - 2026-12-13
 
 - Choose compression and output format before starting a manual batch. Green bars show the fraction saved.
-- Image conversions now replace the source by default. Explicit output settings still apply.
+- Image conversions now replace the source by default. Explicit output settings still apply. In-place images retain Finder tags, label colour, comments, extension visibility and stored icon coordinates.
 - Compare a kept original with its result in Originals. After a batch, reveal its backups in Finder or delete them permanently.
 
 ## [0.2.0] - 2026-12-12

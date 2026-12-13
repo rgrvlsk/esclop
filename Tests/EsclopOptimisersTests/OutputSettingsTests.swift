@@ -11,23 +11,51 @@ import Testing
 import UniformTypeIdentifiers
 
 @Suite struct OutputSettingsTests {
-    @Test(.enabled(if: Harness.hasRealEngine)) func defaultImageConversionKeepsTheOriginalAndFinderPosition() async throws {
+    @Test(.enabled(if: Harness.hasRealEngine), arguments: [false, true])
+    func finderDetailsSurviveImageReplacementAndRestore(convert: Bool) async throws {
         let world = try await TestWorld(realEngine: true)
         defer { Task { await world.finish() } }
         let png = world.file("photo.png")
         try Fixture.png(png)
         let original = try Data(contentsOf: png)
+        let tags = "com.apple.metadata:_kMDItemUserTags"
+        let comment = "com.apple.metadata:kMDItemFinderComment"
+        let labels = try PropertyListSerialization.data(fromPropertyList: ["Blue\n4", "Project"], format: .binary, options: 0)
+        let note = try PropertyListSerialization.data(fromPropertyList: "Cover", format: .binary, options: 0)
+        try Xattr.set(tags, labels, at: png)
+        try Xattr.set(comment, note, at: png)
         var info = Data(count: 32)
+        info[9] = 8 // Finder label
         info[10 ..< 14] = Data([0, 80, 0, 120])
         try Xattr.set("com.apple.FinderInfo", info, at: png)
+        try FileManager.default.setAttributes([.extensionHidden: true], ofItemAtPath: png.path)
+        let expected = try #require(Xattr.get("com.apple.FinderInfo", at: png))
+        func checkFinder(_ url: URL) throws {
+            #expect(Xattr.get(tags, at: url) == labels)
+            #expect(Xattr.get(comment, at: url) == note)
+            #expect(Xattr.get("com.apple.FinderInfo", at: url)?[9 ..< 14] == expected[9 ..< 14])
+            #expect(try url.resourceValues(forKeys: [.hasHiddenExtensionKey]).hasHiddenExtension == true)
+        }
+        try checkFinder(png)
         var request = world.request(png, origin: .app)
         request.locationFromSettings = true
-        let result = try await world.engine.convert(png, to: .jpeg, request: request, progress: { _ in })
-        #expect(result.output == world.file("photo.jpg"))
-        #expect(!FileManager.default.fileExists(atPath: png.path))
+        let result: OptimisationResult
+        if convert {
+            result = try await world.engine.convert(png, to: .jpeg, request: request, progress: { _ in })
+            #expect(result.output == world.file("photo.jpg"))
+            #expect(!FileManager.default.fileExists(atPath: png.path))
+        } else {
+            result = try await world.engine.optimise(png, request: request, progress: { _ in })
+            #expect(result.output == png)
+        }
         let backup = try #require(result.backup)
         #expect(try Data(contentsOf: backup) == original)
-        #expect(Xattr.get("com.apple.FinderInfo", at: result.output)?[10 ..< 14] == info[10 ..< 14])
+        try checkFinder(result.output)
+        try checkFinder(backup)
+        try world.backups.restore(result)
+        #expect(try Data(contentsOf: png) == original)
+        try checkFinder(world.file("photo.png"))
+        if convert { #expect(!FileManager.default.fileExists(atPath: result.output.path)) }
     }
 
     /// An explicit same-folder preference keeps the source. An explicit request overrides it.
