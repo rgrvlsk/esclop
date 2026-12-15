@@ -183,6 +183,21 @@ on that one file. It replaces a long context menu. It is not the menu-bar menu. 
 - Every choice that changes size shows an estimate before it is applied. Long lists are
   drill-downs inside the popover, never inline walls. Only installed apps are listed.
 
+### Earlier popover study
+
+The [interactive study](docs/design/floating-result-prototype.html) and its
+[image](docs/design/options-popover.jpg), [other formats](docs/design/options-popover-types.jpg),
+[size and sharing](docs/design/options-popover-size-share.jpg) and
+[rule](docs/design/options-popover-rules.jpg) boards show the earlier three-tab layout.
+They illustrate two constraints that still matter. Keep the tabs in reach and scroll long
+content at the height limit, without shrinking labels. When a saved rule determines the
+result, identify that rule and distinguish it from the default suggestion.
+
+The study uses a pinned header, a 30 pt segmented control, 16 pt padding, 34–36 pt rows,
+four format tiles per row and a fade below the scrolling content. Its rule card gives the
+origin, the applied choice, the default suggestion and a link to manage rules. The current
+app follows the headerless, four-tab layout and the control sizes above.
+
 ## Origin rules
 The suggestion comes from where the file came from and its format.
 
