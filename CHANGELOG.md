@@ -7,6 +7,8 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
+Nothing yet.
+
 ## [0.2.2] - 2026-12-15
 
 - Find clipboard, folder and drop settings by source. Preview which workflow handles a new file in a watched folder.
