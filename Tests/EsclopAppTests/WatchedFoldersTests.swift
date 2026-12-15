@@ -530,13 +530,16 @@ final class Flag: @unchecked Sendable {
 
     /// W5: making the stream can wait. The root watch opens each folder, and macOS holds that
     /// open while it asks about Desktop, Documents or Downloads; a FIFO holds it the same way until
-    /// a writer comes. Starting returns at once, and a file that lands meanwhile is not missed.
+    /// a writer comes. Files and folders that appear while it waits must both be noticed.
     @Test(.timeLimit(.minutes(1))) func aStreamThatWaitsToBeMadeHoldsNothingUp() async throws {
         let parent = TempDir()
         let pipe = parent.url.appendingPathComponent("pipe")
+        let later = parent.url.appendingPathComponent("Later", isDirectory: true)
         #expect(mkfifo(pipe.path, 0o600) == 0)
-        let rig = try Rig(alsoWatching: [pipe.path])
+        let rig = try Rig(alsoWatching: [pipe.path, later.path])
         #expect(rig.folders.isWatching)
+        #expect(rig.harness.model.watchedFolderCount == 1)
+        try FileManager.default.createDirectory(at: later, withIntermediateDirectories: false)
         _ = rig.land("while-waiting.png")
         // A writer lets FSEvents' open of the FIFO return, and the stream is made. Until that open
         // has started there is no reader, and a writer that does not wait is refused.
@@ -548,6 +551,7 @@ final class Flag: @unchecked Sendable {
         defer { close(writer) }
         #expect(await eventually { rig.harness.model.recent.count == 1 }, "the file that landed while it waited")
         #expect(rig.harness.model.recent.first?.source.lastPathComponent == "while-waiting.png")
+        #expect(rig.harness.model.watchedFolderCount == 2, "the folder created before the stream started")
         rig.folders.stop()
     }
 
