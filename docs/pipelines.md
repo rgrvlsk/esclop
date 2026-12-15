@@ -2,12 +2,16 @@
 
 A pipeline is a list of steps esclop runs on a file: optimise it, resize it, convert it, move
 it somewhere or copy a path. Pipelines run through `esclop pipeline run` and MCP.
-Automatic clipboard, drop-zone and watched-folder triggers are planned; their configuration
-can already be saved.
+While the app runs, a pipeline's triggers run it on their own: on new files in a folder, on what
+you copy, on what you drop on the drop zone, and with its hotkey (see [Triggers](#triggers)).
 
 The language follows Clop's step names and syntax. Supported operations depend on the
 engine and host; see [Coming from Clop](#coming-from-clop) for differences.
 esclop adds a file format around it (front matter, sections per kind of file, comments).
+
+In the app, the pipeline editor (menu → Pipelines…, or `esclop://pipelines`) makes and changes
+pipelines without the text: it saves the same files, written the way `esclop pipeline show`
+prints them.
 
 This page is the reference for people and for agents. The same catalog is available in code as
 `PipelineLanguage.steps`, and `PipelineLanguage.referenceMarkdown()` prints a compact version.
@@ -19,7 +23,7 @@ crop(longEdge: 1600) -> convert(to: webp) -> copyToClipboard(format: markdown)
 ```
 
 Each image is resized so its longest side is 1600 px, converted to WebP next to the original,
-and the CLI copies a Markdown link to it. MCP runs skip clipboard steps.
+and the app or the CLI copies a Markdown link to it. MCP runs skip clipboard steps.
 
 ## Syntax
 
@@ -72,18 +76,16 @@ crop(width: 1280) -> changeSpeed(factor: 1.5, frames: drop) -> targetSize(size: 
 
 ### Front matter
 
-UI metadata and automatic triggers are stored for the planned app; they are not active yet.
-
 Optional, between two `---` lines at the very top. Every key is optional.
 
 | Key | Meaning |
 |---|---|
 | `description` | One line saying what the pipeline is for. Shown in menus and to agents. |
-| `hotkey` | A global shortcut, for example `ctrl+alt+cmd+w`. |
+| `hotkey` | A global shortcut, for example `ctrl+alt+cmd+w`: modifiers (`ctrl`, `alt`, `cmd`, `shift`) and one key (a letter, a digit, `f1`–`f20`, `space`, `return`, `tab`, `escape`, `delete`). In the app it runs the pipeline on what is on the clipboard. |
 | `icon` | An SF Symbol name for preset zones and menus. |
 | `triggers` | What runs the pipeline on its own, comma separated (see below). |
 | `optimiseFirst` | `true` optimises each file before the steps (after any leading `if`). Skipped when the first step already re-encodes (`convert`, `crop`, `downscale`). Default `false`. |
-| `hideResult` | `true` runs without showing the floating result. Default `false`. |
+| `hideResult` | `true` runs without a floating result or a batch window row when the clipboard, the drop zone, a preset zone, a watched folder, Finder's right-click menu or the hotkey runs it. Run on Files… and the Share tab still show it. Default `false`. |
 
 ### Sections
 
@@ -97,13 +99,22 @@ A plain Clop pipeline is just an `[any]` section, so Clop text is a valid `.pipe
 
 | Trigger | Runs the pipeline |
 |---|---|
-| `clipboard` | on files and images you copy |
-| `dropZone` | on files dropped on the drop zone |
-| `presetZone` | from a preset zone shown while you drag (Control-drag in the drop zone) |
-| `folder("~/path")` | on new files in that folder |
-| `rightClick` | from Finder's right-click menu |
+| `clipboard` | on files and images you copy, instead of the plain optimisation, for the kinds it has steps for; the clipboard settings still decide which copies L'Esclop handles. It runs on a copy of a copied file, never on the original, and the copy goes back on the clipboard; `if(copiedBy:)` sees the app the copy was made in |
+| `dropZone` | on files dropped on the drop zone (not on its harder drop), instead of the plain optimisation, for the kinds it has steps for |
+| `presetZone` | from a preset zone beside the drop zone while you drag (order and built-in templates: Settings › Floating results › Preset zones) |
+| `folder("~/path")` | on new files directly in that folder, instead of the plain optimisation, for the kinds it has steps for; the folder is watched even when no Settings list names it |
+| `rightClick` | from Finder's right-click menu: Quick Actions › Run a Pipeline with L’Esclop… lists every pipeline with this trigger (one runs straight away) |
 | `cli` | as a quick action offered by the command line |
 | `mcp` | when an AI agent asks for it; listed as a tool hint |
+
+A `folder(...)` pipeline ignores the general “Strip metadata” setting. Add `stripExif` to
+remove metadata. Plain watched folders still use the setting, as do agents running pipelines over MCP.
+
+A `folder(...)` pipeline sees the same new files as the Settings folder lists: hidden,
+temporary and already optimised files are skipped, a file still being written waits, and more
+files of one kind at once than its count (`maxImageFileCount` and the like) are left alone. The
+size limits do not apply; the pipeline can filter with `if(...)`. When two pipelines name the
+same folder, the first by name runs; the same holds for `clipboard` and `dropZone`.
 
 ## Steps
 
@@ -121,7 +132,7 @@ format and the pixel size.
   (hardware), `slowHighQuality` (software, smaller) or `visuallyLossless` for video.
 - `compression`: 5 (best quality) to 100 (smallest file), `adaptive` to pick per file, or `auto`
   to follow the app's setting. Overrides `encoder` for how hard to compress.
-- `adaptive`: `true` lets the format change when that is smaller (PNG to JPEG and back). Images only.
+- `adaptive`: `true` also tries a PNG without transparency as JPEG and keeps the JPEG when it is much smaller. Images only.
 - `dpi`: PDFs only. Downsample images inside the PDF: 300 keeps print quality, 150 is for screens, 72 is smallest.
 
 `downscale(factor, location?)` applies to images, video and audio. Scale down keeping the proportions.
@@ -132,7 +143,8 @@ format and the pixel size.
 `convert(to, location?)` applies to images, video and audio. Change the format and compress in the same pass.
 `location` defaults to `sameFolder`, so the original stays. Converting to the format the file
 already has does nothing.
-- `to`: images `webp`, `avif`, `heic`, `jxl`, `jpeg` (or `jpg`), `png`, `gif`, `tiff`, `bmp`;
+- `to`: images `webp`, `avif`, `heic`, `jpeg` (or `jpg`), `png`, `gif`, `tiff`, `bmp` (`jxl` only on a Mac
+  that writes JPEG XL; macOS 26 reads it only);
   video `mp4`, `hevc` (hardware H.265), `x265` (software H.265, smaller), `av1`, `webm`, `mov`,
   `mkv`, `gif` (animated); audio `m4a`, `aac`, `mp3`, `ogg`, `opus`, `flac`, `wav`, `aiff`.
   `avif` is the image format; the AV1 video codec is `av1`.
@@ -146,8 +158,9 @@ exact pixels or crop to a shape. Give at least one size.
 - `smartCrop`: `true` keeps the most interesting region instead of the centre.
 
 `extractPagesAsImages(format?, quality?, location?)` applies to PDFs. Save each page as an image; by default
-next to the PDF. With a single page, the following steps continue on that image; otherwise they
-continue on the PDF.
+next to the PDF. The pages are optimised and named after the PDF, the number padded to the page
+count (`doc-1.jpg` of 3 pages, `doc-01.jpg` of 12), as `esclop pdf pages` names them. With a
+single page, the following steps continue on that image; otherwise they continue on the PDF.
 - `format`: `jpeg` (default) or `png`.
 - `quality`: `low` (72 dpi), `medium` (144 dpi, default) or `high` (216 dpi).
 
@@ -156,7 +169,11 @@ continue on the PDF.
 1024. Check the destination's current upload limit. Do not follow it with
 `optimise`: that would compress twice.
 
-`stripExif` applies to images and video. Remove EXIF and GPS metadata.
+`stripExif` removes metadata such as EXIF, GPS and XMP from images, videos and PDFs.
+Pipelines ignore the general “Strip metadata” setting. Only `stripExif` asks to remove
+metadata, even with `optimiseFirst: true`. For example, `convert(to: webp)` keeps the
+photo’s location and `convert(to: webp) -> stripExif` removes it. Agents running pipelines
+over MCP must also strip metadata when the setting is on.
 
 `watermark(image, position?, opacity?, scale?, location?)` applies to images and video. Overlay an image.
 - `image`: path to the watermark, templates allowed (`"%P/logo.png"`). A PNG with transparency works best.
@@ -222,7 +239,7 @@ streaming services, -23 broadcast.
 
 `runScript(path?, code?)` runs a shell script with the file as `$1` (also in
 `$ESCLOP_INPUT_FILE`). `code` is one line of zsh; `path` is a script file (run directly when
-executable, through zsh otherwise). The bundled tools (ffmpeg, gs, exiftool...) are in
+executable, through zsh otherwise). The bundled tools (ffmpeg, gifsicle, esclop-engine) are in
 `$ESCLOP_BIN`. When the script prints the path of an existing file of the same kind, the pipeline
 continues with that file. A non-zero exit fails the file and the log shows its error output.
 Scripts only run where the setting that allows them is on; agents cannot run them unless you
@@ -241,10 +258,12 @@ of the same kind, the pipeline continues with it.
 `markdown` (an image or link). `relativeTo` makes the path or link relative to a folder, such as
 `"~/Projects/blog"`.
 
-`copyLinkForSending(expiration?)` shares the file through a link and copies the link. `expiration`
-stops sharing after `15m`, `1h`, `1d`, `3d`... or `never`; left out, the app's setting decides.
+`copyLinkForSending(expiration?)` comes from Clop, which shares the file through its own service.
+L'Esclop has no such service: the step is skipped with that reason, and `expiration` is read but
+unused. Use `upload(to:)` with one of your upload targets instead.
 
-`fork(location?)` saves the result so far as a second result, then continues with the same
+`fork(location?)` saves the result so far as a second result (in the app, a floating result of
+its own beside the pipeline's), then continues with the same
 file: `optimise -> fork -> convert(to: webp)` gives the optimised original and a WebP. Without a
 `location` the forked file stays where it is, or goes to a temporary folder when a later step
 would overwrite it. With a `location` a copy is saved there.
@@ -253,11 +272,17 @@ would overwrite it. With a `location` a copy is saved there.
 
 `uploadWith(app)` uploads with an upload app; `app` is `dropshare`.
 
-`openWith(app)`. open the file in the app named by `app`: `openWith(app: Preview)`.
+`upload(to?)` uploads the file to one of your upload targets (Settings › Uploads: S3-compatible
+storage) and copies its link; without `to`, the default target. It needs the app, which holds
+the keys: from the command line without the app it is skipped with a note. For agents it needs
+`allowUploads`. `optimise -> upload(to: "R2")`.
 
-The CLI supports opening files and copying paths or Markdown with `pbcopy`. Image-data
-clipboard, sharing, shelf and upload actions require the planned app integration and are
-currently skipped with a run-log message. MCP uses a host that skips these host actions.
+`openWith(app)` opens the file in the app named by `app`: `openWith(app: Preview)`.
+
+The app performs every step above except `copyLinkForSending`; a shelf or upload app that is not
+installed skips its step with that reason. The CLI without the app opens files and copies paths
+or Markdown with `pbcopy`, and skips image data, shelf and upload apps and forks with a run-log
+message. MCP runs skip these steps; an agent's `upload` needs `allowUploads`.
 
 ## Where results go
 
@@ -318,11 +343,11 @@ Paths and names may use these tokens. They describe the file the pipeline starte
 
 | Name | Steps |
 |---|---|
-| to WebP | `[image]` `convert(to: webp)` |
+| to WebP | `[image]` `convert(to: webp) -> stripExif` |
 | sort screenshots | `[image]` `if(regex: "^(screen\s?shot\|cleanshot)") -> optimise -> move(to: "~/Pictures/Screenshots/%y/%m/")` |
-| fit under 1 MB | `targetSize(size: 1MB)` |
-| video to GIF | `[video]` `crop(longEdge: 800) -> convert(to: gif)` |
-| pdf for sending | `[pdf]` `optimise(dpi: 150) -> targetSize(size: 10MB)` |
+| fit under 1 MB | `targetSize(size: 1MB) -> stripExif` |
+| video to GIF | `[video]` `crop(longEdge: 800) -> convert(to: gif) -> stripExif` |
+| pdf for sending | `[pdf]` `optimise(dpi: 150) -> stripExif -> targetSize(size: 10MB)` |
 
 A preset can be run by name, or installed into the pipelines folder to edit and attach.
 
@@ -370,8 +395,9 @@ The module is `EsclopPipelines`.
 - `PipelineRunner(engine:host:inspector:commands:)` and `run(_:on:options:progress:)`, which
   returns a `PipelineRunReport` (Codable). `PipelineRunOptions` carries the origin and the
   permissions (`allowRunScripts`, `allowDelete`).
-- `PipelineHost` is how the app performs clipboard, sharing, shelf, upload and fork steps.
-  `NoopPipelineHost` skips them; `CommandLinePipelineHost` opens files and copies paths.
+- `PipelineHost` is how the app performs clipboard, shelf, upload and fork steps
+  (`AppPipelineHost`). `NoopPipelineHost` skips them; `CommandLinePipelineHost` opens files and
+  copies paths.
 - Engines adopt `PipelineMediaOperations` for `lowerBitrate`, `capFps`, `normalize`,
   `watermark`, `extractPagesAsImages` and `changeSpeed(frames:)`. Without it, `removeAudio` and
   `changeSpeed` fall back to `optimise` with the matching request fields, and the others fail

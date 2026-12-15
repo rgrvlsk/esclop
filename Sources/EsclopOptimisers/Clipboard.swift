@@ -8,6 +8,7 @@
 import AppKit
 import EsclopCore
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 
 public enum ClipboardContent: Sendable, Equatable {
@@ -19,6 +20,9 @@ public enum ClipboardContent: Sendable, Equatable {
     case path(URL)
     /// Text that is a `data:image/...;base64,` URL.
     case base64Image(Data, UTType)
+    /// The web address of a media file, copied in a browser (`ClipboardPolicy.read` in the app;
+    /// this reader never returns it, as it has no downloader).
+    case address(URL)
     case empty
 }
 
@@ -34,6 +38,7 @@ public enum Clipboard {
         (NSPasteboard.PasteboardType(UTType.jpeg.identifier), .jpeg),
         (NSPasteboard.PasteboardType(UTType.heic.identifier), .heic),
         (NSPasteboard.PasteboardType(UTType.webP.identifier), .webP),
+        (NSPasteboard.PasteboardType("public.avif"), UTType("public.avif") ?? .image),
         (.tiff, .tiff),
     ]
 
@@ -42,19 +47,29 @@ public enum Clipboard {
         pasteboard.types?.contains(optimisedType) ?? false
     }
 
-    /// What is on the pasteboard, most specific first: files, image data, a path, base64.
-    public static func read(_ pasteboard: NSPasteboard = .general) -> ClipboardContent {
-        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           !urls.isEmpty
-        {
-            return .files(urls.map(\.standardizedFileURL))
+    /// What is on the pasteboard, most specific first: files, image data, a path, base64. Without
+    /// `text`, copied text is not read at all (it can be long, and is often not wanted).
+    public static func read(_ pasteboard: NSPasteboard = .general, text readsText: Bool = true, containers: URL = Paths.appContainers()) -> ClipboardContent {
+        let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
+            .map(\.standardizedFileURL)
+        // A sandboxed app can copy a file from its own container, which macOS keeps L'Esclop out
+        // of: Telegram copies a photo as its file in there plus its TIFF pixels. Copied pixels
+        // stand in only for one such image: next to a video or a document they are its preview,
+        // and several files share one picture. Anything else stays the copy (and fails), as the
+        // pixels next to it need not be the file's.
+        let sealed = urls.count == 1 && urls.allSatisfy {
+            $0.path.hasPrefix(containers.standardizedFileURL.path + "/")
+                && UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true
+                && !FileManager.default.isReadableFile(atPath: $0.path)
         }
+        if !urls.isEmpty, !sealed { return .files(urls) }
         for (type, utType) in imageTypes {
             if let data = pasteboard.data(forType: type), !data.isEmpty {
                 return .image(data, utType)
             }
         }
-        if let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+        if !urls.isEmpty { return .files(urls) }
+        if readsText, let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             if let image = decodeBase64Image(text) {
                 return .base64Image(image.data, image.type)
             }
@@ -65,15 +80,22 @@ public enum Clipboard {
         return .empty
     }
 
-    /// Saves pasted image bytes to a file esclop can work on (in `Paths.temporary/clipboard`).
-    public static func materialise(_ content: ClipboardContent, folder: URL = Paths.temporary.appendingPathComponent("clipboard", isDirectory: true)) throws -> [URL] {
+    /// Where copied images are saved to be optimised.
+    public static var folder: URL { Paths.temporary.appendingPathComponent("clipboard", isDirectory: true) }
+
+    /// Saves pasted image bytes to a file esclop can work on (in `folder`).
+    public static func materialise(_ content: ClipboardContent, folder: URL = Clipboard.folder) throws -> [URL] {
         switch content {
         case let .files(urls): return urls
         case let .path(url): return [url]
+        case .address: return []
         case let .image(data, type), let .base64Image(data, type):
-            try Paths.ensure(folder)
+            // A folder per copy: two copies in the same second keep their own files, and the
+            // file keeps the readable name that pasting it elsewhere shows.
+            let own = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try Paths.ensure(own)
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: ".")
-            let url = folder.appendingPathComponent("Clipboard \(stamp)").appendingPathExtension(type.preferredFilenameExtension ?? "png")
+            let url = own.appendingPathComponent("Clipboard \(stamp)").appendingPathExtension(type.preferredFilenameExtension ?? "png")
             try data.write(to: url, options: .atomic)
             return [url]
         case .empty:
@@ -81,8 +103,13 @@ public enum Clipboard {
         }
     }
 
+    /// Above this many pixels a single image goes back without its TIFF form: decoding it takes
+    /// long and the TIFF is huge (a 24 MP JPEG makes 70-95 MB). The file and its own type remain.
+    static let tiffPixelLimit = 8_000_000
+
     /// Puts files back: the file URLs, plus the image bytes for a single image so apps that only
-    /// paste pixels (chat, mail) get the optimised image too.
+    /// paste pixels (chat, mail) get the optimised image too. It reads and can decode the image:
+    /// call it off the main thread.
     public static func write(files urls: [URL], to pasteboard: NSPasteboard = .general) {
         pasteboard.clearContents()
         let items: [NSPasteboardItem] = urls.map { url in
@@ -94,7 +121,9 @@ public enum Clipboard {
                let data = try? Data(contentsOf: url)
             {
                 item.setData(data, forType: NSPasteboard.PasteboardType(type.identifier))
-                if type != .png, type != .tiff, let image = NSImage(data: data), let tiff = image.tiffRepresentation {
+                if type != .png, type != .tiff, pixels(in: data) <= tiffPixelLimit,
+                   let image = NSImage(data: data), let tiff = image.tiffRepresentation
+                {
                     // Apps that only read TIFF still get pixels; they read the original type first.
                     item.setData(tiff, forType: .tiff)
                 }
@@ -102,6 +131,15 @@ public enum Clipboard {
             return item
         }
         pasteboard.writeObjects(items)
+    }
+
+    /// Width times height of the first image in `data`, read from its header; `Int.max` when unknown.
+    static func pixels(in data: Data) -> Int {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return .max }
+        return width * height
     }
 
     /// Puts image bytes back without a file (for pasting into apps that take pixels).

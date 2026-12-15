@@ -40,6 +40,16 @@ public struct BackupEntry: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// What a restore set aside on the way.
+public struct RestoreReport: Equatable, Sendable {
+    /// Where the files set aside are now, in the Trash.
+    public var trashed: [URL] = []
+    /// A converted output the Trash refused; it is still at this path.
+    public var leftInPlace: URL?
+    /// The original was back already (another process put it back): nothing was touched.
+    public var alreadyRestored = false
+}
+
 public struct BackupStore: Sendable {
     public static var shared: BackupStore { BackupStore(root: Paths.backups) }
 
@@ -87,6 +97,15 @@ public struct BackupStore: Sendable {
         return updated
     }
 
+    /// When the entry's result was in place: its manifest is written last, by `setOutput`.
+    /// ponytail: a file date, so a backups folder copied with new dates (a migration, a restore
+    /// from Time Machine) moves it later, and an edit made before then is replaced without the
+    /// Trash. Record the time in the manifest if backups are ever moved between Macs.
+    public static func placedAt(_ entry: BackupEntry) -> Date? {
+        let manifest = entry.backup.deletingLastPathComponent().appendingPathComponent(manifestName)
+        return (try? FileManager.default.attributesOfItem(atPath: manifest.path))?[.modificationDate] as? Date
+    }
+
     /// Every backup, newest first. Folders without a readable manifest are skipped.
     public func entries() -> [BackupEntry] {
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
@@ -108,31 +127,91 @@ public struct BackupStore: Sendable {
         return entries().first { $0.original.path == path || $0.output?.path == path }
     }
 
-    /// Puts the original back where it was. A converted output with a different name is moved to
-    /// the trash (it can be recovered from there). The backup itself is kept until pruned.
+    /// Puts a result's original back at its source path, the one restore path for the app, the
+    /// CLI and the MCP server. Nothing is deleted: a file at the source path that is no longer the
+    /// result's output (edited, or optimised again since) and a converted output with another name
+    /// go to the Trash. The backup itself is kept until pruned.
     @discardableResult
-    public func restore(_ entry: BackupEntry, removeOutput: Bool = true) throws -> URL {
+    public func restore(_ result: OptimisationResult) throws -> RestoreReport {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: entry.backup.path) else {
-            throw EsclopError.fileNotFound(entry.backup.path)
+        guard let backup = result.backup, fm.fileExists(atPath: backup.path) else {
+            throw EsclopError.fileNotFound(result.backup?.path ?? result.source.path)
         }
-        try Paths.ensure(entry.original.deletingLastPathComponent())
-        let staging = entry.original.deletingLastPathComponent()
-            .appendingPathComponent(".\(entry.original.lastPathComponent).esclop-restore-\(UUID().uuidString.prefix(8))")
-        try fm.copyItem(at: entry.backup, to: staging)
-        if fm.fileExists(atPath: entry.original.path) {
-            _ = try fm.replaceItemAt(entry.original, withItemAt: staging)
-        } else {
-            try fm.moveItem(at: staging, to: entry.original)
+        let original = result.source
+        // Put back already, by whichever process (the CLI, an agent, another window): again would
+        // send the original itself to the Trash as an edit.
+        if Self.holdsOriginal(of: result) { return RestoreReport(alreadyRestored: true) }
+        try Paths.ensure(original.deletingLastPathComponent())
+        var report = RestoreReport()
+        // A name of its own in the same folder (same volume): never another restore's, never a
+        // file that happens to be there.
+        let staging = original.deletingLastPathComponent()
+            .appendingPathComponent(".\(original.lastPathComponent).esclop-restore-\(UUID().uuidString.prefix(8))")
+        try fm.copyItem(at: backup, to: staging)
+        do {
+            if fm.fileExists(atPath: original.path) {
+                if Self.holdsOutput(of: result) {
+                    _ = try fm.replaceItemAt(original, withItemAt: staging)
+                } else {
+                    do {
+                        report.trashed.append(try trash(original))
+                    } catch {
+                        throw EsclopError.other(Self.untrashableEdit)
+                    }
+                    try fm.moveItem(at: staging, to: original)
+                }
+            } else {
+                try fm.moveItem(at: staging, to: original)
+            }
+        } catch {
+            try? fm.removeItem(at: staging)
+            throw error
         }
-        OptimisedMark.clear(entry.original)
-        // Only once the original is back: a converted output with another name goes to the trash.
-        if removeOutput, let output = entry.output, output.path != entry.original.path, fm.fileExists(atPath: output.path) {
-            try? fm.trashItem(at: output, resultingItemURL: nil)
-            if fm.fileExists(atPath: output.path) { try? fm.removeItem(at: output) }
+        OptimisedMark.clear(original)
+        RestoredMark.set(original)
+        // Only once the original is back: a converted output with another name goes to the Trash,
+        // or stays where it is when the Trash refuses it. Never a permanent removal.
+        let output = result.output
+        if output.standardizedFileURL.path != original.standardizedFileURL.path, fm.fileExists(atPath: output.path) {
+            do { report.trashed.append(try trash(output)) } catch { report.leftInPlace = output }
         }
-        Log.backups.info("Restored \(entry.original.lastPathComponent, privacy: .private)")
-        return entry.original
+        Log.backups.info("Restored \(original.lastPathComponent, privacy: .private)")
+        return report
+    }
+
+    /// One sentence for people, translated by the app (no file name: the card names it).
+    public static let untrashableEdit = "The file changed after it was optimised and could not go to the Trash, so it was left as it is."
+
+    /// Whether the file at the source path is still the output `result` wrote: same path, same
+    /// size, and not modified after the result finished.
+    // ponytail: size and date, no hash; an edit that keeps the exact size and backdates the file
+    // passes. Store a hash in the result if that ever matters.
+    static func holdsOutput(of result: OptimisationResult) -> Bool {
+        // Attributes, not URL resource values: those are cached on a URL the app keeps.
+        guard result.output.standardizedFileURL.path == result.source.standardizedFileURL.path,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: result.source.path),
+              (attributes[.size] as? NSNumber)?.intValue == result.bytesAfter,
+              let modified = attributes[.modificationDate] as? Date
+        else { return false }
+        // Results read back from the shared log carry whole seconds.
+        return modified <= result.finishedAt.addingTimeInterval(2)
+    }
+
+    /// Whether the file at the source path is the original again: the backup, byte for byte.
+    /// Reads both files when their sizes agree; call it off the main actor.
+    public static func holdsOriginal(of result: OptimisationResult) -> Bool {
+        guard let backup = result.backup else { return false }
+        let fm = FileManager.default
+        func size(_ url: URL) -> Int? { (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int }
+        guard let bytes = size(result.source), bytes == size(backup) else { return false }
+        return fm.contentsEqual(atPath: result.source.path, andPath: backup.path)
+    }
+
+    /// Moves `url` to the Trash and returns where it went. Tests swap it for a folder of their own.
+    var trash: @Sendable (URL) throws -> URL = { url in
+        var resulting: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &resulting)
+        return (resulting as URL?) ?? url
     }
 
     public func delete(_ entry: BackupEntry) throws {
@@ -235,5 +314,29 @@ public enum OptimisedMark {
 
     public static func clear(_ url: URL) {
         Xattr.remove(name, at: url)
+    }
+}
+
+/// The marker a restore leaves, so a watched folder does not optimise the original it put back
+/// (the optimised mark is gone). The value is the file's modification date then: once the file
+/// changes, the mark no longer holds.
+/// ponytail: the mark travels with a copy that keeps the date (Finder's), so that copy is skipped
+/// in another watched folder until edited; also compare the inode if that is ever seen.
+public enum RestoredMark {
+    public static let name = "dev.esclop.restored"
+
+    static func set(_ url: URL) {
+        guard let modified = modified(url) else { return }
+        try? Xattr.set(name, Data(String(modified).utf8), at: url)
+    }
+
+    /// Restored, and not changed since.
+    public static func holds(_ url: URL) -> Bool {
+        guard let data = Xattr.get(name, at: url), let marked = Double(String(decoding: data, as: UTF8.self)) else { return false }
+        return modified(url) == marked
+    }
+
+    private static func modified(_ url: URL) -> Double? {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate
     }
 }

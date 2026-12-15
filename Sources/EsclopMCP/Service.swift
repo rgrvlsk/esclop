@@ -68,7 +68,13 @@ public struct RestoreOutcome: Codable, Sendable {
     public var restored: String
     public var from: String
     public var backupDeleted: Bool
+    /// A converted output the Trash refused; it is still there.
     public var leftInPlace: String?
+    /// Where the files set aside are now, in the Trash: a file changed since it was optimised, a
+    /// converted output.
+    public var movedToTrash: [String]?
+    /// True when the original was back already (put back by another process): nothing changed.
+    public var alreadyRestored: Bool?
 }
 
 public struct LogExcerpt: Codable, Sendable {
@@ -112,10 +118,16 @@ public struct EsclopService: Sendable {
         var job = job
         job.request.origin = context.origin
         var usesScripts = false
+        var uploads = false
         if case let .pipeline(pipeline) = job.operation {
             usesScripts = try pipelineRunner.usesScripts(pipeline)
+            uploads = try pipelineRunner.usesUploads(pipeline)
         }
-        try policy.check(job, pipelineUsesScripts: usesScripts)
+        try policy.check(job, pipelineUsesScripts: usesScripts, pipelineUploads: uploads)
+        if case .upload = job.operation, context.useApp, !context.app.isAppRunning {
+            // Only the app holds the upload keys: start it rather than fail.
+            try await context.app.launchApp()
+        }
         if case .pipeline = job.operation, policy.applies, !policy.allowed(.allowOverwriteOriginals) {
             // Pipeline steps choose their own locations (optimise works in place). An agent that may
             // not overwrite originals runs the pipeline on copies written where it asked.
@@ -125,7 +137,15 @@ public struct EsclopService: Sendable {
         var report: JobReport
         if routesThroughApp {
             do {
-                report = try await context.app.perform(job, progress: progress)
+                // A cancelled call (MCP's notifications/cancelled cancels its task, as Ctrl-C ends
+                // the CLI) stops the app's job too: its ffmpeg would run on otherwise.
+                let app = context.app, jobID = job.id
+                report = try await withTaskCancellationHandler {
+                    try await app.perform(job, progress: progress)
+                } onCancel: {
+                    try? app.stop([jobID])
+                }
+                try Task.checkCancellation()
             } catch EsclopError.appNotRunning where !context.app.isAppRunning {
                 // The app quit between the check and the send: do the work here instead.
                 report = await executor.run(job) { if case let .progress(p) = $0 { progress(p) } }
@@ -133,6 +153,7 @@ public struct EsclopService: Sendable {
         } else {
             report = await executor.run(job) { if case let .progress(p) = $0 { progress(p) } }
         }
+        report.results = report.results.map { var result = $0; result.origin = result.origin ?? job.request.origin; return result }
         results.append(report.results)
         return report
     }
@@ -177,6 +198,14 @@ public struct EsclopService: Sendable {
             return stored
         }
         return try context.settings.setValue(value, forKey: key)
+    }
+
+    /// Puts a setting back to its default. Writes the shared defaults suite directly: a running
+    /// app sees the change, since its Settings window observes the suite.
+    public func resetSetting(_ key: String) throws -> JSONValue {
+        let descriptor = try context.settings.descriptor(forKey: key)
+        try policy.checkSettingsChange(descriptor)
+        return try context.settings.resetValue(forKey: key)
     }
 
     // MARK: Pipelines
@@ -288,34 +317,62 @@ public struct EsclopService: Sendable {
     /// source path.
     public func restoreBackup(for path: URL, deleteBackup: Bool) async throws -> RestoreOutcome {
         try policy.checkRestore(deleteBackup: deleteBackup)
-        let target = path.standardizedFileURL.path
+        // Symlinks resolved on both sides: /tmp and /private/tmp are the same folder.
+        func canonical(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
+        let target = canonical(path)
         let candidates = await recentResults(limit: 500)
-        guard let result = candidates.first(where: { $0.output.standardizedFileURL.path == target || $0.source.standardizedFileURL.path == target }) else {
+        guard let result = candidates.first(where: { canonical($0.output) == target || canonical($0.source) == target }) else {
             throw EsclopError.invalidArgument("No recent result for \(path.path). esclop_recent_results lists what can be restored")
         }
-        guard let backup = result.backup, FileManager.default.fileExists(atPath: backup.path) else {
+        return try await restoreBackup(of: result, deleteBackup: deleteBackup)
+    }
+
+    /// Puts back the original of a result already in hand (the app's own windows), through
+    /// `BackupStore.restore`: what was at the path and changed since, and a converted output, go
+    /// to the Trash and the outcome lists them. Async so the copy and the log's lock stay off the
+    /// caller's actor.
+    public func restoreBackup(of result: OptimisationResult, deleteBackup: Bool) async throws -> RestoreOutcome {
+        try policy.checkRestore(deleteBackup: deleteBackup)
+        guard let backup = result.backup else {
             throw EsclopError.fileNotFound("No backup is kept for \(result.source.path); it was not changed in place")
         }
         let fm = FileManager.default
-        let staging = result.source.deletingLastPathComponent().appendingPathComponent(".\(result.source.lastPathComponent).esclop-restore")
-        try? fm.removeItem(at: staging)
-        try fm.copyItem(at: backup, to: staging)
-        if fm.fileExists(atPath: result.source.path) {
-            _ = try fm.replaceItemAt(result.source, withItemAt: staging)
-        } else {
-            try fm.moveItem(at: staging, to: result.source)
+        guard fm.fileExists(atPath: backup.path) else {
+            // ponytail: inferred from the result's age and today's setting, not recorded by prune; a
+            // backup deleted by hand after the retention period also reads "removed after N days".
+            let retention = EsclopSettings.backupRetentionDays
+            let days = (try? context.settings.value(forKey: retention.key))?.intValue ?? retention.defaultValue
+            let expired = days > 0 && result.finishedAt < Date().addingTimeInterval(-Double(days) * 86400)
+            throw EsclopError.backupRemoved(file: result.source.path, afterDays: expired ? days : nil)
         }
-        if deleteBackup { try fm.removeItem(at: backup) }
-        let leftover = result.output.standardizedFileURL != result.source.standardizedFileURL && fm.fileExists(atPath: result.output.path)
+        let store = BackupStore(root: context.locations.backups)
+        let report = try store.restore(result)
+        if deleteBackup {
+            // The whole entry, manifest and folder, so the totals stop counting it at once.
+            if let entry = store.entry(forBackup: backup) { try store.delete(entry) } else { try fm.removeItem(at: backup) }
+        }
+        // The original is back: the result no longer counts in the saving or lists in Recent.
+        results.append([], withdrawing: [result])
         return RestoreOutcome(
             restored: result.source.path, from: backup.path, backupDeleted: deleteBackup,
-            leftInPlace: leftover ? result.output.path : nil
+            leftInPlace: report.leftInPlace?.path,
+            movedToTrash: report.trashed.isEmpty ? nil : report.trashed.map(\.path),
+            alreadyRestored: report.alreadyRestored ? true : nil
         )
     }
 
     /// L'Esclop's unified-log messages from the last `window` (`10m`, `1h`, `2d`), plus the tail of
-    /// its own log files.
-    public func logs(window: String = "10m", limit: Int = 200) throws -> LogExcerpt {
+    /// its own log files. `log show` takes seconds and waits for its child: it runs on a queue of
+    /// its own, never on a thread of the task pool, where it held back every timer in the process.
+    public func logs(window: String = "10m", limit: Int = 200) async throws -> LogExcerpt {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.logsQueue.async { continuation.resume(with: Result { try self.readLogs(window: window, limit: limit) }) }
+        }
+    }
+
+    private static let logsQueue = DispatchQueue(label: "dev.esclop.logs")
+
+    private func readLogs(window: String, limit: Int) throws -> LogExcerpt {
         guard window.range(of: #"^\d+[smhd]$"#, options: .regularExpression) != nil else {
             throw EsclopError.invalidArgument("The window looks like 30s, 10m, 1h or 2d, not \(window)")
         }

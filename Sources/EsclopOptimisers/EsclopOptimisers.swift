@@ -101,9 +101,77 @@ public struct EsclopEngine: OptimisationEngine {
         return try await run(.crop, source, request: request, progress: { _ in })
     }
 
-    /// Renders every page to PNG or JPEG into `folder`. Returns the files in page order.
-    public func extractPDFPages(_ source: URL, format: OutputFormat = .png, dpi: Int = 144, to folder: URL) async throws -> [URL] {
-        try PDFEngine(env: env).extractPages(source, format: format, dpi: dpi, to: folder)
+    /// The encoder choices the bundled ffmpeg lacks (x264 and x265 in the LGPL build), from
+    /// the one cached `ffmpeg -encoders` probe. Empty when there is no ffmpeg to ask.
+    public static func missingVideoEncoders(tools: ToolLocator = .shared) async -> Set<VideoEncoder> {
+        let encoders = await FFmpegCapabilities.shared.encoders(tools: tools)
+        guard !encoders.isEmpty else { return [] }
+        return Set(VideoEncoder.allCases.filter { !encoders.contains($0.rawValue) })
+    }
+
+    /// Optimises an image this process just made (an exported PDF page) where it is, when that
+    /// makes it smaller, in its own format: no backup and no result record, since nothing is
+    /// replaced that anyone had. On any failure the file stays as it was.
+    public func optimiseNewImage(_ url: URL) async {
+        guard let work = try? WorkFolder(root: env.workRoot) else { return }
+        defer { work.remove() }
+        let request = OptimisationRequest(sources: [url], origin: .cli, adaptiveImageFormat: false)
+        let plan = Plan(operation: .optimise, request: request, env: env)
+        guard let produced = try? await ImageEngine(env: env).process(url, plan: plan, work: work, progress: .none),
+              OutputFormat.of(url: produced.url) == OutputFormat.of(url: url), fileSize(produced.url) < fileSize(url)
+        else { return }
+        _ = try? FileManager.default.replaceItemAt(url, withItemAt: produced.url)
+    }
+
+    /// Renders pages (1-based, all when nil) to PNG or JPEG files in `folder`, each optimised
+    /// where it is. Without a format, a page that is one photo becomes a JPEG, others PNG.
+    /// Returns the files in page order. `esclop pdf pages` and the pipelines both export here.
+    public func extractPDFPages(_ source: URL, pages: [Int]? = nil, format: OutputFormat?, dpi: Double = 144, to folder: URL) async throws -> [URL] {
+        let written = try PDFEngine(env: env).extractPages(source, pages: pages, format: format, dpi: dpi, to: folder)
+        for page in written {
+            // A cancelled export stops here; the pages written so far stay (the app removes its folder).
+            try Task.checkCancellation()
+            await optimiseNewImage(page)
+        }
+        return written
+    }
+
+    /// The centre of what Vision finds salient in an image, normalised with the origin at the top
+    /// left; nil when it finds nothing. The same point a `smart` crop centres on, so the Crop
+    /// tab's Smart framing shows the frame the engine would cut. Slow: call it off the main actor.
+    public static func salientCentre(of url: URL) -> CGPoint? {
+        ImageIOCodec.salientCenter(url)
+    }
+
+    /// Whether an audio (or video) file carries cover art.
+    public func hasCoverArt(_ source: URL) async -> Bool {
+        (try? await MediaInfo.probe(source, tools: env.tools))?.hasCoverArt ?? false
+    }
+
+    /// Writes an audio file's cover art into `folder` as `<name> cover.jpg` (`.png` for any other
+    /// kind of picture), under the next free name, as the file holds it: the app optimises it as
+    /// a result of its own. Nothing is written when the file has no cover. `name` stands for the
+    /// source's own (a kept original's backup has another).
+    public func extractCover(_ source: URL, to folder: URL, name: String? = nil) async throws -> URL {
+        let info = try await MediaInfo.probe(source, tools: env.tools)
+        guard let index = info.streams.firstIndex(where: { $0.type == "video" && $0.attachedPicture }) else {
+            // A fixed sentence, so the app shows it in its language; the notice names the file.
+            throw EsclopError.other("The file has no cover art.")
+        }
+        // ffprobe lists every stream in file order, so the position is the stream's index.
+        let jpeg = info.streams[index].codec == "mjpeg"
+        let ext = jpeg ? "jpg" : "png"
+        let work = try WorkFolder(root: env.workRoot)
+        defer { work.remove() }
+        let staged = work.file("cover.\(ext)")
+        try await ProcessRunner.run(.ffmpeg, [
+            "-v", "error", "-nostdin", "-i", source.path, "-map", "0:\(index)", "-frames:v", "1",
+            "-c:v", jpeg || info.streams[index].codec == "png" ? "copy" : "png", "-y", staged.path,
+        ], locator: env.tools)
+        try Paths.ensure(folder)
+        let target = OutputLocation.unique(folder.appendingPathComponent("\(name ?? source.deletingPathExtension().lastPathComponent) cover.\(ext)"))
+        try FileManager.default.moveItem(at: staged, to: target)
+        return target
     }
 
     /// Re-encodes a video (or audio file) at `kbps` kbit/s.
@@ -178,7 +246,15 @@ public struct EsclopEngine: OptimisationEngine {
         // No or wrong extension: look at the content.
         if ImageInfo.probe(source) != nil { return .image }
         if PDFDocument(url: source) != nil { return .pdf }
-        throw EsclopError.unsupportedFile(source.lastPathComponent)
+        throw Self.readRefusal(source) ?? EsclopError.unsupportedFile(source.lastPathComponent)
+    }
+
+    /// `noReadPermission` when the file is there but L'Esclop may not read it. Asked only after a
+    /// failure, so the read itself still lets macOS ask for a protected folder.
+    static func readRefusal(_ source: URL) -> EsclopError? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: source.path), !fm.isReadableFile(atPath: source.path) else { return nil }
+        return .notPermitted(EsclopError.noReadPermission)
     }
 
     private func run(
@@ -195,7 +271,47 @@ public struct EsclopEngine: OptimisationEngine {
             return try alreadyUnder(source, target: target, kind: kind, request: request)
         }
 
-        return try await perform(source, request: request, operation: operation, progress: progress) { plan, work, sink in
+        do {
+            return try await dispatch(operation, kind, source, request: request, progress: progress, adjust: adjust)
+        } catch EsclopError.alreadySmaller where operation != .strip {
+            // With strip on, a file that cannot get smaller still loses its location, camera,
+            // author and dates: the strip is the result, the same size or a little smaller.
+            guard await stripsWhenUnchanged(source, kind: kind, request: request) else { throw EsclopError.alreadySmaller }
+            return try await perform(source, request: request, operation: .strip, progress: progress) { _, work, _ in
+                let produced = switch kind {
+                case .image: try await ImageEngine(env: env).stripMetadata(source, work: work)
+                case .video: try await VideoEngine(env: env).stripMetadata(source, work: work)
+                case .audio: try await AudioEngine(env: env).stripMetadata(source, work: work, keepsCover: true)
+                // An optimise keeps the title readers show.
+                case .pdf: try await PDFEngine(env: env).stripMetadata(source, work: work, keepTitle: true)
+                }
+                // ponytail: a picture ImageIO must re-encode to strip (TIFF, BMP, a HEIF the item
+                // parser does not read) can come out several times larger. Nobody asked for that
+                // size here, so it stays unchanged, metadata and all, and says so; Remove metadata
+                // itself still re-encodes. Widen the HEIF parser if such a photo turns up.
+                guard fileSize(produced.url) <= fileSize(source) + fileSize(source) / 100 else { throw EsclopError.metadataKept }
+                return produced
+            }
+        }
+    }
+
+    /// Whether `request` strips `source` and it carries something a strip removes. Audio strips
+    /// only when asked (the setting is for pictures, video and PDF), as `AudioEngine` does.
+    private func stripsWhenUnchanged(_ source: URL, kind: MediaKind, request: OptimisationRequest) async -> Bool {
+        let strip = kind == .audio ? request.stripMetadata == true : Plan(operation: .optimise, request: request, env: env).strip
+        guard strip else { return false }
+        switch kind {
+        case .image: return !ImageIOCodec.personalMetadata(source).isEmpty
+        case .video, .audio: return await (try? MediaInfo.probe(source, tools: env.tools))?.personalTags.isEmpty == false
+        case .pdf: return PDFEngine.hasPersonalMetadata(source)
+        }
+    }
+
+    private func dispatch(
+        _ operation: Operation, _ kind: MediaKind, _ source: URL, request: OptimisationRequest,
+        progress: @Sendable (OptimisationProgress) -> Void, adjust: @escaping @Sendable (inout Plan) -> Void
+    ) async throws -> OptimisationResult {
+        try await perform(source, request: request, operation: operation, progress: progress) { plan, work, sink in
             var plan = plan
             adjust(&plan)
             let target = plan.format
@@ -262,7 +378,12 @@ public struct EsclopEngine: OptimisationEngine {
         for await event in events {
             progress(event)
         }
-        return try await outcome
+        do {
+            return try await outcome
+        } catch {
+            // Whichever tool failed, a source L'Esclop may not read is the reason to give.
+            throw Self.readRefusal(source) ?? error
+        }
     }
 
     /// The file already fits: nothing to encode. In place it stays untouched; elsewhere a copy
@@ -295,8 +416,8 @@ public struct EsclopEngine: OptimisationEngine {
             }
         }
         return OptimisationResult(
-            id: request.id, source: source, output: output, kind: kind, bytesBefore: bytes, bytesAfter: bytes,
-            startedAt: started, finishedAt: Date(), steps: ["Already under \(ByteFormat.string(target))"]
+            source: source, output: output, kind: kind, bytesBefore: bytes, bytesAfter: bytes,
+            startedAt: started, finishedAt: Date(), steps: ["Already under \(ByteFormat.string(target))"], requestID: request.id
         )
     }
 

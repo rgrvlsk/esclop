@@ -73,7 +73,7 @@ struct Pipeline: AsyncParsableCommand {
         @OptionGroup var global: GlobalOptions
 
         func run() async throws {
-            try await runFileJob(.pipeline(pipeline), files: files, global: global) { $0.pipeline = pipeline }
+            try await runFileJob(.pipeline(pipeline), files: files, global: global, configure: { $0.pipeline = pipeline })
         }
     }
 
@@ -225,7 +225,7 @@ struct PipelineListing: Codable {
 struct Settings: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Read and change L'Esclop's settings.",
-        subcommands: [Schema.self, Get.self, Set.self], defaultSubcommand: Schema.self
+        subcommands: [Schema.self, Get.self, Set.self, Reset.self, Export.self, Import.self], defaultSubcommand: Schema.self
     )
 
     struct Schema: AsyncParsableCommand {
@@ -243,6 +243,8 @@ struct Settings: AsyncParsableCommand {
                     let choices = setting.choices.map { " (\($0.joined(separator: ", ")))" } ?? ""
                     print("\(t.bold(setting.key)) = \(t.cyan((setting.value ?? setting.defaultValue).plain))  \(t.dim(setting.type.rawValue + choices))")
                     print("  \(setting.title). \(setting.summary)")
+                    // The values in the terms the command line takes them.
+                    if let details = setting.jsonSchema?["x-details"]?.stringValue { print("  \(t.dim(details))") }
                 }
                 return 0
             }
@@ -271,9 +273,114 @@ struct Settings: AsyncParsableCommand {
 
         func run() async throws {
             try await guarded(global) {
-                let stored = try await EsclopService(global.context()).setSetting(key, to: value)
+                let stored: JSONValue
+                do {
+                    stored = try await EsclopService(global.context()).setSetting(key, to: value)
+                } catch let error as EsclopError where error == SettingsStore.notKept([key]) {
+                    return Settings.notKept([key], global)
+                }
+                if Settings.unkept(key, value, stored: stored) { return Settings.notKept([key], global) }
                 if global.json { Output.json(["key": JSONValue.string(key), "value": stored]) } else { print("\(key) = \(stored.plain)") }
                 return 0
+            }
+        }
+    }
+
+    /// Whether `stored`, the value read back after the write, is not what `text` asked for. Both
+    /// as the store keeps them: a Double 30 comes back from the app as the JSON number 30, an Int.
+    static func unkept(_ key: String, _ text: String, stored: JSONValue, registry: SettingsRegistry = .shared) -> Bool {
+        guard let setting = registry.setting(key), let wanted = setting.value(text: text) else { return false }
+        return wanted != setting.normalised(stored)
+    }
+
+    struct Reset: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Put one setting back to its default.")
+        @Argument(help: "The key.") var key: String
+        @OptionGroup var global: GlobalOptions
+
+        func run() async throws {
+            try await guarded(global) {
+                let stored = try EsclopService(global.context()).resetSetting(key)
+                if global.json { Output.json(["key": JSONValue.string(key), "value": stored]) } else { print("\(key) = \(stored.plain) (default)") }
+                return 0
+            }
+        }
+    }
+}
+
+extension Settings {
+    /// Says that the settings store did not keep `keys` and returns the exit code, 70 (EX_SOFTWARE).
+    static func notKept(_ keys: [String], _ global: GlobalOptions) -> Int32 {
+        let message = SettingsStore.notKept(keys).description
+        if global.json { Output.json(["error": JSONValue.string(message), "code": "notKept"]) } else { Output.error(message, terminal: global.terminal) }
+        return 70
+    }
+
+    struct Export: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Write the settings you changed to a JSON file, for another Mac.",
+            discussion: "Only the keys you set are written; the other Mac keeps its own defaults for the rest. \(SettingsFile.leftBehind)"
+        )
+        @Argument(help: "The file to write; standard output without one.") var file: String?
+        @OptionGroup var global: GlobalOptions
+
+        func run() async throws {
+            try await guarded(global) {
+                let data = try SettingsFile.export(from: .shared)
+                guard let file else {
+                    print(String(decoding: data, as: UTF8.self))
+                    return 0
+                }
+                let url = try PathInput.url(file)
+                try data.write(to: url, options: .atomic)
+                if global.json { Output.json(["file": JSONValue.string(url.path)]) } else {
+                    print("Wrote the settings to \(PathInput.abbreviate(url))")
+                    note(SettingsFile.leftBehind)
+                }
+                return 0
+            }
+        }
+    }
+
+    struct Import: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Read settings from a file `esclop settings export` wrote. Applies immediately.",
+            discussion: """
+            Every value is checked first: one a setting does not take changes nothing. Keys this version does not know are \
+            skipped and named. Permissions the file turns on (agent permissions such as allowRunScripts, and the upload \
+            settings uploadTargets, uploadTarget and uploadAutomatically) are skipped and named unless --allow-permissions is given.
+            """
+        )
+        @Argument(help: "The settings file.") var file: String
+        @Flag(name: .customLong("allow-permissions"), help: "Also apply the agent permissions and upload settings the file turns on.") var allowPermissions = false
+        @OptionGroup var global: GlobalOptions
+
+        func run() async throws {
+            try await guarded(global) {
+                let url = try PathInput.url(file)
+                guard let data = FileManager.default.contents(atPath: url.path) else { throw EsclopError.fileNotFound(url.path) }
+                let read = try SettingsFile.import(data, into: .shared, allowPermissions: allowPermissions)
+                let permissions = JSONValue.array(read.permissions.map(JSONValue.string))
+                if global.json {
+                    Output.json([
+                        "imported": JSONValue.array(read.values.keys.sorted().map(JSONValue.string)), "unknown": .array(read.unknown.map(JSONValue.string)),
+                        allowPermissions ? "permissionsTurnedOn" : "permissionsSkipped": permissions,
+                        "changed": .array(read.changed.map(JSONValue.string)), "notKept": .array(read.unkept.map(JSONValue.string)),
+                    ])
+                    return read.unkept.isEmpty ? 0 : 70
+                }
+                if read.changed.isEmpty {
+                    print(read.unkept.isEmpty ? "Nothing changed: this Mac has every setting in the file." : "Nothing changed.")
+                } else {
+                    print("Changed \(read.changed.joined(separator: ", ")).")
+                }
+                if !read.permissions.isEmpty {
+                    let list = read.permissions.joined(separator: ", ")
+                    if allowPermissions { note("turned on permissions: \(list)") } else { note("skipped permissions the file turns on: \(list) (--allow-permissions turns them on)") }
+                }
+                if read.isNewer { note("a newer L’Esclop wrote this file (version \(read.version)); what this version knows was imported") }
+                if !read.unknown.isEmpty { note("skipped what this version does not know: \(read.unknown.joined(separator: ", "))") }
+                return read.unkept.isEmpty ? 0 : Settings.notKept(read.unkept, global)
             }
         }
     }
@@ -300,6 +407,70 @@ struct Status: AsyncParsableCommand {
     }
 }
 
+// MARK: - recent, restore
+
+struct Recent: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "The most recent results, newest first, with their backups.",
+        discussion: "Each line ends with where the job came from (`origin` in JSON): app, clipboard, dropZone, watchedFolder, hotkey, finder, cli, mcp or shortcuts. Results cleared from the menu bar panel (Recent › Clear) are not listed. `esclop restore <file>` puts back the original of one optimised in place."
+    )
+    @Option(help: "At most this many results.") var limit = 20
+    @OptionGroup var global: GlobalOptions
+
+    func validate() throws {
+        guard limit > 0 else { throw ValidationError("--limit is at least 1.") }
+    }
+
+    func run() async throws {
+        try await guarded(global) {
+            let results = await EsclopService(global.context()).recentResults(limit: limit).map(ResultSummary.init)
+            if global.json { Output.json(results); return 0 }
+            let t = global.terminal
+            if results.isEmpty { print("No recent results.") }
+            for result in results {
+                let origin = result.origin.map { t.dim("  \($0)") } ?? ""
+                print(t.line(result, fullPath: true) + origin + (result.backup == nil ? "" : t.dim("  (backup kept)")))
+            }
+            return 0
+        }
+    }
+}
+
+struct Restore: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Put the original back from its backup, for a file optimised in place.",
+        discussion: "The file is the source or the output of a recent result (`esclop recent`). The current file is replaced by the original."
+    )
+    @Argument(help: "The file, by its original's path or its result's path.") var path: String
+    @OptionGroup var global: GlobalOptions
+
+    func run() async throws {
+        try await guarded(global) {
+            let outcome: RestoreOutcome
+            do {
+                outcome = try await EsclopService(global.context()).restoreBackup(for: try PathInput.url(path), deleteBackup: false)
+            } catch let EsclopError.invalidArgument(why) where why.hasPrefix("No recent result for ") {
+                // ponytail: matched by its text, like CardPresentation.noRecentResult; give the
+                // service a case of its own if a third reader appears. The test
+                // restoringAnUnknownFileNamesEsclopRecent fails if the wording changes.
+                // The service names the MCP tool; at a terminal the list is `esclop recent`. Not a
+                // usage error: the path is fine, there is just nothing to put back (exit 1). The
+                // JSON keeps the code `invalidArgument`, as before.
+                let error = EsclopError.invalidArgument(why.replacingOccurrences(of: "esclop_recent_results lists", with: "`esclop recent` lists"))
+                if global.json { Output.json(["error": error.description, "code": error.code]) } else { Output.error(error.description, terminal: global.terminal) }
+                return 1
+            }
+            if global.json { Output.json(outcome); return 0 }
+            let t = global.terminal
+            let name = t.bold(PathInput.abbreviate(URL(fileURLWithPath: outcome.restored)))
+            print(outcome.alreadyRestored == true ? "\(t.dim("–")) \(name) already restored" : "\(t.green("✓")) \(name) restored")
+            if let left = outcome.leftInPlace { note("the result \(PathInput.abbreviate(URL(fileURLWithPath: left))) is still there") }
+            if let trashed = outcome.movedToTrash { note("moved to the Trash: \(trashed.map { PathInput.abbreviate(URL(fileURLWithPath: $0)) }.joined(separator: ", "))") }
+            return 0
+        }
+    }
+}
+
 struct Logs: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "L'Esclop's recent log messages and log files.")
     @Option(help: "How far back: 30s, 10m, 1h, 2d.") var last = "10m"
@@ -308,7 +479,7 @@ struct Logs: AsyncParsableCommand {
 
     func run() async throws {
         try await guarded(global) {
-            let excerpt = try EsclopService(global.context()).logs(window: last, limit: lines)
+            let excerpt = try await EsclopService(global.context()).logs(window: last, limit: lines)
             if global.json { Output.json(excerpt); return 0 }
             excerpt.system.forEach { print($0) }
             for (file, tail) in excerpt.files.sorted(by: { $0.key < $1.key }) {

@@ -2,6 +2,7 @@
 
 import EsclopCore
 import EsclopIPC
+import EsclopPipelines
 @testable import EsclopMCP
 import Foundation
 import MCP
@@ -61,7 +62,7 @@ struct Session {
 
 @Suite(.serialized) struct MCPServerInMemory {
     static let expectedTools: Set<String> = [
-        "esclop_optimise", "esclop_convert", "esclop_downscale", "esclop_crop", "esclop_fit_under_size", "esclop_strip_metadata",
+        "esclop_optimise", "esclop_convert", "esclop_downscale", "esclop_crop", "esclop_fit_under_size", "esclop_strip_metadata", "esclop_upload",
         "esclop_crop_pdf", "esclop_uncrop_pdf", "esclop_pipeline_list", "esclop_pipeline_show", "esclop_pipeline_write",
         "esclop_pipeline_delete", "esclop_pipeline_run", "esclop_pipeline_attach", "esclop_pipeline_detach", "esclop_pipeline_preset",
         "esclop_settings_schema", "esclop_settings_get", "esclop_settings_set", "esclop_status", "esclop_start_app",
@@ -83,6 +84,69 @@ struct Session {
         #expect(!result.isError, "\(result.text)")
         #expect(session.engine.calls == ["convert:webp"])
         #expect(result.json.contains("\"savedPercent\""))
+        // No place given: the converted file goes where "Converted images go" says, as in the app.
+        #expect(session.engine.requests.last?.locationFromSettings == true)
+        _ = try await session.call("esclop_convert", ["paths": .array([.string(file.path)]), "format": "webp", "location": "sameFolder"])
+        #expect(session.engine.requests.last?.locationFromSettings != true)
+    }
+
+    /// `bitrate`, as the CLI's `--bitrate`: the video stream's for videos, the audio's for audio.
+    @Test func bitrateGoesToTheStreamItNames() async throws {
+        let session = try await Session.start()
+        defer { Task { await session.stop() } }
+        let video = session.temp.file("clip.mov"), audio = session.temp.file("talk.mp3")
+        _ = try await session.call("esclop_optimise", ["paths": .array([.string(video.path)]), "bitrate": 800])
+        #expect(session.engine.requests.last?.videoBitrateKbps == 800)
+        _ = try await session.call("esclop_convert", ["paths": .array([.string(audio.path)]), "format": "mp3", "bitrate": 96])
+        #expect(session.engine.requests.last?.audioBitrateKbps == 96 && session.engine.requests.last?.videoBitrateKbps == nil)
+        let refused = try await session.call("esclop_optimise", ["paths": .array([.string(video.path)]), "bitrate": 2])
+        #expect(refused.isError && refused.text.contains("kbit/s"))
+        let mixed = try await session.call("esclop_optimise", ["paths": .array([.string(video.path), .string(audio.path)]), "bitrate": 96])
+        #expect(mixed.isError && mixed.text.contains("a call of its own"), "the audio files would keep theirs without a word")
+    }
+
+    /// A call with a progress token hears how its files go, rising, all before the result; a
+    /// call without one hears nothing.
+    @Test func progressIsSentOnlyWhenAsked() async throws {
+        let session = try await Session.start()
+        defer { Task { await session.stop() } }
+        let heard = Heard()
+        await session.client.onNotification(ProgressNotification.self) { message in heard.append(message.params) }
+        let files = [session.temp.file("a.png"), session.temp.file("b.png")]
+        let paths = Value.array(files.map { .string($0.path) })
+        _ = try await session.client.callTool(name: "esclop_optimise", arguments: ["paths": paths, "location": "sameFolder"])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(heard.all.isEmpty, "no token, no progress")
+        let (_, isError) = try await session.client.callTool(
+            name: "esclop_optimise", arguments: ["paths": paths, "location": "sameFolder"], meta: Metadata(progressToken: .string("job-1"))
+        )
+        #expect(isError != true)
+        try await Task.sleep(for: .milliseconds(200))
+        let updates = heard.all
+        #expect(!updates.isEmpty && updates.allSatisfy { $0.progressToken == .string("job-1") && $0.total == 2 })
+        #expect(updates.map(\.progress) == updates.map(\.progress).sorted() && Set(updates.map(\.progress)).count == updates.count, "rising: \(updates.map(\.progress))")
+        #expect(updates.last?.progress == 1, "half of each of the two files")
+    }
+
+    /// The last step is sent even when it rose by less than a hundredth: a bar reaches the end.
+    @Test func progressReachesTheTotal() {
+        let sent = SentProgress()
+        let progress = JobProgress(files: 1) { value, _, _ in sent.append(value) }
+        let file = URL(fileURLWithPath: "/x/a.mp4")
+        for fraction in [0.5, 0.995, 0.998, 1.0, 1.0] { progress.update(OptimisationProgress(requestID: UUID(), source: file, fraction: fraction)) }
+        #expect(sent.values == [0.5, 0.995, 1.0])
+    }
+
+    @Test func aPipelineThatFailsLateIsAnError() async throws {
+        let session = try await Session.start()
+        defer { Task { await session.stop() } }
+        // The fake engine cannot watermark: the result of `optimise` is reported, and the file still failed.
+        let result = try await session.call("esclop_pipeline_run", [
+            "pipeline": #"optimise -> watermark(image: "mark.png")"#, "paths": .string(session.temp.file("a.png").path),
+        ])
+        #expect(result.isError, "\(result.text)")
+        #expect(result.json.contains("\"step\""), "\(result.json)")
+        #expect(session.engine.calls == ["optimise"])
     }
 
     @Test func declinedElicitationChangesNothing() async throws {
@@ -182,12 +246,13 @@ struct Session {
 @Suite struct Elicitation {
     static let schema = MCP.Elicitation.RequestSchema(properties: ["x": ["type": "string"]])
 
-    @Test func unansweredQuestionsTimeOut() async {
+    /// The question is never answered, so only the 0.3 s timeout can end the call. No clock
+    /// check: under a full run's load on a CI runner that sleep ended up to 19 s late.
+    @Test(.timeLimit(.minutes(1))) func unansweredQuestionsTimeOut() async {
         let elicitor = Elicitor(supported: { true }, request: { _, _ in
-            try await Task.sleep(nanoseconds: 30_000_000_000)
-            return CreateElicitation.Result(action: .cancel)
+            try await Task.sleep(for: .seconds(3600))
+            return CreateElicitation.Result(action: .accept, content: ["x": "late"])
         }, timeout: 0.3)
-        let started = Date()
         do {
             _ = try await elicitor.ask("Which?", schema: Self.schema, missing: "x", options: "a, b")
             Issue.record("expected a timeout")
@@ -198,8 +263,6 @@ struct Session {
         } catch {
             Issue.record("wrong error \(error)")
         }
-        // The request sleeps 30 s; anything well below that proves the 0.3 s timeout fired.
-        #expect(Date().timeIntervalSince(started) < 15)
     }
 
     @Test func outcomes() async throws {
@@ -234,5 +297,106 @@ struct Session {
     @Test func readOnlyToolsSaySo() {
         let readOnly = ToolCatalog.all.filter { $0.tool.annotations.readOnlyHint == true }.map(\.tool.name)
         #expect(Set(readOnly) == ["esclop_pipeline_list", "esclop_pipeline_show", "esclop_settings_schema", "esclop_settings_get", "esclop_status", "esclop_recent_results", "esclop_logs"])
+    }
+}
+
+/// Progress notifications a test client received.
+final class Heard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [ProgressNotification.Parameters] = []
+    func append(_ update: ProgressNotification.Parameters) { lock.lock(); list.append(update); lock.unlock() }
+    var all: [ProgressNotification.Parameters] { lock.lock(); defer { lock.unlock() }; return list }
+}
+
+final class SentProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [Double] = []
+    func append(_ value: Double) { lock.lock(); list.append(value); lock.unlock() }
+    var values: [Double] { lock.lock(); defer { lock.unlock() }; return list }
+}
+
+// MARK: - Cancellation
+
+/// An app stand-in whose job holds until it is stopped, as a long ffmpeg run does.
+final class HoldingApp: AppRequestHandler, @unchecked Sendable {
+    private let lock = NSLock()
+    private var started: [UUID] = []
+    private var stopped: [UUID] = []
+
+    var startedJobs: [UUID] { lock.withLock { started } }
+    var stoppedJobs: [UUID] { lock.withLock { stopped } }
+
+    func perform(_ job: OptimisationJob, events: @escaping @Sendable (JobEvent) -> Void) async throws {
+        lock.withLock { started.append(job.id) }
+        while !lock.withLock({ stopped.contains(job.id) }) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    func stop(_ request: StopRequest) async { lock.withLock { stopped += request.ids } }
+    func settings(_ command: SettingsCommand, origin: RequestOrigin) async throws -> SettingsReply { throw EsclopError.other("unused") }
+    func status() async -> AppStatus { AppStatus(version: "test", pid: getpid(), activeJobs: 0) }
+    func recentResults(limit: Int) async -> [OptimisationResult] { [] }
+    func quit() async {}
+}
+
+@Suite struct ToolCancellation {
+    /// A client that cancels a tool call (notifications/cancelled) stops the job the app runs for it.
+    @Test func aCancelledCallStopsTheAppsJob() async throws {
+        let temp = TempDir()
+        let ports = IPCPorts(prefix: "dev.esclop.test.cancel.\(UUID().uuidString.prefix(6))")
+        let app = HoldingApp()
+        let appServer = AppServer(handler: app, ports: ports)
+        try appServer.start()
+        defer { appServer.stop() }
+        let locations = EsclopLocations(support: temp.url.appendingPathComponent("support", isDirectory: true))
+        let service = EsclopService(ServiceContext(
+            origin: .mcp, engine: FakeEngine(), engineName: "fake", settings: InMemorySettingsProvider(),
+            pipelines: PipelineStore(directory: locations.pipelines, useTrash: false), locations: locations,
+            app: AppClient(ports: ports), useApp: true
+        ))
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = try await EsclopMCPServer(service: service).start(transport: serverTransport)
+        let client = Client(name: "esclop-tests", version: "1")
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let file = temp.file("long.mov")
+        let call = try await client.send(CallTool.request(.init(name: "esclop_optimise", arguments: ["paths": .array([.string(file.path)])])))
+        let deadline = Date().addingTimeInterval(60)
+        while app.startedJobs.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        let job = try #require(app.startedJobs.first)
+        try await client.cancelRequest(call.requestID, reason: "the person stopped it")
+        while !app.stoppedJobs.contains(job), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(app.stoppedJobs == [job])
+    }
+
+    /// The client goes (stdin closes): nobody waits for the job the app runs, so it stops.
+    @Test func aClosedClientStopsTheAppsJob() async throws {
+        let temp = TempDir()
+        let ports = IPCPorts(prefix: "dev.esclop.test.close.\(UUID().uuidString.prefix(6))")
+        let app = HoldingApp()
+        let appServer = AppServer(handler: app, ports: ports)
+        try appServer.start()
+        defer { appServer.stop() }
+        let locations = EsclopLocations(support: temp.url.appendingPathComponent("support", isDirectory: true))
+        let service = EsclopService(ServiceContext(
+            origin: .mcp, engine: FakeEngine(), engineName: "fake", settings: InMemorySettingsProvider(),
+            pipelines: PipelineStore(directory: locations.pipelines, useTrash: false), locations: locations,
+            app: AppClient(ports: ports), useApp: true
+        ))
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let serving = Task { try await EsclopMCPServer(service: service).serve(transport: serverTransport) }
+        let client = Client(name: "esclop-tests", version: "1")
+        _ = try await client.connect(transport: clientTransport)
+
+        _ = try await client.send(CallTool.request(.init(name: "esclop_optimise", arguments: ["paths": .array([.string(temp.file("long.mov").path)])])))
+        let deadline = Date().addingTimeInterval(60)
+        while app.startedJobs.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        let job = try #require(app.startedJobs.first)
+        await client.disconnect()
+        while !app.stoppedJobs.contains(job), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(app.stoppedJobs == [job])
+        try await serving.value
     }
 }

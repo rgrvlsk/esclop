@@ -6,10 +6,19 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>ca</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>L'Esclop</string>
 	<key>CFBundleExecutable</key>
 	<string>@EXECUTABLE@</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>NSAccentColorName</key>
+	<string>AccentColor</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.esclop.app</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -33,6 +42,28 @@
 			</array>
 		</dict>
 	</array>
+	<!-- Open With and a drop on the app's icon: the files go as a drop on the drop zone does, a
+	     folder with the media inside it. Alternate, so L'Esclop is offered and never becomes the
+	     default app for any of them. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Images, videos, PDFs and audio</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.image</string>
+				<string>public.movie</string>
+				<string>public.audio</string>
+				<string>com.adobe.pdf</string>
+				<string>public.folder</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
@@ -43,6 +74,110 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Free software under the GNU GPL, version 3 or later.</string>
+	<!-- Updates (Sparkle, docs/release.md › Updates): the feed, the EdDSA public key its DMGs and
+	     the feed itself are signed with, and checks that follow the app's settings without asking. -->
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/rgrvlsk/esclop/appcast/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>@SPARKLE_PUBLIC_KEY@</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
+	<!-- Finder's Quick Actions (Services): titles in Resources/<lang>.lproj/ServicesMenu.strings.
+	     Folders too: the app takes the media files inside them. -->
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Optimise with L’Esclop</string>
+			</dict>
+			<!-- Clop's key for its Optimise service, so the habit carries over. -->
+			<key>NSKeyEquivalent</key>
+			<dict>
+				<key>default</key>
+				<string>^O</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>optimiseFiles</string>
+			<key>NSPortName</key>
+			<string>L'Esclop</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.image</string>
+				<string>public.movie</string>
+				<string>public.audio</string>
+				<string>com.adobe.pdf</string>
+				<string>public.folder</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Optimise Harder with L’Esclop</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>optimiseFilesHarder</string>
+			<key>NSPortName</key>
+			<string>L'Esclop</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.image</string>
+				<string>public.movie</string>
+				<string>public.audio</string>
+				<string>com.adobe.pdf</string>
+				<string>public.folder</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Convert to WebP with L’Esclop</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>convertFilesToWebP</string>
+			<key>NSPortName</key>
+			<string>L'Esclop</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.image</string>
+				<string>public.folder</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Run a Pipeline with L’Esclop…</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>runPipelineOnFiles</string>
+			<key>NSPortName</key>
+			<string>L'Esclop</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.image</string>
+				<string>public.movie</string>
+				<string>public.audio</string>
+				<string>com.adobe.pdf</string>
+				<string>public.folder</string>
+			</array>
+		</dict>
+	</array>
 	<key>EsclopSourceURL</key>
 	<string>@SOURCE_URL@</string>
 </dict>

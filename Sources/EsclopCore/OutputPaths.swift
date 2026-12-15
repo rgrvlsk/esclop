@@ -9,11 +9,15 @@
 // templates are relative to the source's folder.
 
 import CoreFoundation
+import CoreGraphics
 import Foundation
+import UniformTypeIdentifiers
 
 public extension OutputLocation {
     /// Where the result of processing `source` into a file with extension `ext` goes.
     /// `.sameFolder` never overwrites an existing file; `.path` does (the person named it).
+    /// `.inPlace` with a new extension takes the next free name (`IMG 2.jpg`) rather than
+    /// replace an unrelated sibling.
     func destination(
         for source: URL, extension ext: String,
         sameFolderTemplate: String = "%f-optimised", temporaryRoot: URL = Paths.temporary
@@ -22,9 +26,14 @@ public extension OutputLocation {
         let stem = source.deletingPathExtension().lastPathComponent
         switch self {
         case .inPlace:
-            return folder.appendingPathComponent(stem).appendingPathExtension(ext)
+            let candidate = folder.appendingPathComponent(stem).appendingPathExtension(ext)
+            return candidate.standardizedFileURL.path == source.standardizedFileURL.path ? candidate : Self.unique(candidate)
         case .sameFolder:
-            let name = Self.expand(sameFolderTemplate, stem: stem, ext: ext, folder: folder)
+            // With the default template a conversion keeps the plain name (photo.png gives
+            // photo.webp): only a result in the same format needs another name.
+            let converts = UTType(filenameExtension: ext.lowercased()) != UTType(filenameExtension: source.pathExtension.lowercased())
+            let template = converts && sameFolderTemplate == EsclopSettings.sameFolderNameTemplate.defaultValue ? "%f" : sameFolderTemplate
+            let name = Self.expand(template, stem: stem, ext: ext, folder: folder)
             var candidate = folder.appendingPathComponent(name).appendingPathExtension(ext)
             if candidate.standardizedFileURL.path == source.standardizedFileURL.path {
                 candidate = folder.appendingPathComponent("\(name)-optimised").appendingPathExtension(ext)
@@ -47,6 +56,23 @@ public extension OutputLocation {
             }
             return url.standardizedFileURL
         }
+    }
+
+    /// Throws when `destination`, named by a `.path` template, ends in an extension of another
+    /// format than `ext` (`-o photo.jpg` for a PDF). Spellings of one type (jpg/jpeg, tif/tiff),
+    /// heic/heif, m4v/mp4 and extensions macOS does not know (`photo.v2`) pass.
+    static func checkExtension(of destination: URL, matches ext: String) throws {
+        let given = destination.pathExtension.lowercased()
+        let expected = ext.lowercased()
+        guard !given.isEmpty, given != expected,
+              let givenType = UTType(filenameExtension: given), !givenType.isDynamic,
+              let expectedType = UTType(filenameExtension: expected)
+        else { return }
+        let pairs: [Set<UTType>] = [[.heic, .heif], Set([.mpeg4Movie, UTType("com.apple.m4v-video")].compactMap { $0 })]
+        if givenType == expectedType || pairs.contains(where: { $0.contains(givenType) && $0.contains(expectedType) }) { return }
+        throw EsclopError.invalidArgument(
+            "\(destination.lastPathComponent) ends in .\(given), but the result is .\(expected): name it .\(expected) or leave the extension out"
+        )
     }
 
     static func expand(_ template: String, stem: String, ext: String, folder: URL) -> String {
@@ -75,6 +101,69 @@ public extension OutputLocation {
     }
 }
 
+/// Files that only count as a set, such as a PDF's pages: all of them land, or none.
+public enum StagedFiles {
+    /// Calls `write` once per name with a path in a hidden folder inside `folder`, then moves
+    /// each file to its name there, or to the next free one (`name 2.png`), so nothing that
+    /// exists is replaced. A throw, or a name `write` did not fill, leaves nothing behind.
+    /// The staging folder sits in `folder` so the moves stay on one volume; one a crash left
+    /// there goes with `removeLeftovers`.
+    public static func publish(_ names: [String], into folder: URL, write: (Int, URL) throws -> Void) throws -> [URL] {
+        let fm = FileManager.default
+        try Paths.ensure(folder)
+        removeLeftovers(in: folder)
+        let staging = folder.appendingPathComponent(".esclop-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        let staged = names.map { staging.appendingPathComponent($0) }
+        for (index, url) in staged.enumerated() {
+            try write(index, url)
+            guard fm.fileExists(atPath: url.path) else { throw EsclopError.other("Could not write \(names[index])") }
+        }
+        var published: [URL] = []
+        do {
+            for url in staged {
+                // moveItem refuses an existing destination, so a file that appears meanwhile stays too.
+                let target = OutputLocation.unique(folder.appendingPathComponent(url.lastPathComponent))
+                try fm.moveItem(at: url, to: target)
+                published.append(target)
+            }
+        } catch {
+            for url in published { try? fm.removeItem(at: url) }
+            throw error
+        }
+        return published
+    }
+}
+
+public extension StagedFiles {
+    /// Removes what a kill in the middle of a swap left in `folder`: the hidden files and folders
+    /// L'Esclop stages beside a target (`.photo.jpg.esclop-1A2B3C4D`, `.esclop-1A2B3C4D`,
+    /// `.photo.jpg.esclop-restore-1A2B3C4D`), once a day old. The engines' writes and
+    /// `publish` call it first; the other stagers (restore, a pipeline's move, Save) leave theirs
+    /// for the next of those in the folder.
+    /// The age is the status change date: a staged file keeps its source's modification date
+    /// (dates are preserved), but on APFS and HFS+ a move or a copy sets that one to now.
+    // ponytail: a day old, so a swap still copying to a slow disk is never taken; lists the
+    // folder on every write. Keep a list of swept folders if a huge folder makes that show.
+    // A file system without a separate status change date (exFAT, FAT32, some network volumes)
+    // reports the preserved date instead: there a staged old file can go in the instant
+    // between its staging and its swap, if another job writes into the same folder then. Stage
+    // without the preserved dates, and set them after the swap, if that is ever seen.
+    static func removeLeftovers(in folder: URL, now: Date = Date()) {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return }
+        // A local regex: a static one is not Sendable, which the strict concurrency check rejects.
+        let leftover = #/\.(.+\.)?esclop-(restore-)?[0-9A-F]{8}/#
+        for name in names where name.hasPrefix(".") && name.wholeMatch(of: leftover) != nil {
+            let url = folder.appendingPathComponent(name)
+            guard let changed = (try? url.resourceValues(forKeys: [.attributeModificationDateKey]))?.attributeModificationDate,
+                  now.timeIntervalSince(changed) > 86400 else { continue }
+            try? fm.removeItem(at: url)
+        }
+    }
+}
+
 public extension CropSize {
     /// "16:9" -> 1.777..., "1.5" -> 1.5. nil when absent or malformed.
     var aspectRatioValue: Double? {
@@ -91,6 +180,10 @@ public extension CropSize {
     /// keep as much of the image as fits, `longEdge` scales the longer side, a single width or
     /// height keeps the aspect, both crop to fill.
     func targetSize(fromWidth width: Int, height: Int) -> (width: Int, height: Int) {
+        if let region = region(inWidth: width, height: height) {
+            let scaling = CropSize(width: self.width, height: self.height, longEdge: longEdge)
+            return scaling.targetSize(fromWidth: Int(region.width), height: Int(region.height))
+        }
         let w = Double(width)
         let h = Double(height)
         if let ratio = aspectRatioValue {
@@ -131,8 +224,21 @@ public extension CropSize {
         }
     }
 
+    /// The free crop clamped inside a `width` x `height` image; nil without one or when it
+    /// leaves nothing.
+    func region(inWidth width: Int, height: Int) -> CGRect? {
+        guard let rect else { return nil }
+        let clamped = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
+            .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        guard !clamped.isNull, clamped.width >= 1, clamped.height >= 1 else { return nil }
+        return clamped.integral
+    }
+
     /// Whether the result changes the aspect ratio (a real crop) rather than only scaling.
     func cropsAspect(fromWidth width: Int, height: Int) -> Bool {
+        if let region = region(inWidth: width, height: height) {
+            return region.size != CGSize(width: width, height: height)
+        }
         let target = targetSize(fromWidth: width, height: height)
         let before = Double(width) / Double(height)
         let after = Double(target.width) / Double(target.height)

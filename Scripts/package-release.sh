@@ -50,7 +50,7 @@ if [ "$DRY" = 0 ]; then
   [ "$(git rev-parse HEAD)" = "$(git rev-parse "$REF^{commit}")" ] || die "HEAD differs from $REF"
   [ -z "$(git status --porcelain)" ] || die "release requires a clean working tree"
 fi
-TOOLS="esclop-engine ffmpeg ffprobe gs gifsicle"
+TOOLS="esclop-engine ffmpeg ffprobe gifsicle"
 for t in $TOOLS; do [ -x "Binaries/$t" ] || die "Binaries/$t is missing (make tools engine)"; done
 
 DIST="$ROOT/dist"
@@ -81,7 +81,8 @@ for t in $TOOLS; do cp "Binaries/$t" "$CLI/libexec/esclop/"; done
 # Source paths can survive stripping, for example in panic messages and compiler literals.
 for f in "$CLI/bin/esclop" "$CLI"/libexec/esclop/*; do
   if LC_ALL=C grep -aEq '/(Users|home)/[[:alnum:]_.-]+' "$f"; then
-    die "${f##*/} contains a home directory path; rebuild from a neutral directory"
+    strings -a "$f" | grep -E '/(Users|home)/[[:alnum:]_.-]+' | sort -u | head -5 >&2
+    die "${f##*/} contains a home directory path (listed above); rebuild from a neutral directory"
   fi
 done
 Scripts/stage-notices.sh "$CLI/LICENSES"
@@ -90,7 +91,7 @@ cat > "$CLI/README.txt" <<EOF
 L'Esclop $VERSION, command line and MCP server (macOS 14 or later, Apple Silicon and Intel)
 
   bin/esclop              the command line; \`esclop mcp serve\` is the MCP server
-  libexec/esclop/         ffmpeg, ffprobe, gs, gifsicle and esclop-engine, found by bin/esclop
+  libexec/esclop/         ffmpeg, ffprobe, gifsicle and esclop-engine, found by bin/esclop
   LICENSES/               licence texts of everything above
   THIRD_PARTY.md          versions, sources and checksums of the bundled tools
 

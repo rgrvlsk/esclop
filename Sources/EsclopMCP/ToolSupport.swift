@@ -159,7 +159,10 @@ public struct ToolArguments: Sendable {
         let urls = try raw.map { try PathInput.url($0) }
         let extensions = Set(strings(typesKey, splitCommas: true).map { $0.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) })
         let files = PathInput.expand(urls, recursive: bool(recursiveKey) ?? false, extensions: extensions)
-        guard !files.isEmpty else { throw ToolFailure("No media files found in \(raw.joined(separator: ", "))", code: "fileNotFound") }
+        guard !files.isEmpty else {
+            let links = urls.filter(PathInput.holdsOnlyLinks).map(PathInput.onlyLinks)
+            throw ToolFailure((["No media files found in \(raw.joined(separator: ", "))"] + links).joined(separator: ". "), code: "fileNotFound")
+        }
         return files
     }
 }
@@ -266,6 +269,7 @@ func withTimeout<T: Sendable>(_ seconds: TimeInterval, _ operation: @escaping @S
 }
 
 /// Resumes a continuation at most once, whichever side gets there first.
+/// Sendable by hand: `continuation` is behind `lock`.
 final class ResumeOnce<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<T?, Error>?
@@ -316,5 +320,21 @@ enum Schema {
 
     static func strings(_ description: String) -> Value {
         ["type": "array", "items": ["type": "string"], "description": .string(description)]
+    }
+}
+
+public extension OptimisationRequest {
+    /// The kbit/s range `--bitrate` and the MCP `bitrate` take.
+    static let bitrates = 8 ... 200_000
+
+    /// One bitrate for a request, as `--bitrate` sets it: the video stream's for videos, the
+    /// audio's for audio files. A request with both has one audio bitrate, every video's
+    /// soundtrack's too, so audio files keep theirs; false then.
+    @discardableResult
+    mutating func setBitrate(_ kbps: Int) -> Bool {
+        let kinds = Set(sources.compactMap(MediaKind.of))
+        if kinds.contains(.video) { videoBitrateKbps = kbps }
+        if kinds.contains(.audio), !kinds.contains(.video) { audioBitrateKbps = kbps }
+        return !(kinds.contains(.audio) && kinds.contains(.video))
     }
 }

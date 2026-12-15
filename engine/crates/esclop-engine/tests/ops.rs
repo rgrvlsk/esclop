@@ -486,6 +486,20 @@ fn errors_use_the_documented_codes() {
     let bad = d.write("bad.png", &png);
     let r = one_shot("png.optimise", req(&bad, &d.path("o2.png"), json!({})));
     assert_eq!(err_code(&r), "decode");
+    // A JPEG cut short decodes as grey rows without an error: refused as damaged, not "optimised".
+    let mut cut = photo_jpeg(300, 300, 90);
+    cut.truncate(cut.len() / 4);
+    let cut = d.write("cut.jpg", &cut);
+    let r = one_shot("jpeg.optimise", req(&cut, &d.path("o3.jpg"), json!({})));
+    assert_eq!(err_code(&r), "decode");
+    let r = one_shot("webp.encode", req(&cut, &d.path("o3.webp"), json!({})));
+    assert_eq!(err_code(&r), "decode");
+    // Only the 2-byte end marker missing: every row is there, as Preview shows it.
+    let mut unended = photo_jpeg(300, 300, 90);
+    unended.truncate(unended.len() - 2);
+    let unended = d.write("unended.jpg", &unended);
+    ok(&one_shot("jpeg.optimise", req(&unended, &d.path("o4.jpg"), json!({}))));
+    ok(&one_shot("webp.encode", req(&unended, &d.path("o4.webp"), json!({}))));
     let r = one_shot("webp.encode", req(&jpg, &d.path("nodir/o.webp"), json!({})));
     assert_eq!(err_code(&r), "not_found");
     let r = one_shot("teleport", json!({}));

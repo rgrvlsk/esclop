@@ -24,10 +24,13 @@ public struct PipelineRunOptions: Sendable {
     public var binDirectory: URL?
     /// Where forks, shortcut outputs and `temporaryFolder` page images go.
     public var temporaryDirectory: URL
+    /// A "Try it" run: every file the run writes stays in this folder (a destination outside it
+    /// moves inside, under its full path), and scripts and Shortcuts are skipped.
+    public var trialFolder: URL?
 
     public init(
         origin: RequestOrigin = .cli, allowRunScripts: Bool = false, allowDelete: Bool = true, sourceApp: String? = nil,
-        quality: CompressionQuality = .normal, binDirectory: URL? = nil, temporaryDirectory: URL = Paths.temporary
+        quality: CompressionQuality = .normal, binDirectory: URL? = nil, temporaryDirectory: URL = Paths.temporary, trialFolder: URL? = nil
     ) {
         self.origin = origin
         self.allowRunScripts = allowRunScripts
@@ -36,6 +39,7 @@ public struct PipelineRunOptions: Sendable {
         self.quality = quality
         self.binDirectory = binDirectory
         self.temporaryDirectory = temporaryDirectory
+        self.trialFolder = trialFolder
     }
 }
 
@@ -103,6 +107,8 @@ public struct PipelineFileReport: Codable, Sendable {
     public var results: [OptimisationResult]
     public var log: [PipelineLogEntry]
     public var error: String?
+    /// The error that stopped the file, when it failed: `error` keeps its text.
+    public var cause: EsclopError?
 }
 
 public struct PipelineRunReport: Codable, Sendable {
@@ -245,8 +251,8 @@ struct FileRun {
             do {
                 let (outcome, message) = try await perform(step, at: i, of: steps, kind: currentKind, report: stepReport)
                 log(outcome, message)
-            } catch EsclopError.alreadySmaller {
-                log(.unchanged, EsclopError.alreadySmaller.description)
+            } catch let error as EsclopError where error.isUnchanged {
+                log(.unchanged, error.description)
             } catch is CancellationError {
                 log(.failed, EsclopError.cancelled.description)
                 self.report.status = .cancelled
@@ -256,6 +262,7 @@ struct FileRun {
                 log(.failed, message)
                 self.report.status = .failed
                 self.report.error = message
+                self.report.cause = (error as? EsclopError) ?? .other(message)
                 break
             }
             if stopped {
@@ -278,7 +285,7 @@ struct FileRun {
 
         switch step {
         case let .optimise(encoder, adaptive, dpi, location, compression):
-            var note: String?
+            // `compression: adaptive` is the regular quality: `options.quality` stays.
             var quality = options.quality
             switch (compression, encoder) {
             case let (.factor(n)?, _): quality = CompressionQuality(tier: .custom, factor: n)
@@ -286,16 +293,17 @@ struct FileRun {
             case (_, .lossless), (_, .visuallyLossless): quality = CompressionQuality(tier: .custom, factor: 0)
             default: break
             }
-            if compression == .adaptive || adaptive { note = "adaptive optimisation is not available yet; used the regular settings" }
             let videoEncoder: VideoEncoder? = switch encoder {
             case .fast: .h264VideoToolbox
             case .slowHighQuality, .visuallyLossless: .h264Software
             default: nil
             }
-            return try await engineStep(location, note: note, adjust: {
+            return try await engineStep(location, adjust: {
                 $0.quality = quality
                 $0.videoEncoder = videoEncoder
                 $0.pdfDPI = dpi
+                // false leaves the "adaptive image format" setting in charge.
+                if adaptive { $0.adaptiveImageFormat = true }
             }) { url, req in try await engine.optimise(url, request: req, progress: engineProgress) }
 
         case let .downscale(factor, location):
@@ -323,6 +331,7 @@ struct FileRun {
             let dir = try pageDirectory(location)
             let request = baseRequest(location: .path(dir.path))
             let pages = try await ops.extractPages(current, format: format, scale: quality.scale, into: dir, request: request, progress: engineProgress)
+            guard !pages.isEmpty else { throw EsclopError.other("No pages were exported from \(current.lastPathComponent)") }
             self.report.extraOutputs += pages
             if pages.count == 1 { current = pages[0] }
             return (.done, "\(pages.count) page\(pages.count == 1 ? "" : "s") in \(dir.path)")
@@ -344,14 +353,14 @@ struct FileRun {
         case let .copy(to):
             let dest = try destination(for: to)
             guard dest != current else { return (.unchanged, "already there") }
-            try replaceItem(at: dest) { try fm.copyItem(at: current, to: dest) }
+            try place(at: dest, move: false)
             current = dest
             return (.done, "copied to \(dest.path)")
 
         case let .move(to):
             let dest = try destination(for: to)
             guard dest != current else { return (.unchanged, "already there") }
-            try replaceItem(at: dest) { try fm.moveItem(at: current, to: dest) }
+            try place(at: dest, move: true)
             current = dest
             return (.done, "moved to \(dest.path)")
 
@@ -361,11 +370,13 @@ struct FileRun {
             if !hasExtension(name, wanted: current.pathExtension) { name += current.pathExtension.isEmpty ? "" : ".\(current.pathExtension)" }
             let dest = current.deletingLastPathComponent().appendingPathComponent(name)
             guard dest != current else { return (.unchanged, nil) }
-            try replaceItem(at: dest) { try fm.moveItem(at: current, to: dest) }
+            try place(at: dest, move: true)
             current = dest
             return (.done, "renamed to \(name)")
 
         case let .delete(path):
+            // A trial deletes nothing, as it runs no scripts: the step is shown as skipped.
+            if options.trialFolder != nil { return (.skipped, "files are not deleted in a trial") }
             guard options.allowDelete else { throw EsclopError.notPermitted("deleting files is not allowed here") }
             let target: URL = switch path {
             case "sourceFile": source
@@ -432,6 +443,8 @@ struct FileRun {
             return try await host(.shelve(app: app))
         case let .uploadWith(app):
             return try await host(.upload(app: app))
+        case let .upload(target):
+            return try await host(.uploadTo(target: target))
         case let .openWith(app):
             return try await host(.open(app: app))
 
@@ -448,12 +461,12 @@ struct FileRun {
     // MARK: Engine steps and locations
 
     func baseRequest(location: OutputLocation) -> OptimisationRequest {
-        OptimisationRequest(sources: [current], origin: options.origin, quality: options.quality, location: location, showResultUI: false)
+        OptimisationRequest(sources: [current], origin: options.origin, quality: options.quality, stripMetadata: false, location: location, showResultUI: false)
     }
 
     /// Runs an engine call with the step's location resolved, and makes its output the current file.
     mutating func engineStep(
-        _ location: OutputLocation, newExtension: String? = nil, note: String? = nil,
+        _ location: OutputLocation, newExtension: String? = nil,
         adjust: (inout OptimisationRequest) -> Void = { _ in },
         _ call: (URL, OptimisationRequest) async throws -> OptimisationResult
     ) async throws -> StepOutcome {
@@ -463,7 +476,7 @@ struct FileRun {
         report.results.append(result)
         current = result.output
         let saved = result.bytesBefore > 0 ? " (\(Int((result.savedFraction * 100).rounded()))% smaller)" : ""
-        return (.done, ([note, "\(result.output.lastPathComponent)\(saved)"].compactMap { $0 }).joined(separator: "; "))
+        return (.done, "\(result.output.lastPathComponent)\(saved)")
     }
 
     /// Turns a step's location into what the engine gets: `.inPlace` and `.temporary` as they are,
@@ -472,6 +485,10 @@ struct FileRun {
         let ext = newExtension ?? current.pathExtension
         let originalDir = source.deletingLastPathComponent()
         switch location {
+        case .temporary where options.trialFolder != nil:
+            let dir = options.trialFolder!.appendingPathComponent("temporary-\(UUID().uuidString.prefix(8))", isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            return .path(dir.appendingPathComponent(current.deletingPathExtension().lastPathComponent).appendingPathExtension(ext).path)
         case .inPlace, .temporary:
             return location
         case .sameFolder:
@@ -487,6 +504,7 @@ struct FileRun {
             } else if !hasExtension((path as NSString).lastPathComponent, wanted: ext) {
                 path += ext.isEmpty ? "" : ".\(ext)"
             }
+            path = contained(path)
             try fm.createDirectory(at: URL(fileURLWithPath: path).deletingLastPathComponent(), withIntermediateDirectories: true)
             return .path(path)
         }
@@ -500,12 +518,11 @@ struct FileRun {
         var path = absolute(resolved, relativeTo: current.deletingLastPathComponent())
         var isDir: ObjCBool = false
         if resolved.hasSuffix("/") || (fm.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue) {
-            try fm.createDirectory(atPath: path, withIntermediateDirectories: true)
             path = (path as NSString).appendingPathComponent(current.lastPathComponent)
         } else if !hasExtension((path as NSString).lastPathComponent, wanted: current.pathExtension), !current.pathExtension.isEmpty {
             path += ".\(current.pathExtension)"
         }
-        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let url = URL(fileURLWithPath: contained(path)).standardizedFileURL
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         return url
     }
@@ -515,22 +532,61 @@ struct FileRun {
         case .sameFolder: source.deletingLastPathComponent()
         case .inPlace: current.deletingLastPathComponent()
         case .temporary: options.temporaryDirectory
-        case let .path(t): URL(fileURLWithPath: absolute(context.resolve(t), relativeTo: source.deletingLastPathComponent()))
+        case let .path(t): URL(fileURLWithPath: contained(absolute(context.resolve(t), relativeTo: source.deletingLastPathComponent())))
         }
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
-    /// Overwrites like Clop does: an existing file at the destination is replaced.
-    func replaceItem(at dest: URL, _ action: () throws -> Void) throws {
-        if fm.fileExists(atPath: dest.path) {
-            // Replacing a file is deleting it: the same switch as the delete step.
-            guard options.allowDelete else {
-                throw EsclopError.notPermitted("\(dest.path) already exists and replacing files is not allowed here")
-            }
-            try fm.removeItem(at: dest)
+    /// Copies or moves the current file to `dest`. An existing file there is replaced like Clop
+    /// does, but only once the new one is complete beside it: a copy that fails half way (a full
+    /// disk, no permission) leaves the old file as it was.
+    func place(at dest: URL, move: Bool) throws {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: dest.path, isDirectory: &isDir) else {
+            return move ? try fm.moveItem(at: current, to: dest) : try fm.copyItem(at: current, to: dest)
         }
-        try action()
+        if isDir.boolValue { throw EsclopError.notPermitted("pipelines never replace folders (\(dest.path))") }
+        if isSameFile(dest, current) {
+            // Only the case of the name differs (`a.PNG` to `a.png`): rename, never replace.
+            // ponytail: a hard link to the same file also lands here and its move fails with
+            // "file exists"; nothing is lost. Compare the names too if that case ever matters.
+            if move { try fm.moveItem(at: current, to: dest) }
+            return
+        }
+        // Replacing a file is deleting it: the same switch as the delete step.
+        guard options.allowDelete else {
+            throw EsclopError.notPermitted("\(dest.path) already exists and replacing files is not allowed here")
+        }
+        let staging = dest.deletingLastPathComponent().appendingPathComponent(".\(dest.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        do {
+            try fm.copyItem(at: current, to: staging)
+            _ = try fm.replaceItemAt(dest, withItemAt: staging)
+        } catch {
+            try? fm.removeItem(at: staging)
+            throw error
+        }
+        if move { try fm.removeItem(at: current) }
+    }
+
+    func isSameFile(_ a: URL, _ b: URL) -> Bool {
+        let key: Set<URLResourceKey> = [.fileResourceIdentifierKey]
+        guard let x = try? a.resourceValues(forKeys: key).fileResourceIdentifier,
+              let y = try? b.resourceValues(forKeys: key).fileResourceIdentifier else { return false }
+        return x.isEqual(y)
+    }
+
+    /// In a "Try it" run, a path outside the trial folder moves inside it, under its full path,
+    /// so nothing lands outside the copy's folder and the log still shows where it would go.
+    /// ponytail: callers test "is it a folder?" on the real disk, so a folder an earlier trial
+    /// step made is not seen; the file still stays inside. Test the contained path too if needed.
+    func contained(_ path: String) -> String {
+        guard let trial = options.trialFolder else { return path }
+        let target = URL(fileURLWithPath: path).standardizedFileURL
+        let real = { (url: URL) in url.resolvingSymlinksInPath().path }
+        let root = real(trial.standardizedFileURL)
+        if real(target) == root || real(target).hasPrefix(root + "/") { return target.path }
+        return trial.appendingPathComponent(target.path).standardizedFileURL.path
     }
 
     func absolute(_ path: String, relativeTo dir: URL) -> String {
@@ -562,12 +618,12 @@ struct FileRun {
             guard case let .path(p) = try resolve(location, newExtension: nil) else {
                 // `.sameFolder` for a file already next to the original: copy with a suffix.
                 let dest = source.deletingLastPathComponent().appendingPathComponent("\(current.deletingPathExtension().lastPathComponent)-fork").appendingPathExtension(current.pathExtension)
-                try replaceItem(at: dest) { try fm.copyItem(at: current, to: dest) }
+                try place(at: dest, move: false)
                 report.extraOutputs.append(dest)
                 return try await presentFork(dest)
             }
             let dest = URL(fileURLWithPath: p)
-            if dest != current { try replaceItem(at: dest) { try fm.copyItem(at: current, to: dest) } }
+            if dest != current { try place(at: dest, move: false) }
             forked = dest
         }
         report.extraOutputs.append(forked)
@@ -613,6 +669,7 @@ struct FileRun {
     // MARK: Scripts and Shortcuts
 
     mutating func runScript(path: String?, code: String?, kind: MediaKind) async throws -> StepOutcome {
+        if options.trialFolder != nil { return (.skipped, "scripts do not run in a trial") }
         guard options.allowRunScripts else {
             throw EsclopError.notPermitted("running scripts is turned off; allow it in esclop's settings")
         }
@@ -649,6 +706,7 @@ struct FileRun {
     }
 
     mutating func runShortcut(_ name: String, kind: MediaKind) async throws -> StepOutcome {
+        if options.trialFolder != nil { return (.skipped, "Shortcuts do not run in a trial") }
         let dir = options.temporaryDirectory.appendingPathComponent("shortcut-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let out = dir.appendingPathComponent(current.lastPathComponent)

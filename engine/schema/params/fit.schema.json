@@ -114,17 +114,26 @@
   "$defs": {
     "Format": {
       "description": "Image formats the engine recognises. Decodable: png, jpeg, gif, webp, tiff, bmp.\nEncodable: png, jpeg, webp, avif, gif. heic, avif and jxl are recognised by `probe` only.",
-      "type": "string",
-      "enum": [
-        "png",
-        "jpeg",
-        "gif",
-        "webp",
-        "avif",
-        "tiff",
-        "bmp",
-        "heic",
-        "jxl"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "png",
+            "jpeg",
+            "gif",
+            "webp",
+            "avif",
+            "tiff",
+            "bmp",
+            "heic",
+            "jxl"
+          ]
+        },
+        {
+          "description": "Only `pdf.optimise` reads and writes it.",
+          "type": "string",
+          "const": "pdf"
+        }
       ]
     },
     "Keep": {
@@ -139,6 +148,11 @@
           "description": "The EXIF orientation tag, rewritten as a minimal EXIF block.",
           "type": "string",
           "const": "orientation"
+        },
+        {
+          "description": "A PDF's title (`/Title` of the document information), which readers and screen readers\nshow in place of the file name. Only `pdf.optimise` reads it.",
+          "type": "string",
+          "const": "title"
         }
       ]
     }

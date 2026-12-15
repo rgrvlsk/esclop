@@ -37,7 +37,7 @@ public struct PipelineStore: Sendable {
         return files.map { url in
             let name = url.deletingPathExtension().lastPathComponent
             guard let text = try? String(contentsOf: url, encoding: .utf8) else {
-                return PipelineStoreEntry(name: name, url: url, pipeline: nil, diagnostics: [PipelineDiagnostic(line: 1, column: 1, "The file is not UTF-8 text.")])
+                return PipelineStoreEntry(name: name, url: url, pipeline: nil, diagnostics: [PipelineDiagnostic(line: 1, column: 1, text: T("The file is not UTF-8 text."))])
             }
             let result = PipelineParser.check(text, name: name)
             return PipelineStoreEntry(name: name, url: url, pipeline: result.pipeline, diagnostics: result.diagnostics)
@@ -73,7 +73,7 @@ public struct PipelineStore: Sendable {
     // MARK: Writing
 
     /// Writes the pipeline as canonical text. Comments in an existing file are not kept; use
-    /// `save(text:name:)` to keep a person's formatting.
+    /// `save(text:name:)` to keep a person's formatting (`attach` and `detach` keep it).
     @discardableResult
     public func save(_ pipeline: Pipeline, overwrite: Bool = true) throws -> URL {
         try write(pipeline.text, name: pipeline.name, overwrite: overwrite)
@@ -111,7 +111,7 @@ public struct PipelineStore: Sendable {
         var pipeline = try load(name)
         guard !pipeline.triggers.contains(where: { Self.same(trigger, $0) }) else { return }
         pipeline.triggers.append(trigger)
-        try save(pipeline)
+        try saveTriggers(of: pipeline)
     }
 
     /// Removes a trigger. Returns false when the pipeline did not have it.
@@ -121,8 +121,42 @@ public struct PipelineStore: Sendable {
         let before = pipeline.triggers.count
         pipeline.triggers.removeAll { Self.same(trigger, $0) }
         guard pipeline.triggers.count != before else { return false }
-        try save(pipeline)
+        try saveTriggers(of: pipeline)
         return true
+    }
+
+    /// Writes new triggers by changing only the file's `triggers:` line, so comments and layout
+    /// stay. When the edited text would not read back as `pipeline`, writes the canonical text.
+    /// ponytail: that fallback drops comments (a file the parser reads differently than this
+    /// line edit expects); edit the text with the parser's positions if that shows up.
+    func saveTriggers(of pipeline: Pipeline) throws {
+        let text = try self.text(of: pipeline.name)
+        let edited = Self.replacingTriggers(in: text, with: pipeline.triggers)
+        if (try? PipelineParser.parse(edited, name: pipeline.name)) == pipeline {
+            _ = try write(edited, name: pipeline.name, overwrite: true)
+        } else {
+            try save(pipeline)
+        }
+    }
+
+    /// `text` with its front matter's `triggers:` line set to `triggers` (removed when empty),
+    /// adding the line, or the front matter, when there is none.
+    static func replacingTriggers(in text: String, with triggers: [PipelineTrigger]) -> String {
+        var lines = text.components(separatedBy: "\n")
+        let line = triggers.isEmpty ? nil : "triggers: " + triggers.map(\.description).joined(separator: ", ")
+        func isFence(_ i: Int) -> Bool { lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("---") }
+        guard let open = lines.firstIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }), isFence(open),
+              let close = lines.indices.dropFirst(open + 1).first(where: isFence)
+        else {
+            return line.map { "---\n\($0)\n---\n" + text } ?? text
+        }
+        let existing = lines[(open + 1)..<close].indices.filter {
+            lines[$0].range(of: #"^\s*triggers\s*:"#, options: .regularExpression) != nil
+        }
+        let at = existing.first ?? close
+        for i in existing.reversed() { lines.remove(at: i) }
+        if let line { lines.insert(line, at: at) }
+        return lines.joined(separator: "\n")
     }
 
     /// Copies a built-in preset into the store so it can be edited and attached.
@@ -226,7 +260,7 @@ extension PipelineStore {
         icon: photo
         ---
         [image]
-        convert(to: webp)
+        convert(to: webp) -> stripExif
         """),
         ("sort screenshots", #"""
         ---
@@ -241,7 +275,7 @@ extension PipelineStore {
         description: Shrink any file until it is under 1 MB, for forms and chat apps with upload limits
         icon: arrow.down.circle
         ---
-        targetSize(size: 1MB)
+        targetSize(size: 1MB) -> stripExif
         """),
         ("video to GIF", """
         ---
@@ -249,7 +283,7 @@ extension PipelineStore {
         icon: photo.on.rectangle.angled
         ---
         [video]
-        crop(longEdge: 800) -> convert(to: gif)
+        crop(longEdge: 800) -> convert(to: gif) -> stripExif
         """),
         ("pdf for sending", """
         ---
@@ -257,7 +291,7 @@ extension PipelineStore {
         icon: paperplane
         ---
         [pdf]
-        optimise(dpi: 150) -> targetSize(size: 10MB)
+        optimise(dpi: 150) -> stripExif -> targetSize(size: 10MB)
         """),
     ]
 }

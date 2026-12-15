@@ -9,6 +9,7 @@ import EsclopIPC
 import EsclopPipelines
 import Foundation
 import MCP
+import os
 
 public struct ToolCall: Sendable {
     public let name: String
@@ -16,6 +17,9 @@ public struct ToolCall: Sendable {
     public let service: EsclopService
     public let elicitor: Elicitor
     public let client: ClientState.Snapshot
+    /// Sends `notifications/progress` for the call (progress, total, message); nil when the
+    /// client asked for none (no `_meta.progressToken`).
+    public var progress: (@Sendable (Double, Double, String?) -> Void)?
 }
 
 public struct ToolSpec: Sendable {
@@ -29,7 +33,7 @@ public enum ToolCatalog {
 
     // MARK: Shared copy
 
-    static let placement = "Where results go: by default the original is replaced in place with a backup kept only if the person allowed agents to overwrite originals; otherwise a new file is written next to it. Pass location or output to choose. The result lists every output path."
+    static let placement = "Where results go: by default the original is replaced in place with a backup kept only if the person allowed agents to overwrite originals; otherwise a new file is written next to it. A result in another format goes where the person's \"Converted … go\" setting says. Pass location or output to choose. The result lists every output path."
     static let returns = "Returns one line per file (bytes before → after, saving %, output path) and JSON with results[] (source, output, backup, bytesBefore, bytesAfter, savedPercent, width, height) and failures[] (source, error, code). Files that fail do not stop the others; isError is set only when every file failed."
     static let runsVia = "Runs through the L'Esclop app when it is open (the result card shows on screen) and in this process otherwise."
 
@@ -45,7 +49,7 @@ public enum ToolCatalog {
     static let qualityProperties: [String: Value] = [
         "aggressive": Schema.bool("Trade visible quality for a smaller file."),
         "compression": Schema.integer("0 to 100, higher is smaller and lossier; overrides aggressive. Normal is 30, aggressive 64.", minimum: 0, maximum: 100),
-        "stripMetadata": Schema.bool("Also remove EXIF, GPS and other metadata."),
+        "stripMetadata": Schema.bool("true removes EXIF, GPS and other metadata. false or omitted follows the stripMetadata setting: an agent cannot keep metadata the person strips."),
     ]
 
     static func fileSchema(_ extra: [String: Value], required: [String] = ["paths"], quality: Bool = true) -> Value {
@@ -53,6 +57,23 @@ public enum ToolCatalog {
         if quality { properties.merge(qualityProperties) { $1 } }
         properties.merge(extra) { $1 }
         return Schema.object(properties, required: required)
+    }
+
+    static let bitrateSchema = Schema.integer(
+        "Videos and audio: target bitrate in kbit/s, the video stream's for videos and the audio's for audio files. Videos and audio files together are refused: one kind per call.",
+        minimum: OptimisationRequest.bitrates.lowerBound, maximum: OptimisationRequest.bitrates.upperBound
+    )
+
+    /// `bitrate`, as the CLI's `--bitrate`.
+    static func applyBitrate(_ call: ToolCall, to request: inout OptimisationRequest) throws {
+        guard let kbps = try call.arguments.int("bitrate") else { return }
+        let range = OptimisationRequest.bitrates
+        guard range.contains(kbps) else {
+            throw ToolFailure("bitrate is in kbit/s, from \(range.lowerBound) to \(range.upperBound)", code: "invalidArgument")
+        }
+        guard request.setBitrate(kbps) else {
+            throw ToolFailure("bitrate cannot go to videos and audio files in one call: give each kind a call of its own", code: "invalidArgument")
+        }
     }
 
     static let fileAnnotations = MCP.Tool.Annotations(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false)
@@ -71,7 +92,8 @@ public enum ToolCatalog {
                 GIF, WebP, AVIF, HEIC, MP4, MOV, PDF, MP3, ...). Use it for "make this smaller", "compress", or before \
                 sending or committing media. Optional downscale, speed change, audio removal and metadata stripping \
                 happen in the same pass. \(placement) \(runsVia) \(returns) Fails per file with fileNotFound, \
-                unsupportedFile, alreadySmaller (nothing to gain) or toolMissing; refuses the call with notPermitted \
+                unsupportedFile, unreadable (a damaged or mislabelled file), alreadySmaller (nothing to gain) or \
+                toolMissing; refuses the call with notPermitted \
                 when it would overwrite originals without permission.
                 """,
                 inputSchema: fileSchema([
@@ -79,6 +101,7 @@ public enum ToolCatalog {
                     "removeAudio": Schema.bool("Videos: drop the audio track."),
                     "playbackSpeed": Schema.number("Videos: speed factor, 2 is twice as fast.", minimum: 0.1, maximum: 16),
                     "pdfDPI": Schema.integer("PDFs: resolution for images inside, e.g. 150. Lower is smaller.", minimum: 36, maximum: 600),
+                    "bitrate": bitrateSchema,
                 ]),
                 annotations: fileAnnotations
             ),
@@ -91,6 +114,7 @@ public enum ToolCatalog {
                 request.removeAudio = call.arguments.bool("removeAudio") ?? false
                 request.playbackSpeed = try call.arguments.double("playbackSpeed")
                 request.pdfDPI = try call.arguments.int("pdfDPI")
+                try applyBitrate(call, to: &request)
                 return try await runJob(call, .optimise, request)
             }
         ),
@@ -99,7 +123,7 @@ public enum ToolCatalog {
                 name: "esclop_convert",
                 title: "Convert format",
                 description: """
-                Convert files to another format: images to webp, avif, jpeg, png, heic, jxl, gif, tiff; videos to mp4, \
+                Convert files to another format: images to webp, avif, jpeg, png, heic, gif, tiff; videos to mp4, \
                 mov, webm, mkv, hevc, av1 or gif-video (an animated GIF from a video); audio to mp3, aac, m4a, opus, \
                 flac, wav. Use it when a format is named ("as WebP", "turn this into an MP4"). The converted file gets \
                 the new extension; the original stays unless location is inPlace. When format is missing, L'Esclop asks \
@@ -108,6 +132,7 @@ public enum ToolCatalog {
                 """,
                 inputSchema: fileSchema([
                     "format": Schema.string("Target format.", enum: OutputFormat.allCases.map(\.rawValue)),
+                    "bitrate": bitrateSchema,
                 ]),
                 annotations: fileAnnotations
             ),
@@ -118,7 +143,7 @@ public enum ToolCatalog {
                     format = try parseFormat(raw)
                 } else {
                     let kind = files.lazy.compactMap(MediaKind.of).first ?? .image
-                    let options = OutputFormat.allCases.filter { $0.kind == kind && $0 != .pdf }.map(\.rawValue)
+                    let options = OutputFormat.allCases.filter { $0.kind == kind && $0 != .pdf && $0 != .jxl }.map(\.rawValue)
                     let answer = try await call.elicitor.ask(
                         "Which format should \(describe(files)) become?",
                         schema: Elicitation.RequestSchema(
@@ -132,6 +157,7 @@ public enum ToolCatalog {
                 }
                 var request = try makeRequest(call, files: files)
                 request.format = format
+                try applyBitrate(call, to: &request)
                 return try await runJob(call, .convert(format), request)
             }
         ),
@@ -284,6 +310,32 @@ public enum ToolCatalog {
                 var request = try makeRequest(call)
                 request.stripMetadata = true
                 return try await runJob(call, .stripMetadata, request)
+            }
+        ),
+        ToolSpec(
+            tool: MCP.Tool(
+                name: "esclop_upload",
+                title: "Upload files",
+                description: """
+                Upload files to one of the person's upload targets (S3-compatible storage they set up in L'Esclop \
+                Settings › Uploads) and return each file's public link; the last link also goes on the clipboard. \
+                target names the upload target; left out, the default one. Only the L'Esclop app holds the keys, \
+                so the upload runs there (the app is started if needed); this tool never sees them. Allowed only \
+                when the person turned on "Agents may upload files" (setting allowUploads), and only for images, \
+                videos, PDFs and audio files (followed through links); anything else is refused. A link may be \
+                public: anyone who has it can open the file if the bucket is public. Nothing is optimised \
+                or changed on disk. Returns one line per file with its link, and JSON with results[] (source, link) \
+                and failures[] (source, error, code).
+                """,
+                inputSchema: Schema.object([
+                    "paths": fileProperties["paths"]!,
+                    "target": Schema.string("The upload target's name, as Settings › Uploads lists it. Left out: the default one."),
+                ], required: ["paths"]),
+                annotations: MCP.Tool.Annotations(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true)
+            ),
+            run: { call in
+                let request = try makeRequest(call)
+                return try await runJob(call, .upload(target: call.arguments.string("target")), request)
             }
         ),
         ToolSpec(
@@ -633,7 +685,7 @@ public enum ToolCatalog {
             tool: MCP.Tool(
                 name: "esclop_recent_results",
                 title: "Recent results",
-                description: "The most recent optimisation results, newest first: source, output, backup, sizes and saving. Use it to find what was just done, an output path, or a file to restore with esclop_restore_backup. Read-only.",
+                description: "The most recent optimisation results, newest first: source, output, backup, sizes and saving. Results the person cleared from the menu bar panel (Recent › Clear) are not listed: their names are gone. Use it to find what was just done, an output path, or a file to restore with esclop_restore_backup. Read-only.",
                 inputSchema: Schema.object(["limit": Schema.integer("How many, default 20, at most 200.", minimum: 1, maximum: 200)]),
                 annotations: readAnnotations
             ),
@@ -648,7 +700,7 @@ public enum ToolCatalog {
             tool: MCP.Tool(
                 name: "esclop_restore_backup",
                 title: "Restore a backup",
-                description: "Put the original back from L'Esclop's backup for a file that was optimised in place. path is the file's current path (the source or the output of a recent result). Overwrites the current file, so it needs the person's permission to overwrite originals; deleteBackup also needs permission to delete backups. Fails with fileNotFound when no backup was kept (the file was not changed in place).",
+                description: "Put the original back from L'Esclop's backup for a file that was optimised in place. path is the file's current path (the source or the output of a recent result). Replaces the current file, so it needs the person's permission to overwrite originals; a file changed since it was optimised and a converted copy go to the Trash (movedToTrash); deleteBackup also needs permission to delete backups. Fails with fileNotFound when no backup was kept (the file was not changed in place).",
                 inputSchema: Schema.object([
                     "path": Schema.string("The optimised file, absolute or ~/..."),
                     "deleteBackup": Schema.bool("Delete the backup after restoring."),
@@ -662,6 +714,7 @@ public enum ToolCatalog {
                 )
                 var text = "Restored \(PathInput.abbreviate(outcome.restored)) from its backup"
                 if let left = outcome.leftInPlace { text += "; the converted copy \(PathInput.abbreviate(left)) is still there" }
+                if let trashed = outcome.movedToTrash { text += "; moved to the Trash: \(trashed.map { PathInput.abbreviate($0) }.joined(separator: ", "))" }
                 return ToolOutput(text, encoding: outcome)
             }
         ),
@@ -677,7 +730,7 @@ public enum ToolCatalog {
                 annotations: readAnnotations
             ),
             run: { call in
-                let excerpt = try call.service.logs(window: call.arguments.string("window") ?? "10m", limit: try call.arguments.int("limit") ?? 200)
+                let excerpt = try await call.service.logs(window: call.arguments.string("window") ?? "10m", limit: try call.arguments.int("limit") ?? 200)
                 var lines = excerpt.system
                 for (file, tail) in excerpt.files.sorted(by: { $0.key < $1.key }) { lines.append("== \(file)"); lines += tail }
                 if let note = excerpt.note { lines.append(note) }
@@ -695,12 +748,15 @@ public enum ToolCatalog {
             guard (0 ... 100).contains(compression) else { throw ToolFailure("compression is 0 to 100", code: "invalidArgument") }
             quality = CompressionQuality(tier: .custom, factor: compression)
         }
-        return OptimisationRequest(
+        var request = OptimisationRequest(
             sources: sources, origin: .mcp, quality: quality,
-            stripMetadata: call.arguments.bool("stripMetadata") ?? false,
+            stripMetadata: call.arguments.bool("stripMetadata"),
             location: try location(call),
             showResultUI: call.arguments.bool("showResult") ?? true
         )
+        // No place given: a result in another format follows "Converted … go", as in the app and the CLI.
+        if call.arguments.string("output") == nil, call.arguments.string("location") == nil { request.locationFromSettings = true }
+        return request
     }
 
     static func location(_ call: ToolCall) throws -> OutputLocation {
@@ -717,13 +773,16 @@ public enum ToolCatalog {
     }
 
     static func runJob(_ call: ToolCall, _ operation: JobOperation, _ request: OptimisationRequest) async throws -> ToolOutput {
-        let report = try await call.service.perform(OptimisationJob(request: request, operation: operation))
+        let progress = call.progress.map { JobProgress(files: request.sources.count, send: $0) }
+        let report = try await call.service.perform(OptimisationJob(request: request, operation: operation)) { progress?.update($0) }
         let summary = JobSummary(operation: operation.name, report: report)
         var text = summary.text
         if report.failures.contains(where: { $0.error.code == "toolMissing" }) {
             text += "\nA bundled tool is missing in this process. If L'Esclop is installed, start the app (esclop_start_app) so it does the work; otherwise tell the person which tool is missing."
         }
-        return ToolOutput(text, encoding: summary, isError: report.results.isEmpty && !report.failures.isEmpty)
+        // A pipeline that failed late reports what its earlier steps made and the failure: that file still failed.
+        let failed = Set(report.failures.map(\.source))
+        return ToolOutput(text, encoding: summary, isError: !failed.isEmpty && report.results.allSatisfy { failed.contains($0.source) })
     }
 
     static func parseFormat(_ raw: String) throws -> OutputFormat {
@@ -748,5 +807,37 @@ public enum ToolCatalog {
         var json = (try? JSONValue.encode(descriptor).objectValue) ?? [:]
         json["schema"] = descriptor.schema
         return .object(json)
+    }
+}
+
+/// A job's progress as MCP progress: each file counts 1 towards a total of the job's files.
+/// Sent only when it rose by a hundredth of the total, or reached it, so a long video makes about
+/// a hundred notifications, and never lower than the last one (the spec asks for a rising value).
+final class JobProgress: Sendable {
+    private struct State {
+        var fractions: [URL: Double] = [:]
+        var sent = 0.0
+    }
+
+    private let total: Double
+    private let send: @Sendable (Double, Double, String?) -> Void
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(files: Int, send: @escaping @Sendable (Double, Double, String?) -> Void) {
+        total = Double(max(files, 1))
+        self.send = send
+    }
+
+    func update(_ progress: OptimisationProgress) {
+        // -1 is "working, amount unknown": it moves nothing.
+        let fraction = min(max(progress.fraction, 0), 1)
+        let value: Double? = state.withLock { state in
+            state.fractions[progress.source] = max(state.fractions[progress.source] ?? 0, fraction)
+            let done = state.fractions.values.reduce(0, +)
+            guard done >= state.sent + total / 100 || (done == total && done > state.sent) else { return nil }
+            state.sent = done
+            return done
+        }
+        if let value { send(value, total, progress.source.lastPathComponent) }
     }
 }

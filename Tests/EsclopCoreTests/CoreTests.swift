@@ -44,11 +44,28 @@ func scratchFolder(_ name: String = #function) throws -> URL {
     }
 
     @Test func toolSetIsTheBundledOne() {
-        #expect(Set(Tool.allCases.map(\.rawValue)) == ["esclop-engine", "ffmpeg", "ffprobe", "gs", "gifsicle"])
+        #expect(Set(Tool.allCases.map(\.rawValue)) == ["esclop-engine", "ffmpeg", "ffprobe", "gifsicle"])
     }
 }
 
 @Suite struct ProcessRunnerTests {
+    /// A stuck ffmpeg keeps printing its progress block with the same time in it.
+    @Test(.timeLimit(.minutes(1))) func aChildThatStopsProgressingIsStopped() async throws {
+        let progress = LockedArray()
+        await #expect(throws: EsclopError.self) {
+            try await ProcessRunner.run(
+                executable: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "i=0; while [ $i -lt 5 ]; do echo out_time_us=$i; i=$((i+1)); sleep 0.1; done; while :; do echo out_time_us=5; sleep 0.1; done"],
+                options: ProcessOptions(stallTimeout: 1, madeProgress: { line in
+                    guard line != progress.values.last else { return false }
+                    progress.append(line)
+                    return true
+                })
+            )
+        }
+        #expect(progress.values.count == 6)
+    }
+
     @Test func capturesOutputAndLines() async throws {
         let lines = LockedArray()
         let result = try await ProcessRunner.run(
@@ -221,8 +238,16 @@ func scratchFolder(_ name: String = #function) throws -> URL {
         #expect(received == ["one", "two"])
         child.stop(grace: 0.1)
     }
-}
 
+    @Test func setsEsclopBin() async throws {
+        let folder = try scratchFolder()
+        let locator = ToolLocator(searchDirectories: [folder])
+        let result = try await ProcessRunner.run(
+            executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "printf %s \"$ESCLOP_BIN\""], locator: locator
+        )
+        #expect(result.stdoutString == folder.path)
+    }
+}
 
 /// Stress judges for ProcessRunner. They saturate the CPUs for several seconds, which makes
 /// the wall-clock assertions of other suites in the same test process flaky on a 5-CPU CI
@@ -267,15 +292,6 @@ struct ProcessRunnerStressTests {
         }
     }
 
-    @Test func setsEsclopBin() async throws {
-        let folder = try scratchFolder()
-        let locator = ToolLocator(searchDirectories: [folder])
-        let result = try await ProcessRunner.run(
-            executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "printf %s \"$ESCLOP_BIN\""], locator: locator
-        )
-        #expect(result.stdoutString == folder.path)
-    }
-
     /// A long-lived child's last words on stderr (a crash message) must be in `stderrTail` by
     /// the time `onExit` runs, or the error that reports the crash loses them.
     @Test(.timeLimit(.minutes(1))) func exitHandlersSeeTheLastStderr() async throws {
@@ -306,7 +322,7 @@ final class LockedArray: @unchecked Sendable {
 @Suite struct BackupTests {
     @Test func backUpRestoreAndPrune() throws {
         let folder = try scratchFolder()
-        let store = BackupStore(root: folder.appendingPathComponent("backups"))
+        var store = BackupStore(root: folder.appendingPathComponent("backups"))
         let original = folder.appendingPathComponent("photo.png")
         try Data("original".utf8).write(to: original)
 
@@ -323,13 +339,90 @@ final class LockedArray: @unchecked Sendable {
         try FileManager.default.removeItem(at: original)
         let updated = try store.setOutput(output, for: entry)
         #expect(store.latest(for: output)?.id == entry.id)
-        try store.restore(updated)
+        let trash = try scratchFolder()
+        store.trash = { url in
+            let moved = trash.appendingPathComponent(url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: moved)
+            return moved
+        }
+        let result = OptimisationResult(
+            source: original, output: output, backup: updated.backup, kind: .image,
+            bytesBefore: 8, bytesAfter: 9, startedAt: Date(), finishedAt: Date()
+        )
+        let report = try store.restore(result)
         #expect(try String(contentsOf: original, encoding: .utf8) == "original")
         #expect(!FileManager.default.fileExists(atPath: output.path))
+        #expect(report.trashed == [trash.appendingPathComponent("photo.jpeg")], "the converted copy goes to the Trash")
 
         #expect(store.prune(olderThan: 7) == 0)
         #expect(store.prune(olderThan: 1, now: Date().addingTimeInterval(3 * 86400)) == 1)
         #expect(store.entries().isEmpty)
+    }
+
+    /// The Trash refuses: nothing is deleted for good. A converted copy stays where it is, and an
+    /// edited file at the source path stops the restore.
+    @Test func whenTheTrashRefusesNothingIsDeleted() throws {
+        let folder = try scratchFolder()
+        var store = BackupStore(root: folder.appendingPathComponent("backups"))
+        store.trash = { _ in throw CocoaError(.fileWriteNoPermission) }
+        let original = folder.appendingPathComponent("photo.png")
+        try Data("original".utf8).write(to: original)
+        let entry = try store.backUp(original)
+        let output = folder.appendingPathComponent("photo.jpeg")
+        try Data("optimised".utf8).write(to: output)
+        try FileManager.default.removeItem(at: original)
+        let converted = OptimisationResult(source: original, output: output, backup: entry.backup, kind: .image, bytesBefore: 8, bytesAfter: 9, startedAt: Date(), finishedAt: Date())
+        let report = try store.restore(converted)
+        #expect(try String(contentsOf: original, encoding: .utf8) == "original")
+        #expect(report.leftInPlace == output)
+        #expect(try String(contentsOf: output, encoding: .utf8) == "optimised", "still there")
+
+        try Data("edited later".utf8).write(to: original)
+        let inPlace = OptimisationResult(source: original, output: original, backup: entry.backup, kind: .image, bytesBefore: 8, bytesAfter: 9, startedAt: Date(), finishedAt: Date())
+        #expect(throws: EsclopError.self) { try store.restore(inPlace) }
+        #expect(try String(contentsOf: original, encoding: .utf8) == "edited later", "the edit is kept")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains("esclop-restore") }.isEmpty)
+    }
+
+    /// Y1: an original already back (here by an earlier restore, as `esclop restore` would from
+    /// another process) is not put back again: that sent the original itself to the Trash.
+    @Test func anOriginalBackInPlaceIsNotPutBackAgain() throws {
+        let folder = try scratchFolder()
+        var store = BackupStore(root: folder.appendingPathComponent("backups"))
+        let trash = try scratchFolder()
+        store.trash = { url in
+            let moved = trash.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.moveItem(at: url, to: moved)
+            return moved
+        }
+        let file = folder.appendingPathComponent("photo.png")
+        try Data("original".utf8).write(to: file)
+        let entry = try store.backUp(file)
+        try Data("small".utf8).write(to: file)
+        let result = OptimisationResult(source: file, output: file, backup: entry.backup, kind: .image, bytesBefore: 8, bytesAfter: 5, startedAt: Date(), finishedAt: Date())
+        #expect(try store.restore(result) == RestoreReport())
+        #expect(try store.restore(result) == RestoreReport(alreadyRestored: true))
+        #expect(try String(contentsOf: file, encoding: .utf8) == "original")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty, "nothing went to the Trash")
+    }
+
+    /// V2: a restore leaves a mark the watcher honours (the optimised mark is gone), until the
+    /// file changes again.
+    @Test func aRestoredOriginalIsMarkedUntilItChanges() throws {
+        let folder = try scratchFolder()
+        let store = BackupStore(root: folder.appendingPathComponent("backups"))
+        let original = folder.appendingPathComponent("photo.png")
+        try Data("original".utf8).write(to: original)
+        let entry = try store.backUp(original)
+        try Data("optimised".utf8).write(to: original)
+        try OptimisedMark.set(original)
+        let finished = Date().addingTimeInterval(5)
+        let result = OptimisationResult(source: original, output: original, backup: entry.backup, kind: .image, bytesBefore: 8, bytesAfter: 9, startedAt: Date(), finishedAt: finished)
+        try store.restore(result)
+        #expect(!OptimisedMark.isMarked(original))
+        #expect(RestoredMark.holds(original))
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: original.path)
+        #expect(!RestoredMark.holds(original), "changed since: a new file to the watcher")
     }
 
     @Test func optimisedMark() throws {
@@ -346,6 +439,26 @@ final class LockedArray: @unchecked Sendable {
 }
 
 @Suite struct OutputLocationTests {
+    /// A crash in the middle of a swap leaves a hidden staged file beside the target: it goes
+    /// once a day old by its status change date, never while a swap may still use it, whatever
+    /// old modification date it kept from its source.
+    @Test func stagingLeftoversGoOnlyOnceADayOld() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("esclop-leftovers-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let staged = folder.appendingPathComponent(".photo.jpg.esclop-1A2B3C4D")
+        let mine = folder.appendingPathComponent(".photo.jpg.mine")
+        for file in [staged, mine] {
+            try Data("x".utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: file.path)
+        }
+        StagedFiles.removeLeftovers(in: folder)
+        #expect(FileManager.default.fileExists(atPath: staged.path), "staged just now: a swap may be using it")
+        StagedFiles.removeLeftovers(in: folder, now: Date().addingTimeInterval(2 * 86400))
+        #expect(!FileManager.default.fileExists(atPath: staged.path))
+        #expect(FileManager.default.fileExists(atPath: mine.path), "not L'Esclop's")
+    }
+
     let source = URL(fileURLWithPath: "/Volumes/Media/Pictures/shot.png")
 
     @Test func inPlaceKeepsTheFolder() {
@@ -364,6 +477,9 @@ final class LockedArray: @unchecked Sendable {
         // "%f" with a new extension is just the new extension.
         #expect(OutputLocation.sameFolder.destination(for: file, extension: "webp", sameFolderTemplate: "%f").lastPathComponent == "shot.webp")
         #expect(OutputLocation.sameFolder.destination(for: file, extension: "png", sameFolderTemplate: "%f").lastPathComponent == "shot-optimised 2.png")
+        // The default template names only same-format results; a conversion keeps the plain name.
+        #expect(OutputLocation.sameFolder.destination(for: file, extension: "webp").lastPathComponent == "shot.webp")
+        #expect(OutputLocation.sameFolder.destination(for: file, extension: "webp", sameFolderTemplate: "%f-small").lastPathComponent == "shot-small.webp")
     }
 
     @Test func templates() {
@@ -390,5 +506,18 @@ final class LockedArray: @unchecked Sendable {
         #expect(CropSize(width: 100, height: 100).targetSize(fromWidth: 400, height: 300) == (100, 100))
         #expect(CropSize(width: 100, height: 100).cropsAspect(fromWidth: 400, height: 300))
         #expect(!CropSize(width: 200).cropsAspect(fromWidth: 400, height: 300))
+    }
+}
+
+/// Every format L'Esclop writes reads back as its kind, also on a macOS with no type for it
+/// (`.opus` on macOS 15 was "Unsupported file").
+@Suite struct MediaKindTests {
+    @Test func everyWrittenFormatReadsBackAsItsKind() {
+        for format in OutputFormat.allCases where format != .gifVideo {
+            #expect(MediaKind.of(URL(fileURLWithPath: "/x/a.\(format.fileExtension)")) == format.kind, "\(format.rawValue)")
+        }
+        #expect(MediaKind.of(URL(fileURLWithPath: "/x/a.ogg")) == .audio)
+        #expect(MediaKind.of(URL(fileURLWithPath: "/x/README")) == nil)
+        #expect(MediaKind.of(URL(fileURLWithPath: "/x/log.x265")) == nil, "a codec name is not a file L'Esclop writes")
     }
 }

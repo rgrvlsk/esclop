@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The permission gate for requests from AI agents. Lives here, next to the protocol, because both
-// sides apply it: the MCP server before it starts any work, and the app on every request it
-// receives, since the app is the place an agent cannot route around.
+// sides apply it: the MCP server before it starts any work, and the app again on every request it
+// receives. Both trust the origin a client declares: the gate holds an agent to its switches
+// while it talks MCP, not a program running as the same user, which can run the esclop command
+// line (origin `cli`) or talk to the app's socket itself (docs/mcp.md › Permissions).
 
 import EsclopCore
 import Foundation
 
 // MARK: - Permission gate
 
-/// What an agent may do. Applies to requests whose origin is `.mcp`; everything else passes. The
-/// app runs the same checks on requests it receives, since it is the place an agent cannot route
-/// around; the MCP server runs them first so a refusal comes back before any work starts.
+/// What an agent may do. Applies to requests whose declared origin is `.mcp`; everything else
+/// passes. The app runs the same checks on requests it receives; the MCP server runs them first
+/// so a refusal comes back before any work starts.
 public struct AgentPolicy: Sendable {
     public var origin: RequestOrigin
     public var permissions: any AgentPermissionReading
@@ -33,8 +35,21 @@ public struct AgentPolicy: Sendable {
         allowed(.allowOverwriteOriginals) ? .inPlace : .sameFolder
     }
 
-    public func check(_ job: OptimisationJob, pipelineUsesScripts: Bool = false) throws {
+    public func check(_ job: OptimisationJob, pipelineUsesScripts: Bool = false, pipelineUploads: Bool = false) throws {
         guard applies else { return }
+        if case .upload = job.operation {
+            guard permissions.isAllowed(.allowUploads) else { throw refusal(.allowUploads, "Uploading files is off for agents") }
+            // Only files of a kind L'Esclop handles, judged where a link points, so an agent cannot
+            // publish a key or a keychain through an upload. An upload writes nothing on disk, so
+            // the overwrite checks below do not apply.
+            for source in job.request.sources where !Self.isUploadable(source) {
+                throw EsclopError.notPermitted("Agents may upload only images, videos, PDFs and audio files, and \(source.path) is not one. Ask the person to upload anything else themselves")
+            }
+            return
+        }
+        if pipelineUploads, !permissions.isAllowed(.allowUploads) {
+            throw refusal(.allowUploads, "This pipeline has an upload step, and uploading files is off for agents")
+        }
         if job.request.location == .inPlace, !permissions.isAllowed(.allowOverwriteOriginals) {
             throw refusal(.allowOverwriteOriginals, "Overwriting originals is off for agents. Leave location out (or pass \"sameFolder\") to write next to the original")
         }
@@ -60,7 +75,7 @@ public struct AgentPolicy: Sendable {
     public func checkSettingsChange(_ descriptor: SettingDescriptor) throws {
         guard applies else { return }
         guard descriptor.agentWritable else {
-            throw EsclopError.notPermitted("\(descriptor.key) can only be changed by the person, in L'Esclop Settings → MCP. Agents can read it")
+            throw EsclopError.notPermitted("\(descriptor.key) can only be changed by the person, in L'Esclop Settings → Agents (esclop://settings/agents/\(descriptor.key)). Agents can read it")
         }
         if !permissions.isAllowed(.allowSettingsChanges) {
             throw refusal(.allowSettingsChanges, "Changing settings is off for agents")
@@ -98,7 +113,18 @@ public struct AgentPolicy: Sendable {
         }
     }
 
+    /// An image, video, PDF or audio file, after following symbolic links: its extension names a
+    /// kind, and its first bytes show that same kind. A key or a text file renamed to `.png` is
+    /// not one; a PNG named `.jpg` is.
+    public static func isUploadable(_ file: URL) -> Bool {
+        let resolved = file.resolvingSymlinksInPath()
+        guard let kind = MediaKind.of(resolved) else { return false }
+        return MediaKind.sniff(resolved).contains(kind)
+    }
+
     private func refusal(_ permission: AgentPermission, _ why: String) -> EsclopError {
-        .notPermitted("\(why). The person can allow it with “\(permission.title)” in L'Esclop Settings → MCP (setting \(permission.rawValue)); ask them rather than working around it.")
+        // The switch's name as the Settings window shows it.
+        let title = SettingsRegistry.shared.setting(permission.rawValue)?.title ?? permission.title
+        return .notPermitted("\(why). The person can allow it with “\(title)” in L'Esclop Settings → Agents (setting \(permission.rawValue), link esclop://settings/agents/\(permission.rawValue)); ask them rather than working around it.")
     }
 }

@@ -50,7 +50,7 @@ import Testing
     }
 
     static let errors: [EsclopError] = [
-        .unsupportedFile("x"), .fileNotFound("y"), .toolMissing("ffmpeg"), .toolFailed(tool: "gs", exitCode: 3, stderr: "boom"),
+        .unsupportedFile("x"), .fileNotFound("y"), .toolMissing("ffmpeg"), .toolFailed(tool: "ffmpeg", exitCode: 3, stderr: "boom"),
         .alreadySmaller, .cancelled, .notPermitted("no"), .invalidPipeline("bad"), .invalidArgument("arg"), .appNotRunning, .other("x"),
     ]
 
@@ -92,6 +92,17 @@ import Testing
         #expect(throws: EsclopError.self) { try IPCEnvelope<ControlCommand>.decode(try envelope.encoded()) }
     }
 
+    @Test func anotherVersionsBodyFailsAsAMismatch() throws {
+        // A body this version cannot read (a field it needs is missing) still says "version".
+        let data = Data(#"{"version":1,"id":"\#(UUID().uuidString)","body":{"nope":1}}"#.utf8)
+        do {
+            _ = try IPCEnvelope<OptimisationJob>.decode(data)
+            Issue.record("expected a mismatch")
+        } catch {
+            #expect("\(error)".contains("version mismatch: got 1"))
+        }
+    }
+
     @Test func garbageIsRefused() {
         #expect(throws: (any Error).self) { try IPCEnvelope<OptimisationJob>.decode(Data("{\"nope\":1}".utf8)) }
     }
@@ -119,7 +130,20 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
     enum Speed { case fast, slowCancellable, slowStubborn }
     let speed: Speed
 
+    /// A stubborn job holds until the test lets it go.
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+
     init(speed: Speed = .fast) { self.speed = speed }
+
+    func release() {
+        lock.lock()
+        let waiting = held
+        held = []
+        released = true
+        lock.unlock()
+        waiting.forEach { $0.resume() }
+    }
 
     func perform(_ job: OptimisationJob, events: @escaping @Sendable (JobEvent) -> Void) async throws {
         if job.request.origin == .mcp, job.request.location == .inPlace {
@@ -130,8 +154,12 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
             case .fast: break
             case .slowCancellable: try await Task.sleep(nanoseconds: 5_000_000_000)
             case .slowStubborn:
-                // Like a crashed app: no cancellation, no reply.
-                await withCheckedContinuation { done in DispatchQueue.global().asyncAfter(deadline: .now() + 5) { done.resume() } }
+                // Like a crashed app: it said it started, then no cancellation and no reply.
+                events(.progress(OptimisationProgress(requestID: job.id, source: source, fraction: 0)))
+                await withCheckedContinuation { done in
+                    lock.lock()
+                    if released { lock.unlock(); done.resume() } else { held.append(done); lock.unlock() }
+                }
             }
             events(.progress(OptimisationProgress(requestID: job.id, source: source, fraction: 0.5)))
             if source.lastPathComponent.hasPrefix("missing") {
@@ -143,7 +171,7 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
     }
 
     func stop(_ request: StopRequest) async {
-        lock.lock(); stopped += request.ids; lock.unlock()
+        lock.withLock { stopped += request.ids }
     }
 
     func settings(_ command: SettingsCommand, origin: RequestOrigin) async throws -> SettingsReply {
@@ -158,7 +186,7 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
 
     func status() async -> AppStatus { AppStatus(version: "test", pid: getpid(), activeJobs: 0) }
     func recentResults(limit: Int) async -> [OptimisationResult] { Array([sampleResult("a.png"), sampleResult("b.png")].prefix(limit)) }
-    func quit() async { lock.lock(); quitCalled = true; lock.unlock() }
+    func quit() async { lock.withLock { quitCalled = true } }
 }
 
 @Suite(.serialized) struct LiveIPC {
@@ -237,18 +265,24 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
         #expect(Date().timeIntervalSince(started) < 4, "the job's task was cancelled")
         #expect(report.results.isEmpty)
         try await Task.sleep(nanoseconds: 200_000_000)
-        handler.lock.lock(); defer { handler.lock.unlock() }
-        #expect(handler.stopped == [job.id])
+        #expect(handler.lock.withLock { handler.stopped } == [job.id])
     }
 
     @Test func vanishedAppIsDetected() async throws {
         let ports = ports()
-        let server = AppServer(handler: FakeHandler(speed: .slowStubborn), ports: ports)
+        let handler = FakeHandler(speed: .slowStubborn)
+        defer { handler.release() }
+        let server = AppServer(handler: handler, ports: ports)
         try server.start()
         let client = AppClient(ports: ports)
         let job = OptimisationJob(request: OptimisationRequest(sources: [URL(fileURLWithPath: "/tmp/slow.png")], origin: .cli), operation: .optimise)
-        let task = Task { try await client.perform(job) }
-        try await Task.sleep(nanoseconds: 300_000_000)
+        let (working, signal) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            defer { signal.finish() }
+            return try await client.perform(job) { _ in signal.yield() }
+        }
+        // The app accepted the job and works on it: its first progress reached the client.
+        for await _ in working { break }
         server.stop()
         // Accepted before it vanished: reported, and not mistaken for "never started".
         do {
@@ -282,6 +316,28 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
         }
     }
 
+    @Test func anAppOfAnotherVersionIsNamed() async throws {
+        let ports = ports()
+        // An app on version 1 answers in its own envelope, which this client cannot read.
+        let old = try LocalMessagePort(name: ports.control) { data in
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = (object["id"] as? String).flatMap(UUID.init(uuidString:)),
+                  let port = object["replyPort"] as? String else { return }
+            var reply = IPCEnvelope(id: id, body: AppEvent.refused(.other("keyNotFound")))
+            reply.version = 1
+            if let encoded = try? reply.encoded() { try? RemoteMessagePort.send(encoded, to: port) }
+        }
+        defer { old.invalidate() }
+        let request = try LocalMessagePort(name: ports.request) { _ in }
+        defer { request.invalidate() }
+        do {
+            _ = try await AppClient(ports: ports).status()
+            Issue.record("expected an error")
+        } catch let error as EsclopError {
+            #expect(error.description.contains("version mismatch: got 1"), "\(error)")
+        }
+    }
+
     @Test func silentAppTimesOutOnAcceptance() async throws {
         let ports = ports()
         // A port that takes messages and never answers, like an app on another protocol.
@@ -309,12 +365,34 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
         try server.start()
         let client = AppClient(ports: ports)
         // The fake does not exit, so stop the ports as the app would on terminate.
-        let stopper = Task { try await Task.sleep(nanoseconds: 300_000_000); server.stop() }
+        DispatchQueue(label: "quit-test").asyncAfter(deadline: .now() + 0.3) { server.stop() }
         try await client.quit(timeout: 5)
-        _ = try await stopper.value
-        handler.lock.lock(); defer { handler.lock.unlock() }
-        #expect(handler.quitCalled)
+        #expect(handler.lock.withLock { handler.quitCalled })
         #expect(!client.isAppRunning)
+    }
+
+    /// HC-45: a port closed while another thread of the same process looked its name up kept
+    /// that name for good (one close in a few, or a crash), so `quit()` waited for a gone app.
+    @Test func aClosedPortsNameGoesAwayWhileItIsLookedUp() throws {
+        let stuck = Counter()
+        for _ in 0..<100 {
+            let name = "\(ports().prefix).lookup"
+            let port = try LocalMessagePort(name: name) { _ in }
+            let lookups = DispatchGroup()
+            let closed = Counter()
+            for _ in 0..<2 {
+                DispatchQueue.global().async(group: lookups) { while closed.value == 0 { _ = RemoteMessagePort.isListening(name) } }
+            }
+            usleep(UInt32.random(in: 0...2000))
+            port.invalidate()
+            closed.add()
+            lookups.wait()
+            // CoreFoundation frees the Mach port a moment after the close, on a queue of its own.
+            let deadline = Date().addingTimeInterval(5)
+            while RemoteMessagePort.isListening(name), Date() < deadline { usleep(5000) }
+            if RemoteMessagePort.isListening(name) { stuck.add() }
+        }
+        #expect(stuck.value == 0)
     }
 }
 

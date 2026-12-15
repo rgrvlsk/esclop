@@ -9,7 +9,7 @@
 
 use crate::error::{EngineError, Result};
 use mozjpeg_sys::*;
-use std::os::raw::{c_int, c_uint, c_ulong};
+use std::os::raw::{c_int, c_long, c_uint, c_ulong};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::OnceLock;
@@ -19,6 +19,41 @@ use std::sync::OnceLock;
 pub enum Layout {
     Rgb,
     Gray,
+    /// Four components, CMYK as stored (no inversion), encoded as YCCK: PDF CMYK images.
+    Cmyk,
+}
+
+impl Layout {
+    pub fn components(self) -> usize {
+        match self {
+            Layout::Rgb => 3,
+            Layout::Gray => 1,
+            Layout::Cmyk => 4,
+        }
+    }
+}
+
+/// Samples decoded from a JPEG as a PDF reader sees them: YCbCr becomes RGB, YCCK becomes CMYK,
+/// and CMYK values are left as stored (a PDF's `/Decode` array, not the decoder, inverts them).
+pub struct RawSamples {
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub layout: Layout,
+}
+
+/// Decodes a baseline or progressive JPEG to 8-bit samples. Refuses images over `max_pixels`.
+pub fn decode_samples(jpeg: &[u8], max_pixels: u64) -> Result<RawSamples> {
+    guarded(|| unsafe { decode_unchecked(jpeg, max_pixels) })
+}
+
+/// Whether libjpeg decodes every row of `jpeg` from data that is there: no warning but the one
+/// for data that ends without an end-of-image marker (JWRN_JPEG_EOF). A scan cut short also
+/// warns that its data ran out (JWRN_HIT_MARKER), and its missing rows come out grey.
+/// ponytail: a progressive file cut exactly between two scans decodes whole at a lower quality
+/// and passes; compare its scans with the frame's components if such a file is ever seen.
+pub fn decodes_every_row(jpeg: &[u8]) -> bool {
+    guarded(|| unsafe { damage_warnings(jpeg) }).is_ok_and(|warnings| warnings == 0)
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +63,8 @@ pub struct EncodeOptions<'a> {
     /// Progressive with the standard scan script instead of mozjpeg's scan search: within a few
     /// percent of the final size at a fraction of the memory (used by `fit`'s probes).
     pub fast_scans: bool,
+    /// No chroma subsampling (4:4:4): colour edges between saturated areas stay sharp.
+    pub chroma_full: bool,
     /// APPn/COM markers written after the JFIF header: (marker code, payload).
     pub markers: &'a [(u8, Vec<u8>)],
 }
@@ -109,7 +146,7 @@ impl Mozjpeg {
         layout: Layout,
         opts: &EncodeOptions,
     ) -> Result<Vec<u8>> {
-        let comps = if layout == Layout::Rgb { 3 } else { 1 };
+        let comps = layout.components();
         if width == 0 || height == 0 || pixels.len() < (width as usize) * (height as usize) * comps {
             return Err(EngineError::internal("jpeg encode: pixel buffer does not match the size"));
         }
@@ -191,6 +228,14 @@ extern "C-unwind" fn error_exit(cinfo: &mut jpeg_common_struct) {
 }
 
 extern "C-unwind" fn emit_message(_cinfo: &mut jpeg_common_struct, _level: c_int) {}
+
+/// Counts the warnings (level -1) other than a missing end-of-image marker in `num_warnings`.
+extern "C-unwind" fn count_damage(cinfo: &mut jpeg_common_struct, level: c_int) {
+    let err = unsafe { &mut *cinfo.err };
+    if level < 0 && err.msg_code != JWRN_JPEG_EOF {
+        err.num_warnings += 1;
+    }
+}
 
 fn error_mgr() -> Box<jpeg_error_mgr> {
     unsafe {
@@ -285,14 +330,30 @@ unsafe fn encode_unchecked(
 ) -> Result<Vec<u8>> {
     unsafe {
         let mut c = Compressor::new();
-        let comps = if layout == Layout::Rgb { 3 } else { 1 };
+        let comps = layout.components();
         c.cinfo.image_width = width;
         c.cinfo.image_height = height;
         c.cinfo.input_components = comps as c_int;
-        c.cinfo.in_color_space =
-            if layout == Layout::Rgb { J_COLOR_SPACE::JCS_RGB } else { J_COLOR_SPACE::JCS_GRAYSCALE };
+        c.cinfo.in_color_space = match layout {
+            Layout::Rgb => J_COLOR_SPACE::JCS_RGB,
+            Layout::Gray => J_COLOR_SPACE::JCS_GRAYSCALE,
+            Layout::Cmyk => J_COLOR_SPACE::JCS_CMYK,
+        };
         jpeg_set_defaults(&mut c.cinfo);
+        if layout == Layout::Cmyk {
+            // YCCK (Adobe transform 2): CMY become luma and chroma, so the chroma can be
+            // subsampled like a colour photo's; K stays at full resolution. Decoding gives back
+            // the stored CMYK values, which is what a PDF reader then applies `/Decode` to.
+            jpeg_set_colorspace(&mut c.cinfo, J_COLOR_SPACE::JCS_YCCK);
+        }
         jpeg_set_quality(&mut c.cinfo, opts.quality.clamp(1, 100) as c_int, 1);
+        if opts.chroma_full && layout != Layout::Gray {
+            for i in 0..c.cinfo.num_components as usize {
+                let ci = &mut *c.cinfo.comp_info.add(i);
+                ci.h_samp_factor = 1;
+                ci.v_samp_factor = 1;
+            }
+        }
         c.set_scans(opts.progressive, !opts.fast_scans);
         jpeg_start_compress(&mut c.cinfo, 1);
         c.write_markers(opts.markers);
@@ -304,6 +365,68 @@ unsafe fn encode_unchecked(
         }
         jpeg_finish_compress(&mut c.cinfo);
         Ok(c.bytes())
+    }
+}
+
+unsafe fn decode_unchecked(jpeg: &[u8], max_pixels: u64) -> Result<RawSamples> {
+    unsafe {
+        let mut err = error_mgr();
+        let mut dinfo: Box<jpeg_decompress_struct> = Box::new(std::mem::zeroed());
+        dinfo.common.err = &mut *err;
+        jpeg_create_decompress(&mut *dinfo);
+        let mut d = Decompressor { dinfo, _err: err };
+        jpeg_mem_src(&mut d.dinfo, jpeg.as_ptr(), jpeg.len() as c_ulong);
+        jpeg_read_header(&mut d.dinfo, 1);
+        let (w, h) = (d.dinfo.image_width, d.dinfo.image_height);
+        if w as u64 * h as u64 > max_pixels {
+            return Err(EngineError::unsupported("JPEG image too large"));
+        }
+        let layout = match d.dinfo.num_components {
+            1 => Layout::Gray,
+            3 => Layout::Rgb,
+            4 => Layout::Cmyk,
+            n => return Err(EngineError::unsupported(format!("JPEG with {n} components"))),
+        };
+        d.dinfo.out_color_space = match layout {
+            Layout::Gray => J_COLOR_SPACE::JCS_GRAYSCALE,
+            Layout::Rgb => J_COLOR_SPACE::JCS_RGB,
+            Layout::Cmyk => J_COLOR_SPACE::JCS_CMYK,
+        };
+        jpeg_start_decompress(&mut d.dinfo);
+        let stride = w as usize * layout.components();
+        let mut pixels = vec![0u8; stride * h as usize];
+        while d.dinfo.output_scanline < d.dinfo.output_height {
+            let row = pixels[d.dinfo.output_scanline as usize * stride..].as_mut_ptr();
+            let mut rows = [row];
+            jpeg_read_scanlines(&mut d.dinfo, rows.as_mut_ptr(), 1);
+        }
+        jpeg_finish_decompress(&mut d.dinfo);
+        Ok(RawSamples { pixels, width: w, height: h, layout })
+    }
+}
+
+/// Decodes `jpeg` a row at a time into one row's memory and returns `count_damage`'s count.
+unsafe fn damage_warnings(jpeg: &[u8]) -> Result<c_long> {
+    unsafe {
+        let mut err = error_mgr();
+        err.emit_message = Some(count_damage);
+        let mut dinfo: Box<jpeg_decompress_struct> = Box::new(std::mem::zeroed());
+        dinfo.common.err = &mut *err;
+        jpeg_create_decompress(&mut *dinfo);
+        let mut d = Decompressor { dinfo, _err: err };
+        jpeg_mem_src(&mut d.dinfo, jpeg.as_ptr(), jpeg.len() as c_ulong);
+        jpeg_read_header(&mut d.dinfo, 1);
+        if d.dinfo.image_width as u64 * d.dinfo.image_height as u64 > crate::pixels::MAX_PIXELS {
+            return Err(EngineError::unsupported("JPEG image too large"));
+        }
+        jpeg_start_decompress(&mut d.dinfo);
+        let mut row = vec![0u8; d.dinfo.output_width as usize * d.dinfo.output_components as usize];
+        while d.dinfo.output_scanline < d.dinfo.output_height {
+            let mut rows = [row.as_mut_ptr()];
+            jpeg_read_scanlines(&mut d.dinfo, rows.as_mut_ptr(), 1);
+        }
+        jpeg_finish_decompress(&mut d.dinfo);
+        Ok(d._err.num_warnings)
     }
 }
 
@@ -377,7 +500,13 @@ mod tests {
                     64,
                     48,
                     Layout::Rgb,
-                    &EncodeOptions { quality: q, progressive: true, fast_scans: false, markers: &[] },
+                    &EncodeOptions {
+                        quality: q,
+                        progressive: true,
+                        fast_scans: false,
+                        chroma_full: false,
+                        markers: &[],
+                    },
                 )
                 .unwrap();
             let parts = crate::meta::JpegParts::parse(&out).unwrap();
@@ -420,7 +549,7 @@ mod tests {
                 80,
                 60,
                 Layout::Rgb,
-                &EncodeOptions { quality: 90, progressive: false, fast_scans: false, markers: &[] },
+                &EncodeOptions { quality: 90, progressive: false, fast_scans: false, chroma_full: false, markers: &[] },
             )
             .unwrap();
         let t = codec().transcode(&base, &TranscodeOptions { progressive: true, markers: &[] }).unwrap();
@@ -429,5 +558,25 @@ mod tests {
         assert_eq!(a.as_raw(), b.as_raw());
         let err = codec().transcode(b"\xFF\xD8\xFF\xE0garbage", &TranscodeOptions { progressive: true, markers: &[] });
         assert!(err.is_err());
+    }
+
+    /// A file missing only its end marker decodes whole; one cut inside its scan does not.
+    #[test]
+    fn every_row_decodes_only_when_only_the_end_marker_is_missing() {
+        for progressive in [false, true] {
+            let opts = EncodeOptions { quality: 90, progressive, fast_scans: false, chroma_full: false, markers: &[] };
+            let whole = codec().encode(&gradient(96, 64), 96, 64, Layout::Rgb, &opts).unwrap();
+            assert!(whole.ends_with(&[0xFF, 0xD9]));
+            assert!(decodes_every_row(&whole));
+            assert!(decodes_every_row(&whole[..whole.len() - 2]), "progressive: {progressive}");
+        }
+        let opts =
+            EncodeOptions { quality: 90, progressive: false, fast_scans: false, chroma_full: false, markers: &[] };
+        let baseline = codec().encode(&gradient(96, 64), 96, 64, Layout::Rgb, &opts).unwrap();
+        assert!(!decodes_every_row(&baseline[..baseline.len() / 2]));
+        let parts = crate::meta::JpegParts::parse(&baseline[..baseline.len() - 2]).unwrap();
+        assert!(parts.check_complete(&baseline[..baseline.len() - 2]).is_ok());
+        let cut = &baseline[..baseline.len() / 2];
+        assert!(crate::meta::JpegParts::parse(cut).unwrap().check_complete(cut).is_err());
     }
 }

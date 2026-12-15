@@ -119,6 +119,7 @@ public enum AgentPermission: String, CaseIterable, Codable, Sendable {
     case allowDeleteBackups
     case allowRunScripts
     case allowSettingsChanges
+    case allowUploads
 
     public var title: String {
         switch self {
@@ -126,6 +127,7 @@ public enum AgentPermission: String, CaseIterable, Codable, Sendable {
         case .allowDeleteBackups: return "Let agents delete backups"
         case .allowRunScripts: return "Let agents run script and Shortcut steps"
         case .allowSettingsChanges: return "Let agents change settings and automations"
+        case .allowUploads: return "Let agents upload files"
         }
     }
 
@@ -139,6 +141,8 @@ public enum AgentPermission: String, CaseIterable, Codable, Sendable {
             return "MCP tools may save or run pipelines with runScript or runShortcut steps."
         case .allowSettingsChanges:
             return "MCP tools may change settings, replace pipelines and attach pipelines to the clipboard, drop zone or folders."
+        case .allowUploads:
+            return "MCP tools may upload images, videos, PDFs and audio to the upload targets set in L'Esclop, and get their links; anyone with a link can open the file if the bucket is public."
         }
     }
 
@@ -163,6 +167,8 @@ public protocol SettingsProvider: AgentPermissionReading {
     func value(forKey key: String) throws -> JSONValue
     /// Parses `text` for the setting's type, stores it and returns the stored value.
     func setValue(_ text: String, forKey key: String) throws -> JSONValue
+    /// Removes the stored value so the default applies again; returns the default.
+    func resetValue(forKey key: String) throws -> JSONValue
 }
 
 extension SettingsProvider {
@@ -230,11 +236,22 @@ public struct RegistrySettingsProvider: SettingsProvider {
     public func setValue(_ text: String, forKey key: String) throws -> JSONValue {
         _ = try descriptor(forKey: key)
         try registry.set(key, text: text, in: store)
+        // A write the preferences daemon refused still reads back here, from this process's copy.
+        guard store.synchronise() else { throw SettingsStore.notKept([key]) }
         return try registry.get(key, in: store)
+    }
+
+    public func resetValue(forKey key: String) throws -> JSONValue {
+        let descriptor = try descriptor(forKey: key)
+        try registry.reset(key, in: store)
+        // Not read back: a value another process wrote can still answer here for a moment after
+        // its removal.
+        return descriptor.defaultValue
     }
 }
 
 /// In-memory settings, for tests and previews.
+/// Sendable by hand: `values` is behind `lock`.
 public final class InMemorySettingsProvider: SettingsProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String: JSONValue]
@@ -261,5 +278,12 @@ public final class InMemorySettingsProvider: SettingsProvider, @unchecked Sendab
         lock.lock(); defer { lock.unlock() }
         values[key] = value
         return value
+    }
+
+    public func resetValue(forKey key: String) throws -> JSONValue {
+        let descriptor = try descriptor(forKey: key)
+        lock.lock(); defer { lock.unlock() }
+        values[key] = nil
+        return descriptor.defaultValue
     }
 }

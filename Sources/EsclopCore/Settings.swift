@@ -11,11 +11,12 @@ import Foundation
 // MARK: - Sections
 
 public enum SettingsSection: String, CaseIterable, Codable, Sendable {
-    case general, images, video, pdf, audio, clipboard, automation, output, backups, agents
+    case general, interface, images, video, pdf, audio, clipboard, automation, output, backups, agents, updates, uploads, menuBar
 
     public var title: String {
         switch self {
         case .general: return "General"
+        case .interface: return "Interface"
         case .images: return "Images"
         case .video: return "Video"
         case .pdf: return "PDF"
@@ -25,6 +26,9 @@ public enum SettingsSection: String, CaseIterable, Codable, Sendable {
         case .output: return "Output"
         case .backups: return "Backups"
         case .agents: return "Agents"
+        case .updates: return "Updates"
+        case .uploads: return "Uploads"
+        case .menuBar: return "Menu bar"
         }
     }
 }
@@ -174,16 +178,22 @@ extension JSONValue: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, Ex
 
 // MARK: - Storage
 
-/// Where setting values live. `shared` is the app's suite; tests make their own.
+/// Where setting values live. `shared` is the app's suite (see `Paths.defaultsSuite`); tests
+/// make their own.
+/// Sendable by hand: `UserDefaults` is thread-safe and the rest is immutable.
 public final class SettingsStore: @unchecked Sendable {
     // UserDefaults is documented as thread safe.
     public let defaults: UserDefaults
     public let suiteName: String?
+    /// Writes what this process set to the preferences daemon; false when it refused, so a
+    /// value read back from `defaults` (this process's own copy) was not kept.
+    public let synchronise: @Sendable () -> Bool
 
-    public static let shared = SettingsStore(suiteName: Paths.defaultsSuite)
+    public static let shared = SettingsStore(suiteName: Paths.defaultsSuite(environment: ProcessInfo.processInfo.environment))
 
     public init(suiteName: String) {
         self.suiteName = suiteName
+        synchronise = { CFPreferencesAppSynchronize(suiteName as CFString) }
         // Inside the app, the suite is the app's own domain, which UserDefaults refuses as a
         // suite name; the standard defaults are the same file there.
         if Bundle.main.bundleIdentifier == suiteName {
@@ -193,9 +203,15 @@ public final class SettingsStore: @unchecked Sendable {
         }
     }
 
-    public init(defaults: UserDefaults) {
+    /// Says that the store did not keep `keys`: for the CLI (exit 70), agents and the app alike.
+    public static func notKept(_ keys: [String]) -> EsclopError {
+        .other("The settings store did not keep \(keys.joined(separator: ", ")): something on this Mac sets or blocks \(keys.count == 1 ? "it" : "them"), such as a configuration profile")
+    }
+
+    public init(defaults: UserDefaults, synchronise: @escaping @Sendable () -> Bool = { true }) {
         self.defaults = defaults
         suiteName = nil
+        self.synchronise = synchronise
     }
 
     /// Removes every stored value from the suite. Meant for tests and "reset all".
@@ -207,6 +223,27 @@ public final class SettingsStore: @unchecked Sendable {
             defaults.removeObject(forKey: key)
         }
     }
+}
+
+extension SettingsStore {
+    /// For test runs: removes the plists that earlier runs' suites named `prefix…` left in
+    /// `folder` (cfprefsd writes a removed domain's file back seconds later, so they pile up).
+    /// Only files over an hour old go, so a run going on in another checkout keeps its own.
+    /// Returns how many it removed.
+    package static func removeEarlierSuites(prefix: String, in folder: URL = preferences) -> Int {
+        precondition(prefix.contains("test") && prefix.hasSuffix("."), "only test suites are swept")
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        var removed = 0
+        for file in files where file.pathExtension == "plist" && file.deletingPathExtension().lastPathComponent.hasPrefix(prefix) {
+            guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  modified < Date(timeIntervalSinceNow: -3600), (try? FileManager.default.removeItem(at: file)) != nil else { continue }
+            removed += 1
+        }
+        return removed
+    }
+
+    package static let preferences = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Preferences", isDirectory: true)
 }
 
 // MARK: - Settings
@@ -310,6 +347,7 @@ public struct AnySetting: Sendable, Identifiable {
     private let resetter: @Sendable (SettingsStore) -> Void
     private let isSetter: @Sendable (SettingsStore) -> Bool
     private let validator: @Sendable (JSONValue) throws -> Void
+    private let normaliser: @Sendable (JSONValue) -> JSONValue?
 
     public var id: String { key }
 
@@ -323,6 +361,9 @@ public struct AnySetting: Sendable, Identifiable {
         getter = { setting.value(in: $0).json }
         let decode: @Sendable (JSONValue) throws -> Value = { json in
             guard let value = Value(json: json) else {
+                if case let .array(allowed)? = Value.schemaType["enum"] {
+                    throw EsclopError.invalidArgument("\(setting.key) must be one of \(allowed.compactMap(\.stringValue).joined(separator: ", ")), got \(json)")
+                }
                 throw EsclopError.invalidArgument("\(setting.key) expects \(Value.schemaType["type"]?.stringValue ?? "a value"), got \(json)")
             }
             try setting.validate(value)
@@ -330,6 +371,7 @@ public struct AnySetting: Sendable, Identifiable {
         }
         setter = { store, json in try setting.set(decode(json), in: store) }
         validator = { json in _ = try decode(json) }
+        normaliser = { Value(json: $0)?.json }
         parser = { text in Value(text: text)?.json }
         resetter = { setting.reset(in: $0) }
         isSetter = { setting.isSet(in: $0) }
@@ -347,6 +389,12 @@ public struct AnySetting: Sendable, Identifiable {
         }
     }
 
+    /// `json` as the store reads it back (`10.0` is 10), or nil when the setting does not take it.
+    public func normalised(_ json: JSONValue) -> JSONValue? { normaliser(json) }
+
+    /// What command-line text stands for, as `set(text:)` reads it, normalised.
+    public func value(text: String) -> JSONValue? { normaliser(parser(text) ?? JSONValue(parsing: text)) }
+
     public func reset(in store: SettingsStore = .shared) { resetter(store) }
     public func isSet(in store: SettingsStore = .shared) -> Bool { isSetter(store) }
     /// Throws when `json` is not a valid value for this setting; writes nothing.
@@ -357,6 +405,7 @@ public struct AnySetting: Sendable, Identifiable {
 
 /// Every setting esclop knows. Pre-filled with `EsclopSettings.all`; other modules (the app's
 /// appearance settings, for example) add theirs with `register`.
+/// Sendable by hand: `ordered` is behind `lock`.
 public final class SettingsRegistry: @unchecked Sendable {
     public static let shared = SettingsRegistry(EsclopSettings.all)
 

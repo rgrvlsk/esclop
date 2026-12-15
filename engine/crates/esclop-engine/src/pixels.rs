@@ -77,7 +77,12 @@ pub struct SourceMeta {
     pub icc: Option<Vec<u8>>,
     /// TIFF payload, without the `Exif\0\0` prefix.
     pub exif: Option<Vec<u8>>,
+    /// The XMP packet (title, keywords, ratings), as stored.
+    pub xmp: Option<Vec<u8>>,
     pub orientation: u8,
+    /// Dots per inch (X, Y) from a PNG's pHYs or a JPEG's JFIF header, for an output whose EXIF
+    /// would otherwise have no resolution.
+    pub density: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -123,6 +128,9 @@ pub fn detect(bytes: &[u8]) -> Result<Format> {
 /// otherwise only the first frame is decoded.
 pub fn decode(bytes: &[u8], animated: bool, ctx: &Ctx) -> Result<Decoded> {
     let fmt = detect(bytes)?;
+    if fmt == Format::Jpeg {
+        meta::JpegParts::parse(bytes)?.check_complete(bytes)?;
+    }
     ctx.progress(0.0, "decode");
     let meta = source_meta(bytes, fmt);
     if animated && is_animated(bytes, fmt) {
@@ -182,12 +190,15 @@ pub fn source_meta(bytes: &[u8], fmt: Format) -> SourceMeta {
             if let Ok(p) = meta::JpegParts::parse(bytes) {
                 m.icc = p.icc();
                 m.exif = p.exif().map(<[u8]>::to_vec);
+                m.xmp = p.xmp().map(<[u8]>::to_vec);
+                m.density = meta::jfif_dpi(&p);
             }
         }
         Format::Webp => {
             if let Ok(w) = meta::WebpChunks::parse(bytes) {
                 m.icc = w.get(b"ICCP").map(<[u8]>::to_vec);
                 m.exif = w.get(b"EXIF").map(|e| meta::tiff_payload(e).to_vec());
+                m.xmp = w.get(b"XMP ").map(<[u8]>::to_vec);
             }
         }
         Format::Png | Format::Tiff => {
@@ -196,6 +207,12 @@ pub fn source_meta(bytes: &[u8], fmt: Format) -> SourceMeta {
             {
                 m.icc = d.icc_profile().ok().flatten();
                 m.exif = d.exif_metadata().ok().flatten().map(|e| meta::tiff_payload(&e).to_vec());
+            }
+            if fmt == Format::Png
+                && let Ok(c) = meta::png_chunks(bytes)
+            {
+                m.xmp = meta::png_xmp(&c).map(<[u8]>::to_vec);
+                m.density = meta::png_dpi(&c);
             }
         }
         _ => {}

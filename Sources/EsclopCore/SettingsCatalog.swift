@@ -11,6 +11,16 @@ import Foundation
 /// Where a result goes when the person did not say. Maps onto `OutputLocation`.
 public enum FileBehaviour: String, CaseIterable, Codable, Sendable, SettingValue {
     case inPlace, sameFolder, specificFolder, temporary
+
+    /// The location this behaviour stands for; a specific folder is `template` (a path template).
+    public func location(specificFolder template: String) -> OutputLocation {
+        switch self {
+        case .inPlace: return .inPlace
+        case .sameFolder: return .sameFolder
+        case .temporary: return .temporary
+        case .specificFolder: return .path(template)
+        }
+    }
 }
 
 /// A speed change either keeps every frame (the frame rate rises with the speed) or drops frames
@@ -26,6 +36,35 @@ public enum AudioCoverArt: String, CaseIterable, Codable, Sendable, SettingValue
 
 extension VideoEncoder: SettingValue {}
 
+/// What a copied web address of an image, video, PDF or audio file does.
+public enum CopiedAddressAction: String, CaseIterable, Codable, Sendable, SettingValue {
+    /// A brief card offers the download; nothing is fetched before its click.
+    case offer
+    /// Downloaded and optimised on its own, as a copied file.
+    case download
+    case ignore
+
+    /// Before 0.2 the setting was a switch: a stored true reads as `download`, false as `ignore`.
+    public init?(storedValue: Any) {
+        if let raw = storedValue as? String {
+            guard let value = Self(rawValue: raw) else { return nil }
+            self = value
+        } else if let flag = storedValue as? NSNumber {
+            self = flag.boolValue ? .download : .ignore
+        } else {
+            return nil
+        }
+    }
+}
+
+/// The screen corner where floating results stack.
+public enum ScreenCorner: String, CaseIterable, Codable, Sendable, SettingValue {
+    case bottomRight, bottomLeft, topRight, topLeft
+
+    public var isTop: Bool { self == .topRight || self == .topLeft }
+    public var isRight: Bool { self == .bottomRight || self == .topRight }
+}
+
 // MARK: - Catalog
 
 public enum EsclopSettings {
@@ -33,7 +72,7 @@ public enum EsclopSettings {
 
     public static let stripMetadata = Setting<Bool>(
         "stripMetadata", default: true, title: "Strip metadata",
-        description: "Remove EXIF, GPS, XMP and other metadata from optimised files. Orientation and colour profiles are kept so files still look the same.",
+        description: "Remove EXIF, GPS, XMP and other metadata from optimised files. Orientation and colour profiles are kept so files still look the same. Pipelines use their own steps to decide what to remove. Agents always respect this setting.",
         section: .general
     )
     public static let preserveDates = Setting<Bool>(
@@ -43,8 +82,90 @@ public enum EsclopSettings {
     )
     public static let keepHDR = Setting<Bool>(
         "keepHDR", default: true, title: "Keep HDR",
-        description: "Keep HDR gain maps and HDR video when the output format can carry them. Off converts to SDR.",
+        description: "Keep HDR gain maps and HDR video when the output format can carry them. Off makes photos SDR; HDR video stays HDR.",
         section: .general
+    )
+
+    /// Clop's keys on the card under the pointer, as one switch (Clop has one per key). Its row
+    /// sits with the keyboard shortcuts.
+    public static let cardKeysUnderPointer = Setting<Bool>(
+        "cardKeysUnderPointer", default: true, title: "Card keys under the pointer",
+        description: "While the pointer rests on a result, Space shows it in Quick Look and ⌘C, ⌘Z, ⌘S and the other card keys act on it, not on the app in front.",
+        section: .general
+    )
+
+    // MARK: Menu bar
+
+    public static let showMenubarIcon = Setting<Bool>(
+        "showMenubarIcon", default: true, title: "Show menu bar icon",
+        description: "Off removes the icon from the menu bar. Open L'Esclop again from Finder or Spotlight to reach Settings.",
+        section: .menuBar
+    )
+    /// Clop's `allowClopToAppearInScreenshots`, off by default as there.
+    public static let showInScreenshots = Setting<Bool>(
+        "showInScreenshots", default: false, title: "Show L'Esclop in screenshots",
+        description: "Off keeps the result cards, the drop zone and the menu bar panel out of screenshots and screen recordings.",
+        section: .menuBar
+    )
+
+    // MARK: Updates
+
+    public static let checkForUpdatesAutomatically = Setting<Bool>(
+        "checkForUpdatesAutomatically", default: true, title: "Check for updates automatically",
+        description: "Look for a newer version of L'Esclop once a day. Nothing about this Mac is sent.",
+        section: .updates
+    )
+    public static let installUpdatesAutomatically = Setting<Bool>(
+        "installUpdatesAutomatically", default: false, title: "Download and install updates automatically",
+        description: "Download a new version in the background and install it when L'Esclop quits. Off asks first.",
+        section: .updates
+    )
+
+    // MARK: Interface
+
+    public static let floatingResultsCorner = Setting<ScreenCorner>(
+        "floatingResultsCorner", default: .bottomRight, title: "Results corner",
+        description: "The screen corner where result cards and the drop zone appear.", section: .interface
+    )
+    public static let followCursorScreen = Setting<Bool>(
+        "followCursorScreen", default: true, title: "Show results on the screen with the pointer",
+        description: "Off shows them on the main screen.", section: .interface
+    )
+    public static let showFloatingResults = Setting<Bool>(
+        "showFloatingResults", default: true, title: "Show floating results",
+        description: "Off sends results only to Recent and the menu bar panel, as a pipeline that hides its result does.",
+        section: .interface
+    )
+    public static let autoHideFloatingResults = Setting<Bool>(
+        "autoHideFloatingResults", default: true, title: "Hide results automatically",
+        description: "Dismiss result cards after a while unless the pointer is over them.", section: .interface
+    )
+    public static let autoHideFloatingResultsAfter = Setting<Int>(
+        "autoHideFloatingResultsAfter", default: 30, title: "Hide results after",
+        description: "Seconds a result card stays on screen.", section: .interface, minimum: 1, maximum: 3600
+    )
+    public static let autoHideClipboardResultAfter = Setting<Int>(
+        "autoHideClipboardResultAfter", default: 10, title: "Hide clipboard results after",
+        description: "Seconds the card for a copied image stays on screen.", section: .interface, minimum: 1, maximum: 3600
+    )
+    public static let batchWindowFrom = Setting<Int>(
+        "batchWindowFrom", default: 4, title: "Batch window from",
+        description: "Optimising this many files or more at once lists them in the batch window, with their progress and the total saving, instead of a floating result each.",
+        section: .interface, minimum: 2, maximum: 1000
+    )
+    public static let presetZones = Setting<[String]>(
+        "presetZones", default: [], title: "Preset zones",
+        description: "The targets beside the drop zone that run a pipeline on what you drop, in order. Saved pipelines whose triggers include a preset zone are always shown; the built-in templates named here are added.",
+        section: .interface
+    )
+    public static let enableDragAndDrop = Setting<Bool>(
+        "enableDragAndDrop", default: true, title: "Show the drop zone",
+        description: "Show a drop zone while dragging files, to optimise whatever is dropped on it.", section: .interface
+    )
+    /// Clop's "only with ⌥": the zone stays hidden during a drag until ⌥ is tapped.
+    public static let dropZoneOnlyWithOption = Setting<Bool>(
+        "dropZoneOnlyWithOption", default: false, title: "Show the drop zone only after tapping ⌥",
+        description: "While dragging, the drop zone stays hidden until you tap Option; it then opens under the pointer. Tap Option again to hide it.", section: .interface
     )
 
     // MARK: Images
@@ -88,8 +209,9 @@ public enum EsclopSettings {
     )
     public static let downscaleFactor = Setting<Double>(
         "downscaleFactor", default: 0.5, title: "Default downscale factor",
-        description: "Scale used by the downscale action when no factor is given, from 0.1 to 1.",
-        section: .images, minimum: 0.1, maximum: 1
+        description: "How much Downscale shrinks a picture when no size is given: 50 % halves the width and the height.",
+        section: .images, minimum: 0.1, maximum: 1,
+        schema: ["x-details": "A factor from 0.1 to 1 of the width and height."]
     )
     public static let downscaleRetinaImages = Setting<Bool>(
         "downscaleRetinaImages", default: false, title: "Downscale Retina screenshots",
@@ -105,6 +227,12 @@ public enum EsclopSettings {
         "minImageSizeKB", default: 50, title: "Smallest image to optimise automatically",
         description: "Images below this size in KB are skipped by automatic optimisation.",
         section: .images, minimum: 0, maximum: 100_000
+    )
+    /// Filled by the Crop tab's Crop; shown there as chips.
+    public static let cropSizes = Setting<[String]>(
+        "cropSizes", default: [], title: "Saved crop sizes",
+        description: "The last five sizes typed in the Crop tab, newest first, as width x height. They show there to use again.",
+        section: .images
     )
 
     // MARK: Video
@@ -140,13 +268,15 @@ public enum EsclopSettings {
     )
     public static let targetVideoFPS = Setting<Double>(
         "targetVideoFPS", default: 60, title: "Target frame rate",
-        description: "Frame rate ceiling. -2 halves the source frame rate and -4 quarters it, never below the minimum.",
-        section: .video, minimum: -4, maximum: 240
+        description: "The highest frame rate optimised videos keep. Half or a quarter of the source follows each video's own rate, never below the minimum.",
+        section: .video, minimum: -4, maximum: 240,
+        schema: ["x-details": "-2 halves the source frame rate and -4 quarters it."]
     )
     public static let minVideoFPS = Setting<Double>(
         "minVideoFPS", default: 30, title: "Minimum frame rate",
-        description: "Lower bound when the target frame rate is relative (-2 or -4).",
-        section: .video, minimum: 1, maximum: 240
+        description: "The lowest frame rate kept when the target is half or a quarter of the source.",
+        section: .video, minimum: 1, maximum: 240,
+        schema: ["x-details": "Applies when targetVideoFPS is -2 or -4."]
     )
     public static let removeAudioFromVideos = Setting<Bool>(
         "removeAudioFromVideos", default: false, title: "Remove audio from videos",
@@ -158,8 +288,9 @@ public enum EsclopSettings {
     )
     public static let playbackSpeedFrames = Setting<PlaybackSpeedFrames>(
         "playbackSpeedFrameBehaviour", default: .keepFrames, title: "Speed change frames",
-        description: "keepFrames raises the frame rate with the speed; dropFrames keeps the source frame rate.",
-        section: .video
+        description: "When a video plays faster: keep every frame for smooth motion, or keep the frame rate for a smaller file.",
+        section: .video,
+        schema: ["x-details": "keepFrames raises the frame rate with the speed; dropFrames keeps the source frame rate."]
     )
     public static let maxVideoSizeMB = Setting<Int>(
         "maxVideoSizeMB", default: 500, title: "Largest video to optimise automatically",
@@ -213,7 +344,7 @@ public enum EsclopSettings {
     )
     public static let formatsToConvertToAAC = Setting<[String]>(
         "formatsToConvertToAAC", default: ["aiff", "aif", "flac"], title: "Convert to AAC",
-        description: "Audio formats (file extensions) converted to AAC (M4A) when optimised.",
+        description: "Audio formats (file extensions, or alac for Apple Lossless) converted to AAC (M4A) when optimised.",
         section: .audio
     )
     public static let formatsToConvertToMP3 = Setting<[String]>(
@@ -223,8 +354,9 @@ public enum EsclopSettings {
     )
     public static let audioCoverArt = Setting<AudioCoverArt>(
         "audioCoverArt", default: .optimise, title: "Cover art",
-        description: "optimise downscales and recompresses album artwork, remove drops it, keep copies it untouched.",
-        section: .audio
+        description: "Album artwork in audio files: make it smaller, remove it, or keep it as it is.",
+        section: .audio,
+        schema: ["x-details": "optimise downscales and recompresses album artwork, remove drops it, keep copies it untouched."]
     )
     public static let normalizeLoudness = Setting<Bool>(
         "normalizeLoudness", default: false, title: "Normalise loudness",
@@ -245,35 +377,54 @@ public enum EsclopSettings {
 
     public static let optimisedImageBehaviour = Setting<FileBehaviour>(
         "optimisedImageBehaviour", default: .inPlace, title: "Optimised images go",
-        description: "Where optimised images are written.", section: .output
+        description: "Replacing the original keeps it as a backup; the other places leave it untouched.", section: .output
     )
     public static let optimisedVideoBehaviour = Setting<FileBehaviour>(
         "optimisedVideoBehaviour", default: .inPlace, title: "Optimised videos go",
-        description: "Where optimised videos are written.", section: .output
+        description: "Replacing the original keeps it as a backup; the other places leave it untouched.", section: .output
     )
     public static let optimisedPDFBehaviour = Setting<FileBehaviour>(
         "optimisedPDFBehaviour", default: .inPlace, title: "Optimised PDFs go",
-        description: "Where optimised PDFs are written.", section: .output
+        description: "Replacing the original keeps it as a backup; the other places leave it untouched.", section: .output
     )
     public static let optimisedAudioBehaviour = Setting<FileBehaviour>(
         "optimisedAudioBehaviour", default: .inPlace, title: "Optimised audio goes",
-        description: "Where optimised audio files are written.", section: .output
+        description: "Replacing the original keeps it as a backup; the other places leave it untouched.", section: .output
     )
     public static let convertedImageBehaviour = Setting<FileBehaviour>(
-        "convertedImageBehaviour", default: .sameFolder, title: "Converted images go",
-        description: "Where images converted to another format are written.", section: .output
+        "convertedImageBehaviour", default: .inPlace, title: "Converted images go",
+        description: "Replacing the original keeps it as a backup; the other places leave it untouched.", section: .output
     )
     public static let convertedVideoBehaviour = Setting<FileBehaviour>(
         "convertedVideoBehaviour", default: .inPlace, title: "Converted videos go",
-        description: "Where videos converted to another format are written.", section: .output
+        description: "Replacing the original keeps it as a backup; the other places leave it untouched.", section: .output
     )
     public static let convertedAudioBehaviour = Setting<FileBehaviour>(
         "convertedAudioBehaviour", default: .inPlace, title: "Converted audio goes",
-        description: "Where audio files converted to another format are written.", section: .output
+        description: "Replacing the original keeps it as a backup; the other places leave it untouched.", section: .output
     )
+    /// "Optimised … go" for `kind`.
+    public static func optimisedBehaviour(for kind: MediaKind?) -> Setting<FileBehaviour> {
+        switch kind {
+        case .video: return optimisedVideoBehaviour
+        case .pdf: return optimisedPDFBehaviour
+        case .audio: return optimisedAudioBehaviour
+        case .image, nil: return optimisedImageBehaviour
+        }
+    }
+
+    /// "Converted … go" for `kind`. PDFs are not converted to another format; they follow images.
+    public static func convertedBehaviour(for kind: MediaKind) -> Setting<FileBehaviour> {
+        switch kind {
+        case .video: return convertedVideoBehaviour
+        case .audio: return convertedAudioBehaviour
+        case .image, .pdf: return convertedImageBehaviour
+        }
+    }
+
     public static let sameFolderNameTemplate = Setting<String>(
-        "sameFolderNameTemplate", default: "%f-optimised", title: "Same folder name",
-        description: "File name for results written next to the original. %f is the original name without extension.",
+        "sameFolderNameTemplate", default: "%f-optimised", title: "File name beside the original",
+        description: "File name for results written next to the original. %f is the original name without extension. With the default, a result in another format keeps the original name (photo.webp).",
         section: .output
     )
     public static let specificFolderTemplate = Setting<String>(
@@ -312,13 +463,36 @@ public enum EsclopSettings {
         "optimiseImagePathClipboard", default: false, title: "Optimise copied image paths",
         description: "When a copied text is the path of an image file, optimise that file.", section: .clipboard
     )
+    public static let optimiseURLClipboard = Setting<CopiedAddressAction>(
+        "optimiseURLClipboard", default: .offer, title: "Copied web addresses",
+        description: "When you copy the web address of an image, video, PDF or audio file. An offer fetches nothing until you click it. Other links are never opened.",
+        section: .clipboard
+    )
     public static let clipboardIgnoredAppBundleIds = Setting<[String]>(
         "clipboardIgnoredAppBundleIds", default: [], title: "Ignored apps",
-        description: "Bundle identifiers of apps whose copies are never optimised.", section: .clipboard
+        description: "Copies made in these apps are never optimised.", section: .clipboard
+    )
+    public static let clipboardRules = Setting<[String]>(
+        "clipboardRules", default: [], title: "Clipboard rules",
+        description: "Choices saved with \"Always apply\" in a file's options. Each one applies to the next copies of one kind, such as PNG screenshots.",
+        section: .clipboard,
+        schema: ["x-details": "One JSON object per rule: origin, inputType (a UTType identifier) and choice."]
     )
     public static let autoCopyToClipboard = Setting<Bool>(
         "autoCopyToClipboard", default: true, title: "Copy results to the clipboard",
         description: "Put the optimised file back on the clipboard after optimising a copied one.",
+        section: .clipboard
+    )
+    /// Off by default, unlike Clop: a drop is not a copy, and its results must not replace what
+    /// the person copied unless they ask.
+    public static let copyDroppedResults = Setting<Bool>(
+        "copyDroppedResults", default: false, title: "Copy results of dropped files",
+        description: "Put the results of files dropped on the drop zone or the Dock icon on the clipboard.",
+        section: .clipboard
+    )
+    public static let appendClipboardResults = Setting<Bool>(
+        "appendClipboardResults", default: false, title: "Gather clipboard results",
+        description: "Add each new result to the files L'Esclop last put on the clipboard, so one paste gives them all.",
         section: .clipboard
     )
 
@@ -330,42 +504,71 @@ public enum EsclopSettings {
     )
     public static let enableAutomaticImageOptimisations = Setting<Bool>(
         "enableAutomaticImageOptimisations", default: true, title: "Watch folders for images",
-        description: "Optimise new images in the image folders.", section: .automation
+        description: "Optimise new images in the image folders.", section: .images
     )
     public static let enableAutomaticVideoOptimisations = Setting<Bool>(
         "enableAutomaticVideoOptimisations", default: true, title: "Watch folders for videos",
-        description: "Optimise new videos in the video folders.", section: .automation
+        description: "Optimise new videos in the video folders.", section: .video
     )
     public static let enableAutomaticPDFOptimisations = Setting<Bool>(
         "enableAutomaticPDFOptimisations", default: true, title: "Watch folders for PDFs",
-        description: "Optimise new PDFs in the PDF folders.", section: .automation
+        description: "Optimise new PDFs in the PDF folders.", section: .pdf
     )
     public static let enableAutomaticAudioOptimisations = Setting<Bool>(
         "enableAutomaticAudioOptimisations", default: false, title: "Watch folders for audio",
-        description: "Optimise new audio files in the audio folders.", section: .automation
+        description: "Optimise new audio files in the audio folders.", section: .audio
     )
     public static let imageDirs = Setting<[String]>(
         "imageDirs", default: ["~/Desktop"], title: "Screenshot folders",
-        description: "Folders watched for new images, screenshots included.", section: .automation
+        description: "New images in these folders are optimised as they appear. Screenshots land on the Desktop unless you moved them.", section: .images
     )
     public static let videoDirs = Setting<[String]>(
         "videoDirs", default: ["~/Desktop"], title: "Recording folders",
-        description: "Folders watched for new videos, screen recordings included.", section: .automation
+        description: "New videos in these folders are optimised as they appear, screen recordings included.", section: .video
     )
     public static let pdfDirs = Setting<[String]>(
         "pdfDirs", default: [], title: "PDF folders",
-        description: "Folders watched for new PDFs.", section: .automation
+        description: "New PDFs in these folders are optimised as they appear.", section: .pdf
     )
     public static let audioDirs = Setting<[String]>(
         "audioDirs", default: [], title: "Audio folders",
-        description: "Folders watched for new audio files.", section: .automation
+        description: "New audio files in these folders are optimised as they appear.", section: .audio
+    )
+    public static let watchedFolderRules = Setting<[String]>(
+        "watchedFolderRules", default: [], title: "Watched folder rules",
+        description: "What a watched folder leaves alone besides the size limits: formats to skip and, for images and videos, the smallest and largest size in pixels. An .esclopignore (or Clop's .clopignore) file in the folder skips the names its patterns match.",
+        section: .automation,
+        schema: ["x-details": "One JSON object per folder: folder (as in the folder lists), skipFormats (extensions), minPixels and maxPixels (the longer side; absent is no limit)."]
+    )
+
+    /// How many new files of a kind may appear in the watched folders at once (within a second)
+    /// before L'Esclop leaves them all alone and says so: Clop's limits.
+    public static let maxImageFileCount = Setting<Int>(
+        "maxImageFileCount", default: 4, title: "Most new images at once",
+        description: "When more images than this appear in a watched folder together, as when a folder is copied or unzipped there, none of them is optimised.",
+        section: .images, minimum: 1, maximum: 100
+    )
+    public static let maxVideoFileCount = Setting<Int>(
+        "maxVideoFileCount", default: 1, title: "Most new videos at once",
+        description: "When more videos than this appear in a watched folder together, none of them is optimised.",
+        section: .video, minimum: 1, maximum: 100
+    )
+    public static let maxPDFFileCount = Setting<Int>(
+        "maxPDFFileCount", default: 2, title: "Most new PDFs at once",
+        description: "When more PDFs than this appear in a watched folder together, none of them is optimised.",
+        section: .pdf, minimum: 1, maximum: 100
+    )
+    public static let maxAudioFileCount = Setting<Int>(
+        "maxAudioFileCount", default: 2, title: "Most new audio files at once",
+        description: "When more audio files than this appear in a watched folder together, none of them is optimised.",
+        section: .audio, minimum: 1, maximum: 100
     )
 
     // MARK: Agents
 
     public static let allowOverwriteOriginals = Setting<Bool>(
         "allowOverwriteOriginals", default: false, title: "Agents may overwrite originals",
-        description: "Let AI agents (MCP) write results over the original file. A backup is kept either way.",
+        description: "Let AI agents (MCP) write results over the original file. The original is kept as a backup.",
         section: .agents
     )
     public static let allowDeleteBackups = Setting<Bool>(
@@ -380,6 +583,29 @@ public enum EsclopSettings {
         "allowSettingsChanges", default: false, title: "Agents may change settings",
         description: "Let AI agents change esclop's settings.", section: .agents
     )
+    public static let allowUploads = Setting<Bool>(
+        "allowUploads", default: false, title: "Agents may upload files",
+        description: "Let AI agents upload images, videos, PDFs and audio to your upload targets, and get their links. Anyone with a link can open the file if the bucket is public.", section: .agents
+    )
+
+    // MARK: Uploads
+
+    public static let uploadTargets = Setting<[String]>(
+        "uploadTargets", default: [], title: "Upload targets",
+        description: "Where files are uploaded: S3-compatible storage such as AWS S3, Cloudflare R2, Backblaze B2 or MinIO. The keys are kept in the Keychain, never here.",
+        section: .uploads,
+        schema: ["x-details": "One JSON object per target: name, endpoint, bucket, region, path (a path template such as %y/%m/%f), publicURL (a template where {path} is the uploaded path; empty uses the endpoint) and pathStyle. Keys are set in the app only."]
+    )
+    public static let uploadTarget = Setting<String>(
+        "uploadTarget", default: "", title: "Upload to",
+        description: "The target used when none is named. Empty uses the first one.", section: .uploads
+    )
+    public static let uploadAutomatically = Setting<[String]>(
+        "uploadAutomatically", default: [], title: "Upload automatically",
+        description: "Sources whose results are uploaded as soon as they are optimised, with the link put on the clipboard.",
+        section: .uploads,
+        schema: ["x-details": "Any of: clipboard, dropZone, watchedFolder, finder."]
+    )
 
     // MARK: -
 
@@ -388,11 +614,13 @@ public enum EsclopSettings {
     public static var defaultVideoEncoder: VideoEncoder { .h264VideoToolbox }
 
     public static let all: [AnySetting] = [
-        stripMetadata.erased, preserveDates.erased, keepHDR.erased,
+        stripMetadata.erased, preserveDates.erased, keepHDR.erased, cardKeysUnderPointer.erased,
+        floatingResultsCorner.erased, followCursorScreen.erased, showFloatingResults.erased, autoHideFloatingResults.erased,
+        autoHideFloatingResultsAfter.erased, autoHideClipboardResultAfter.erased, batchWindowFrom.erased, enableDragAndDrop.erased, dropZoneOnlyWithOption.erased, presetZones.erased,
         imageCompression.erased, imageAggressiveCompression.erased,
         useAggressiveOptimisationJPEG.erased, useAggressiveOptimisationPNG.erased, useAggressiveOptimisationGIF.erased,
         adaptiveImageSize.erased, formatsToConvertToJPEG.erased, formatsToConvertToPNG.erased,
-        downscaleFactor.erased, downscaleRetinaImages.erased, maxImageSizeMB.erased, minImageSizeKB.erased,
+        downscaleFactor.erased, downscaleRetinaImages.erased, maxImageSizeMB.erased, minImageSizeKB.erased, cropSizes.erased,
         videoCompression.erased, videoAggressiveCompression.erased, videoEncoder.erased,
         useAggressiveOptimisationMP4.erased, formatsToConvertToMP4.erased, capVideoFPS.erased, targetVideoFPS.erased,
         minVideoFPS.erased, removeAudioFromVideos.erased, convertAudioToAAC.erased, playbackSpeedFrames.erased,
@@ -406,11 +634,15 @@ public enum EsclopSettings {
         convertedAudioBehaviour.erased, sameFolderNameTemplate.erased, specificFolderTemplate.erased,
         backupRetentionDays.erased,
         enableClipboardOptimiser.erased, optimiseVideoClipboard.erased, optimisePDFClipboard.erased,
-        optimiseAudioClipboard.erased, optimiseImagePathClipboard.erased, clipboardIgnoredAppBundleIds.erased,
-        autoCopyToClipboard.erased,
+        optimiseAudioClipboard.erased, optimiseImagePathClipboard.erased, optimiseURLClipboard.erased,
+        clipboardIgnoredAppBundleIds.erased, clipboardRules.erased, autoCopyToClipboard.erased, copyDroppedResults.erased, appendClipboardResults.erased,
         pauseAutomaticOptimisations.erased, enableAutomaticImageOptimisations.erased,
         enableAutomaticVideoOptimisations.erased, enableAutomaticPDFOptimisations.erased,
-        enableAutomaticAudioOptimisations.erased, imageDirs.erased, videoDirs.erased, pdfDirs.erased, audioDirs.erased,
-        allowOverwriteOriginals.erased, allowDeleteBackups.erased, allowRunScripts.erased, allowSettingsChanges.erased,
+        enableAutomaticAudioOptimisations.erased, imageDirs.erased, videoDirs.erased, pdfDirs.erased, audioDirs.erased, watchedFolderRules.erased,
+        maxImageFileCount.erased, maxVideoFileCount.erased, maxPDFFileCount.erased, maxAudioFileCount.erased,
+        allowOverwriteOriginals.erased, allowDeleteBackups.erased, allowRunScripts.erased, allowSettingsChanges.erased, allowUploads.erased,
+        uploadTargets.erased, uploadTarget.erased, uploadAutomatically.erased,
+        checkForUpdatesAutomatically.erased, installUpdatesAutomatically.erased,
+        showMenubarIcon.erased, showInScreenshots.erased,
     ]
 }

@@ -6,10 +6,21 @@ part of the `esclop` command line: agents start it as `esclop mcp serve` and tal
 stdin and stdout (newline-delimited JSON-RPC, MCP protocol 2025-11-25 and earlier). The server
 is named `esclop-mcp`; its entry in agent configs is called `esclop`.
 
-The server runs jobs in its own process without the app. The IPC library supports routing
-jobs through an app server, but the current GUI stub does not start that server or show results.
+When the L'Esclop app is running, the server sends jobs to it: they join the app's queue and
+show the same floating result cards as copied and dropped files, and the app applies the agent
+permissions again. Without the app, the server runs jobs in its own process. The server stops
+when stdin closes, so a one-shot pipe (`printf '…' | esclop mcp serve`) loses the jobs still
+running then: keep stdin open until every reply has come.
 
 ## Install
+
+In the app: Settings → Agents and MCP (`esclop://settings/agents`) lists the agents on this Mac
+and whether each runs L'Esclop. Connect shows the exact change to the agent's config file as a
+diff and writes it only after you agree; if the file changed in the meantime nothing is
+written. Run Test starts the server as agents do and reports its tools. The same pane has the
+JSON, TOML and `claude mcp add` snippets for setting an agent up by hand.
+
+From a terminal:
 
 ```
 esclop mcp install --all            # every agent found on this Mac
@@ -39,9 +50,13 @@ run; `--command <path>` installs a different `esclop` binary.
 | pi | `pi` | `~/.pi/agent/mcp.json` | JSON |
 | Goose | `goose` | `~/.config/goose/config.yaml` (`extensions`) | YAML |
 | VS Code | `vscode` | `~/Library/Application Support/Code/User/mcp.json` (`servers`) | JSON |
+| VS Code Insiders | `vscode-insiders` | `~/Library/Application Support/Code - Insiders/User/mcp.json` (`servers`) | JSON |
 | Amp | `amp` | `~/.config/amp/settings.json` (`amp.mcpServers`) | JSON |
 | Factory Droid | `droid` | `~/.factory/mcp.json` | JSON |
 | Qwen Code | `qwen` | `~/.qwen/settings.json` | JSON |
+| Antigravity (app and `agy` CLI) | `antigravity` | `~/.gemini/config/mcp_config.json` (as Clop uses; some guides name `~/.gemini/antigravity/mcp_config.json`, so check Antigravity → Settings → Open MCP Config if it does not load) | JSON |
+| Kimi Code | `kimi` | `~/.kimi-code/mcp.json` | JSON |
+| Crush | `crush` | `~/.config/crush/crush.json` (`mcp`; Crush merges it with its newer `crushrc`) | JSON |
 | Warp | `warp` | none: Warp → Settings → AI → MCP Servers → Add, paste the JSON `esclop mcp install warp` prints | manual |
 
 For manual setup, use the installed CLI path. Replace `/path/to/esclop` below with its
@@ -68,23 +83,27 @@ and `types` (extensions) for folders. Results come back as a short text summary 
 after, saving, output path) followed by the same data as JSON, also in `structuredContent`:
 `results[]` with `source`, `output`, `backup`, `bytesBefore`, `bytesAfter`, `savedPercent`,
 `width`, `height`, and `failures[]` with `source`, `error` and a `code` (`fileNotFound`,
-`unsupportedFile`, `alreadySmaller`, `toolMissing`, `notPermitted`, `invalidArgument`,
+`unsupportedFile`, `unreadable` (a damaged or mislabelled file), `alreadySmaller`, `toolMissing`,
+`notPermitted`, `invalidArgument`,
 `invalidPipeline`, ...). A file that fails does not stop the others; `isError` is set only when
 every file failed or the call was refused.
 
 Where results go: `location` is `inPlace` (replace the original, keeping a backup), `sameFolder`
 (a new file next to it) or `temporary`; `output` takes a folder ending in `/` or a path template
 (`%f` name, `%e` extension, `%d` folder). Left out, it is `inPlace` when the person allows agents
-to overwrite originals and `sameFolder` otherwise.
+to overwrite originals and `sameFolder` otherwise; a result in another format then goes where the
+person's "Converted … go" setting says, except that an agent without that permission keeps its own
+default when the setting says in place or names a specific folder.
 
 | Tool | What it does | Example arguments |
 |---|---|---|
-| `esclop_optimise` | Compress files. Lossy settings can change image quality. Optional `aggressive`, `compression` (0-100, higher is smaller), `downscale`, `removeAudio`, `playbackSpeed`, `pdfDPI`, `stripMetadata`. | `{"paths": ["~/Desktop/shot.png"]}` |
-| `esclop_convert` | Change format: `format` is webp, avif, jpeg, png, heic, jxl, gif, tiff, bmp, mp4, mov, webm, mkv, hevc, av1, gif-video, mp3, aac, m4a, opus, flac, wav. | `{"paths": ["clip.mov"], "format": "mp4"}` |
+| `esclop_optimise` | Compress files. Lossy settings can change image quality. Optional `aggressive`, `compression` (0-100, higher is smaller), `downscale`, `removeAudio`, `playbackSpeed`, `pdfDPI`, `bitrate` (kbit/s, as the CLI's `--bitrate`), `stripMetadata`. | `{"paths": ["~/Desktop/shot.png"]}` |
+| `esclop_convert` | Change format: `format` is webp, avif, jpeg, png, heic, gif, tiff, bmp, mp4, mov, webm, mkv, hevc, av1, gif-video, mp3, aac, m4a, opus, flac, wav. Optional `bitrate` (kbit/s). | `{"paths": ["clip.mov"], "format": "mp4"}` |
 | `esclop_downscale` | Scale down by `factor` (0.5 is half the width and height). | `{"paths": ["~/Pictures/big"], "recursive": true, "factor": 0.5}` |
 | `esclop_crop` | Exact `width`/`height`, `longEdge`, or `aspectRatio` (16:9), `smart` to keep the subject. | `{"paths": ["card.png"], "width": 1200, "height": 630}` |
 | `esclop_fit_under_size` | Shrink until each file is under `maxSize` (2MB, 500KB, bytes). | `{"paths": ["video.mp4"], "maxSize": "25MB"}` |
 | `esclop_strip_metadata` | Remove EXIF, GPS and other metadata; re-encoding depends on the format. | `{"paths": ["photo.jpg"]}` |
+| `esclop_upload` | Upload images, videos, PDFs and audio to one of the person's upload targets and return their links (needs `allowUploads`; other files are refused; runs in the app, which holds the keys). | `{"paths": ["photo.png"], "target": "R2"}` |
 | `esclop_crop_pdf` | Set every page's crop box to `aspectRatio` (3:4, or A4, Letter, iPad, Kindle Paperwhite, reMarkable 2, ...); `extend` pads instead of cutting. Reversible. | `{"paths": ["paper.pdf"], "aspectRatio": "Kindle Paperwhite"}` |
 | `esclop_uncrop_pdf` | Reset every page to its full size. | `{"paths": ["paper-cropped.pdf"]}` |
 | `esclop_pipeline_list` | Saved pipelines (what they do, triggers, problems) and built-in presets. | `{}` |
@@ -114,14 +133,17 @@ to overwrite originals and `sameFolder` otherwise.
 - Prompt `shrink_for` (`platform`: email, slack, web, app-store; optional `paths`): concrete
   targets for each destination and which tools reach them.
 
-Trigger tools save configuration; automatic clipboard, drop-zone and folder triggers await
-GUI integration. App start/stop tools do not provide the planned optimisation UI yet.
+Trigger tools save configuration. While the L'Esclop app runs, a pipeline attached to the
+clipboard, the drop zone or a folder runs on what the person copies, drops or saves there, in
+place of the plain optimisation. App start/stop tools do not provide the planned optimisation UI yet.
 
 ## Permissions
 
 Every request from the MCP server carries origin `mcp`. Set permissions through the CLI,
-for example `esclop settings set allowOverwriteOriginals true`. Each switch defaults to off
-and cannot be changed through MCP. A graphical settings pane is planned.
+for example `esclop settings set allowOverwriteOriginals true`, or in the app's Settings →
+Agents and MCP (`esclop://settings/agents`). Each switch defaults to off and cannot be changed
+through MCP. Refusals name the switch and its link, such as
+`esclop://settings/agents/allowRunScripts`, so the agent can pass it on to the person.
 
 | Setting | Off (default) | On |
 |---|---|---|
@@ -129,13 +151,14 @@ and cannot be changed through MCP. A graphical settings pane is planned.
 | `allowDeleteBackups` | `esclop_restore_backup` keeps the backup. | `deleteBackup: true` is allowed. |
 | `allowRunScripts` | Pipelines with `runScript` or `runShortcut` steps are refused (saving, running, attaching). | They may be saved and run. |
 | `allowSettingsChanges` | Settings, triggers and preset zones stay as they are; replacing a pipeline or deleting one that has triggers is refused. | Agents may change them. |
+| `allowUploads` | `esclop_upload` and pipelines with `upload` steps are refused. | Images, videos, PDFs and audio files (judged after following links) may be uploaded to the person's upload targets; anything else is refused. Anyone with a link can open the file if the bucket is public. The keys stay in the app's Keychain either way. |
 
 An `output` path never lands on a file that exists, or on one file for several sources, unless
 overwriting is allowed; pipeline `copy`, `move` and `rename` steps do not replace existing files
 either. Writing a new pipeline, running pipelines and every read-only tool need no permission. A refusal
 comes back as `notPermitted` naming the switch; agents should tell the person rather than look for
 another way. The app-side request handler implements the same checks. The gate covers
-MCP requests: an agent that can run shell commands can also run the `esclop` command line, which
+MCP requests and trusts the origin a client declares: an agent that can run shell commands can also run the `esclop` command line, which
 acts for the person (origin `cli`) like any other program they run.
 
 ### Questions to the person
@@ -146,11 +169,19 @@ person through the client (MCP elicitation). The question waits 120 seconds
 (`ESCLOP_MCP_ELICIT_TIMEOUT` changes it). If the client cannot ask, or nobody answers, the tool
 fails with `needsInput` and the options, so the agent can ask in the chat and call again.
 
+### Progress
+
+A tool call that carries `_meta.progressToken` gets `notifications/progress` while its files are
+worked on: `progress` counts finished work in files (1.5 is one file done and half of the next),
+`total` is the number of files, `message` names the file. Clients that reset their timeout on
+progress (the MCP spec allows it) then wait for a long video instead of giving up. Without a
+token nothing is sent.
+
 ## Troubleshooting
 
 - **Start with `esclop_status`** (or `esclop status` in a terminal): it says whether the app is
   running, which engine runs in-process, what agents may do and where files live.
-- **"Missing tool: esclop-engine"** (or ffmpeg, gs, gifsicle): the server cannot find a bundled
+- **"Missing tool: esclop-engine"** (or ffmpeg, gifsicle): the server cannot find a bundled
   tool. From a checkout, run `Scripts/build-tools.sh` and `Scripts/build-engine.sh`, or point
   `ESCLOP_BIN` at a folder that contains the tools.
 - **The agent does not see the tools**: run `esclop mcp status`. `installed, other command` means
@@ -166,7 +197,9 @@ fails with `needsInput` and the options, so the agent can ask in the chat and ca
   the replies.
 
 Environment variables, mostly for testing: `ESCLOP_NO_APP=1` never uses the app;
-`ESCLOP_SUPPORT_DIR` moves all of esclop's data (pipelines, recent results, backups);
+`ESCLOP_SUPPORT_DIR` moves esclop's data (pipelines, recent results, backups, logs) to that folder and
+gives it settings of its own (the `dev.esclop.support.<hash>` suite), for the CLI, the MCP server, the
+engine and the app alike. Deleting the folder does not reset those settings;
 `ESCLOP_PIPELINES_DIR` moves only the pipelines; `ESCLOP_MCP_ELICIT_TIMEOUT` sets the question
 timeout in seconds.
 

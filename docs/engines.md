@@ -29,7 +29,7 @@ print(result.output, result.bytesBefore, result.bytesAfter, result.steps)
 | `downscale(_:factor:request:progress:)` | `0 < factor <= 1`. A result that is not smaller throws `alreadySmaller`. |
 | `crop(_:to:request:progress:)` | `CropSize`: width/height (crop to fill), `longEdge`, `aspectRatio` ("16:9", "1.5"), `smart` (Vision saliency picks the focus). PDFs crop their pages' crop box to the aspect ratio without recompressing. |
 | `fit(_:underBytes:request:progress:)` | Lands at or under the size, or throws `.other("Could not fit ...")` with the smallest size reached. A file already under the target is returned untouched. |
-| `stripMetadata(_:request:)` | Lossless where the format allows: images (engine or ImageIO), video/audio (`-c copy -map_metadata -1`), PDF (Ghostscript without downsampling). |
+| `stripMetadata(_:request:)` | Lossless where the format allows: images (engine or ImageIO; HEIC, TIFF and AVIF re-encoded at the highest quality, since ImageIO cannot drop their metadata in place), read back afterwards so the step never claims a strip that did not happen; video/audio (`-c copy -map_metadata:g -1`, audio also `-map_metadata:s:a -1`; chapters kept, and a video's track languages), PDF (`pdf.optimise` at compression 0: no image touched, metadata stripped). |
 | `supports(_:)` | Whether the extension is a kind and format the engines handle. |
 
 Extra operations (pipelines reach them through `PipelineMediaOperations`, conformed in
@@ -58,30 +58,43 @@ app that wants one `EngineClient`).
   `imageAggressiveCompression`, `videoCompression`, ...); the `useAggressiveOptimisation*`
   switches turn normal into aggressive per format.
 - **Metadata** is stripped when `request.stripMetadata` or the `stripMetadata` setting is true
-  (default true). Orientation and colour profile are always kept.
+  (default true). Orientation and colour profile are always kept. Audio keeps its tags (title,
+  artist, album) unless `request.stripMetadata` is true: the setting does not apply to music.
 - **Automatic conversion** (`formatsToConvertToJPEG/PNG/MP4`) applies only to automatic origins:
   `.app`, `.clipboard`, `.dropZone`, `.watchedFolder`, `.hotkey`. CLI, MCP, Finder and Shortcuts
-  keep the format unless asked. Audio's `formatsToConvertToAAC/MP3` apply to every origin.
+  keep the format unless asked. Images with several frames or pages are never converted
+  automatically; asked to become a format that holds one picture, they are left as they are
+  (`EsclopError.leftAsIs`). Multi-page TIFFs keep every page, and become one PDF page each.
+  Audio's `formatsToConvertToAAC/MP3` apply to every origin. With `downscaleRetinaImages` on, an
+  automatic optimise of a still 2x (144 dpi) image with no size of its own halves it.
 - **Already smaller.** A pure optimise or downscale whose output is not smaller throws
   `EsclopError.alreadySmaller` and leaves the file alone. Conversions, crops, speed changes,
   watermarks and loudness changes accept larger output.
-- **Location.** `.inPlace` backs up the original first; with a new extension the converted file
-  replaces the original (`photo.heic` becomes `photo.jpeg`). Same-format results keep the
-  source's extension (`.jpg` stays `.jpg`). `.sameFolder` uses `sameFolderNameTemplate`
-  (`%f-optimised`) and never overwrites. `.temporary` writes under `Paths.temporary/results`.
-  `.path(template)` expands `%f` (name), `%e` (output extension), `%d` (source folder), `~`;
-  a trailing `/` or an existing folder receives `<name>.<ext>`. A template that resolves to the
-  source itself counts as in place (backup, agent permission). Any other existing file about to
-  be overwritten, whatever the location, is backed up first; if that backup fails, nothing is
-  written. Results are staged next to the destination so the final swap never crosses volumes.
+- **Location.** A request whose location came from the settings (`locationFromSettings`: the
+  app's "Optimised … go", or the CLI with neither `-o` nor `--behaviour`) sends a result in
+  another format where `convertedImage/Video/AudioBehaviour` says; an explicit location always
+  wins. `.inPlace` backs up the original first; with a new extension the converted file
+  replaces the original (`photo.heic` becomes `photo.jpg`, or `photo 2.jpg` when an unrelated
+  `photo.jpg` is already there). Same-format results keep the source's extension (`.jpg` stays
+  `.jpg`); a new JPEG is `.jpg`. `.sameFolder` uses `sameFolderNameTemplate` (`%f-optimised`) and
+  never overwrites; with the default template a result in another format keeps the plain name
+  (`photo.png` gives `photo.webp`).
+  `.temporary` writes under `Paths.temporary/results`. `.path(template)` expands `%f` (name), `%e`
+  (output extension), `%d` (source folder), `~`; a trailing `/` or an existing folder receives
+  `<name>.<ext>`; a relative template starts in the source's folder (the CLI anchors `-o` to the
+working directory first). A template naming an extension of another format than the result's
+  (`page.jpg` for a PDF) is refused. A template that resolves to the source itself counts as in
+  place (backup, agent permission). Any other existing file about to be overwritten, whatever the
+  location, is backed up first; if that backup fails, nothing is written. Results are staged next
+  to the destination so the final swap never crosses volumes.
 - **Agents.** A request with `origin == .mcp` that would overwrite its source (`.inPlace`, or a
   template resolving to it) throws `notPermitted` unless `allowOverwriteOriginals` is on. The other agent switches (`allowDeleteBackups`,
-  `allowRunScripts`, `allowSettingsChanges`) are for the MCP server and pipelines to enforce.
+  `allowRunScripts`, `allowSettingsChanges`, `allowUploads`) are for the MCP server and pipelines to enforce.
 - **Results.** `output`, `backup` (the copy in `Paths.backups`), `kind` (of the output: a video
   turned GIF is an image), sizes, `width`/`height`/`duration` when known, and `steps`, a
   readable log ("Resized to 160x90", "Encoded JPEG at quality 85").
-- **Progress.** 0 at the start, 1 at the end, fractions in between from ffmpeg's `-progress`,
-  Ghostscript's page counter and the engine's progress events.
+- **Progress.** 0 at the start, 1 at the end, fractions in between from ffmpeg's `-progress`
+  and the engine's progress events.
 
 ### What runs where
 
@@ -96,7 +109,17 @@ app that wants one `EngineClient`).
 | Video to GIF | ffmpeg frames + `esclop-engine gif.from_frames` (gifski); ffmpeg palette + gifsicle when the engine cannot |
 | Animated GIF to MP4/WebM/MOV | ffmpeg |
 | Audio | ffmpeg: `aac_at` (falls back to `aac`), `libmp3lame` VBR, `libopus`, FLAC, PCM |
-| PDF | Ghostscript `-dSAFER` pdfwrite; PDFKit for crop/uncrop/pages; images become PDFs with PDFKit |
+| PDF | esclop-engine `pdf.optimise` (30 min at most from when a worker starts it; signed, Reader-extended, password-protected and damaged files, encrypted ones over 64 MB, and ones that would need more than 256 MB besides their own size, are left as they are, with the reason as the message); PDFKit for crop/uncrop/pages; images become PDFs with PDFKit |
+
+### PDF memory
+
+`pdf.optimise` keeps what it decodes (parsed objects, font programs, the images being
+recompressed) within about 256 MB besides the file itself, and refuses inputs over 1 GB. The
+file's own streams are held once, but while lopdf loads a file it copies every stream out of the
+input before the input can be dropped, so the peak is about twice the input once the input is
+over roughly 256 MB: 658 MB for a 340.9 MB scanned book, and at most about 2 GB at the 1 GB
+ceiling. Below that it stays under 512 MB (487 MB at most on the 1,576 files of the real
+benchmark corpus). A streaming load and write would remove the copy (`docs/PLAN.md`, Later).
 
 ## Image engine client
 
@@ -113,8 +136,9 @@ by default) and implements `docs/engine-protocol.md`:
   not answer hello within 15 seconds fails the call instead of hanging it.
 - Task cancellation resolves the call with `.cancelled` at once and sends `{"id","op":"cancel"}`.
 - If the child exits, its requests in flight fail; the next call starts a new child and each
-  failed request is retried once. Three crashes within 30 seconds stop restarts for that window
-  (`shutdown()` does not count).
+  failed request is retried once. A request that fails twice tries once more on its own; if that
+  crashes too, it fails alone and its crashes do not count. Three crashes within 30 seconds stop
+  restarts for that window (`shutdown()` does not count).
 - Error codes map to `EsclopError`: `unsupported` → `unsupportedFile`, `not_found` →
   `fileNotFound`, `already_smaller` → `alreadySmaller`, `invalid_params` → `invalidArgument`,
   `cancelled` → `cancelled`, anything else → `toolFailed(tool: "esclop-engine", ...)`.
@@ -123,9 +147,9 @@ Ops and parameters the Swift side sends:
 
 | Op | Params sent | When |
 |---|---|---|
-| `png.optimise` | `lossy`, `quality` [0, max], `speed`, `strip` | PNG output |
+| `png.optimise` | `lossy`, `quality` [0, max], `speed`, `colors` (from compression 80), `strip` | PNG output |
 | `jpeg.optimise` | `quality`, `progressive: true`, `strip` | JPEG to JPEG |
-| `convert` | `format` (png, jpeg, gif, jxl), `quality`, `progressive`, `strip` | other inputs to PNG/JPEG/GIF/JXL |
+| `convert` | `format` (png, jpeg, gif), `quality`, `progressive`, `strip` | other inputs to PNG/JPEG/GIF |
 | `webp.encode` | `quality`, `lossless: false`, `strip` | WebP output |
 | `avif.encode` | `quality`, `speed` (6, or 4 at factor >= 60), `strip` | AVIF output |
 | `crop` | `x`, `y`, `width`, `height` (displayed pixels, orientation applied), `format: "png"` | crops, before encoding |
@@ -145,7 +169,7 @@ both sides.
 | Image | The engine's `fit` op when it lists it. Otherwise `FitSearch`: the normal factor; if too big, factor 100; if that fits, binary search for the gentlest factor that fits; if not, keep factor 70 and binary search the scale from the estimate `sqrt(target / size)`. About ten encodes at most. |
 | Video | Bitrate from the duration (92% of the budget, audio 12% capped at 96 kbit/s, audio dropped when under 80 kbit/s is left), frames scaled down when the budget falls under 0.04 bits per pixel, VideoToolbox with up to three bitrate corrections, then SVT-AV1 the same way. |
 | Audio | The highest allowed bitrate under the budget, then each lower step. Lossless sources go to AAC. |
-| PDF | Ghostscript at each DPI stop from the resolved one down to 48. |
+| PDF | `pdf.optimise` at each DPI stop from the resolved one down to 48. |
 
 ## Settings
 
@@ -170,6 +194,7 @@ Swift code reads typed values: `EsclopSettings.stripMetadata.value` (or `.value(
 | `stripMetadata` | Bool | `true` | general | Strip metadata |
 | `preserveDates` | Bool | `true` | general | Keep file dates |
 | `keepHDR` | Bool | `true` | general | Keep HDR |
+| `presetZones` | [String] | `[]` | interface | Preset zones |
 | `imageCompression` | Int | `30` | images | Image compression |
 | `imageAggressiveCompression` | Int | `64` | images | Aggressive image compression |
 | `useAggressiveOptimisationJPEG` | Bool | `false` | images | Always optimise JPEG aggressively |
@@ -182,6 +207,7 @@ Swift code reads typed values: `EsclopSettings.stripMetadata.value` (or `.value(
 | `downscaleRetinaImages` | Bool | `false` | images | Downscale Retina screenshots |
 | `maxImageSizeMB` | Int | `50` | images | Largest image to optimise automatically |
 | `minImageSizeKB` | Int | `50` | images | Smallest image to optimise automatically |
+| `cropSizes` | [String] | `[]` | images | Saved crop sizes |
 | `videoCompression` | Int | `50` | video | Video compression |
 | `videoAggressiveCompression` | Int | `70` | video | Aggressive video compression |
 | `videoEncoder` | VideoEncoder | `h264_videotoolbox` | video | Video encoder |
@@ -202,7 +228,7 @@ Swift code reads typed values: `EsclopSettings.stripMetadata.value` (or `.value(
 | `maxPDFSizeMB` | Int | `100` | pdf | Largest PDF to optimise automatically |
 | `audioCompression` | Int | `35` | audio | Audio compression |
 | `audioAggressiveCompression` | Int | `65` | audio | Aggressive audio compression |
-| `formatsToConvertToAAC` | [String] | `[aiff, aif, flac]` | audio | Convert to AAC |
+| `formatsToConvertToAAC` | [String] | `[aiff, aif, flac]` | audio | Convert to AAC (`alac` converts Apple Lossless) |
 | `formatsToConvertToMP3` | [String] | `[wav]` | audio | Convert to MP3 |
 | `audioCoverArt` | AudioCoverArt | `.optimise` | audio | Cover art |
 | `normalizeLoudness` | Bool | `false` | audio | Normalise loudness |
@@ -212,10 +238,10 @@ Swift code reads typed values: `EsclopSettings.stripMetadata.value` (or `.value(
 | `optimisedVideoBehaviour` | FileBehaviour | `.inPlace` | output | Optimised videos go |
 | `optimisedPDFBehaviour` | FileBehaviour | `.inPlace` | output | Optimised PDFs go |
 | `optimisedAudioBehaviour` | FileBehaviour | `.inPlace` | output | Optimised audio goes |
-| `convertedImageBehaviour` | FileBehaviour | `.sameFolder` | output | Converted images go |
+| `convertedImageBehaviour` | FileBehaviour | `.inPlace` | output | Converted images go |
 | `convertedVideoBehaviour` | FileBehaviour | `.inPlace` | output | Converted videos go |
 | `convertedAudioBehaviour` | FileBehaviour | `.inPlace` | output | Converted audio goes |
-| `sameFolderNameTemplate` | String | `%f-optimised` | output | Same folder name |
+| `sameFolderNameTemplate` | String | `%f-optimised` | output | File name beside the original |
 | `specificFolderTemplate` | String | `%d/optimised/%f` | output | Specific folder path |
 | `backupRetentionDays` | Int | `7` | backups | Keep backups for |
 | `enableClipboardOptimiser` | Bool | `true` | clipboard | Optimise copied images |
@@ -223,25 +249,39 @@ Swift code reads typed values: `EsclopSettings.stripMetadata.value` (or `.value(
 | `optimisePDFClipboard` | Bool | `false` | clipboard | Optimise copied PDFs |
 | `optimiseAudioClipboard` | Bool | `false` | clipboard | Optimise copied audio |
 | `optimiseImagePathClipboard` | Bool | `false` | clipboard | Optimise copied image paths |
+| `optimiseURLClipboard` | CopiedAddressAction | `.offer` | clipboard | Copied web addresses |
 | `clipboardIgnoredAppBundleIds` | [String] | `[]` | clipboard | Ignored apps |
+| `clipboardRules` | [String] | `[]` | clipboard | Clipboard rules |
 | `autoCopyToClipboard` | Bool | `true` | clipboard | Copy results to the clipboard |
+| `copyDroppedResults` | Bool | `false` | clipboard | Copy results of dropped files |
+| `appendClipboardResults` | Bool | `false` | clipboard | Gather clipboard results |
 | `pauseAutomaticOptimisations` | Bool | `false` | automation | Pause automatic optimisation |
-| `enableAutomaticImageOptimisations` | Bool | `true` | automation | Watch folders for images |
-| `enableAutomaticVideoOptimisations` | Bool | `true` | automation | Watch folders for videos |
-| `enableAutomaticPDFOptimisations` | Bool | `true` | automation | Watch folders for PDFs |
-| `enableAutomaticAudioOptimisations` | Bool | `false` | automation | Watch folders for audio |
-| `imageDirs` | [String] | `[~/Desktop]` | automation | Screenshot folders |
-| `videoDirs` | [String] | `[~/Desktop]` | automation | Recording folders |
-| `pdfDirs` | [String] | `[]` | automation | PDF folders |
-| `audioDirs` | [String] | `[]` | automation | Audio folders |
+| `enableAutomaticImageOptimisations` | Bool | `true` | images | Watch folders for images |
+| `enableAutomaticVideoOptimisations` | Bool | `true` | video | Watch folders for videos |
+| `enableAutomaticPDFOptimisations` | Bool | `true` | pdf | Watch folders for PDFs |
+| `enableAutomaticAudioOptimisations` | Bool | `false` | audio | Watch folders for audio |
+| `imageDirs` | [String] | `[~/Desktop]` | images | Screenshot folders |
+| `videoDirs` | [String] | `[~/Desktop]` | video | Recording folders |
+| `pdfDirs` | [String] | `[]` | pdf | PDF folders |
+| `audioDirs` | [String] | `[]` | audio | Audio folders |
+| `maxImageFileCount` | Int | `4` | images | Most new images at once |
+| `maxVideoFileCount` | Int | `1` | video | Most new videos at once |
+| `maxPDFFileCount` | Int | `2` | pdf | Most new PDFs at once |
+| `maxAudioFileCount` | Int | `2` | audio | Most new audio files at once |
 | `allowOverwriteOriginals` | Bool | `false` | agents | Agents may overwrite originals |
 | `allowDeleteBackups` | Bool | `false` | agents | Agents may delete backups |
 | `allowRunScripts` | Bool | `false` | agents | Agents may run scripts |
 | `allowSettingsChanges` | Bool | `false` | agents | Agents may change settings |
+| `allowUploads` | Bool | `false` | agents | Agents may upload files |
+| `uploadTargets` | [String] | `[]` | uploads | Upload targets |
+| `uploadTarget` | String | `""` | uploads | Upload to |
+| `uploadAutomatically` | [String] | `[]` | uploads | Upload automatically |
+| `checkForUpdatesAutomatically` | Bool | `true` | updates | Check for updates automatically |
+| `installUpdatesAutomatically` | Bool | `false` | updates | Download and install updates automatically |
 
 ## Tools
 
-`Tool` lists the five executables: `esclop-engine`, `ffmpeg`, `ffprobe`, `gs`, `gifsicle`.
+`Tool` lists the four executables: `esclop-engine`, `ffmpeg`, `ffprobe`, `gifsicle`.
 `ToolLocator` searches `$ESCLOP_BIN`, `<app>/Contents/Resources/bin`, a checkout's `Binaries/`
 (from `Scripts/build-tools.sh`) and `engine/target/release/`, then PATH plus `/opt/homebrew/bin`
 and `/usr/local/bin`. A missing tool throws `EsclopError.toolMissing("<name>")`.
@@ -280,5 +320,5 @@ file) or `.empty`. `materialise(_:)` saves image data to files; `write(files:)`,
 `lavfi`). Image tests run against `Tests/FakeEngine/fake-esclop-engine.swift`, compiled once per
 run with `swiftc`: an ImageIO stand-in that speaks the protocol (it writes PNG, JPEG, GIF and
 AVIF, not WebP, which exercises the capability checks). `RealEngineTests` runs when a real
-`esclop-engine` is found. Video, audio and PDF suites are skipped when ffmpeg or Ghostscript
-are missing.
+`esclop-engine` is found. Video and audio suites are skipped when ffmpeg is missing, and the PDF suite when
+`esclop-engine` is.

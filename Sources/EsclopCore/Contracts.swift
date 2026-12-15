@@ -13,8 +13,12 @@ public enum MediaKind: String, Codable, CaseIterable, Sendable {
     case image, video, pdf, audio
 
     public static func of(_ url: URL) -> MediaKind? {
-        guard let type = UTType(filenameExtension: url.pathExtension.lowercased()) else { return nil }
-        return of(type)
+        let ext = url.pathExtension.lowercased()
+        if let type = UTType(filenameExtension: ext), let kind = of(type) { return kind }
+        // A format L'Esclop writes that this macOS has no type for: Opus on macOS 15. Only the
+        // extensions it writes (and Ogg's), not codec names such as .x265 or .avc.
+        guard let format = OutputFormat(name: ext), format.fileExtension == ext || ["ogg", "oga"].contains(ext) else { return nil }
+        return format.kind
     }
 
     public static func of(_ type: UTType) -> MediaKind? {
@@ -33,7 +37,7 @@ public enum OutputFormat: String, Codable, CaseIterable, Sendable {
     // video
     case mp4, mov, webm, mkv, hevc, av1, gifVideo = "gif-video"
     // audio
-    case mp3, aac, m4a, flac, wav, opus
+    case mp3, aac, m4a, flac, wav, opus, aiff
     // documents
     case pdf
 
@@ -41,7 +45,7 @@ public enum OutputFormat: String, Codable, CaseIterable, Sendable {
         switch self {
         case .jpeg, .png, .webp, .avif, .heic, .jxl, .gif, .tiff, .bmp: return .image
         case .mp4, .mov, .webm, .mkv, .hevc, .av1, .gifVideo: return .video
-        case .mp3, .aac, .m4a, .flac, .wav, .opus: return .audio
+        case .mp3, .aac, .m4a, .flac, .wav, .opus, .aiff: return .audio
         case .pdf: return .pdf
         }
     }
@@ -75,6 +79,7 @@ public enum OutputFormat: String, Codable, CaseIterable, Sendable {
         case "qt": self = .mov
         case "ogg", "oga": self = .opus
         case "wave": self = .wav
+        case "aif", "aifc": self = .aiff
         case "gifvideo": self = .gifVideo
         default: return nil
         }
@@ -118,13 +123,35 @@ public struct CropSize: Codable, Hashable, Sendable {
     /// "16:9", "1:1", "4:5"...
     public var aspectRatio: String?
     public var smart: Bool
+    /// A free crop: the region to keep, in pixels of the upright image. `width`, `height` or
+    /// `longEdge` then scale that region; `aspectRatio` and `smart` are ignored.
+    public var rect: CropRect?
 
-    public init(width: Int? = nil, height: Int? = nil, longEdge: Int? = nil, aspectRatio: String? = nil, smart: Bool = false) {
+    public init(
+        width: Int? = nil, height: Int? = nil, longEdge: Int? = nil, aspectRatio: String? = nil, smart: Bool = false,
+        rect: CropRect? = nil
+    ) {
         self.width = width
         self.height = height
         self.longEdge = longEdge
         self.aspectRatio = aspectRatio
         self.smart = smart
+        self.rect = rect
+    }
+}
+
+/// A region of an image in pixels, origin at the top left.
+public struct CropRect: Codable, Hashable, Sendable {
+    public var x: Int
+    public var y: Int
+    public var width: Int
+    public var height: Int
+
+    public init(x: Int, y: Int, width: Int, height: Int) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
     }
 }
 
@@ -156,7 +183,8 @@ public struct OptimisationRequest: Codable, Identifiable, Sendable {
     public var downscale: Double?          // 0.1...1.0
     public var crop: CropSize?
     public var targetBytes: Int?           // "fit under size"
-    public var stripMetadata: Bool
+    /// true removes EXIF, GPS and other metadata, false keeps it, nil follows the setting.
+    public var stripMetadata: Bool?
     public var removeAudio: Bool
     public var playbackSpeed: Double?
     public var videoEncoder: VideoEncoder?
@@ -174,21 +202,29 @@ public struct OptimisationRequest: Codable, Identifiable, Sendable {
     public var loudnessLUFS: Double?
     /// Keep HDR (gain maps, PQ/HLG video) when the output format can carry it. nil follows the settings.
     public var keepHDR: Bool?
+    /// true when `location` is the default where the job came from, not one chosen for this job:
+    /// a result in another format then goes where the "Converted … go" setting for its kind says.
+    /// nil or false keeps `location`.
+    public var locationFromSettings: Bool?
+    /// Also try a PNG without transparency as JPEG and keep the JPEG when it is much smaller.
+    /// nil follows the "adaptive image format" setting.
+    public var adaptiveImageFormat: Bool?
 
     public init(
         id: UUID = UUID(), sources: [URL], origin: RequestOrigin, quality: CompressionQuality = .normal,
         format: OutputFormat? = nil, downscale: Double? = nil, crop: CropSize? = nil, targetBytes: Int? = nil,
-        stripMetadata: Bool = false, removeAudio: Bool = false, playbackSpeed: Double? = nil,
+        stripMetadata: Bool? = nil, removeAudio: Bool = false, playbackSpeed: Double? = nil,
         videoEncoder: VideoEncoder? = nil, pdfDPI: Int? = nil, location: OutputLocation = .inPlace,
         pipeline: String? = nil, showResultUI: Bool = true,
         fpsCap: Double? = nil, videoBitrateKbps: Int? = nil, audioBitrateKbps: Int? = nil,
-        loudnessLUFS: Double? = nil, keepHDR: Bool? = nil
+        loudnessLUFS: Double? = nil, keepHDR: Bool? = nil, adaptiveImageFormat: Bool? = nil
     ) {
         self.fpsCap = fpsCap
         self.videoBitrateKbps = videoBitrateKbps
         self.audioBitrateKbps = audioBitrateKbps
         self.loudnessLUFS = loudnessLUFS
         self.keepHDR = keepHDR
+        self.adaptiveImageFormat = adaptiveImageFormat
         self.id = id
         self.sources = sources
         self.origin = origin
@@ -222,13 +258,23 @@ public struct OptimisationResult: Codable, Identifiable, Sendable {
     public var startedAt: Date
     public var finishedAt: Date
     public var steps: [String]             // human-readable log of what was applied
+    /// Where the file can be fetched after an upload (its public link).
+    public var link: URL?
+    /// Where the request came from (a copied image, a dropped file, a watched folder, an agent),
+    /// as the app and the CLI record it in the shared log; nil in lines written before 0.2.
+    public var origin: RequestOrigin?
+    /// The request that made it: every file of a multi-file job shares it, while `id` is this
+    /// result's own. Nil in lines written before 0.2, where `id` was the request's.
+    public var requestID: UUID?
 
     public init(
         id: UUID = UUID(), source: URL, output: URL, backup: URL? = nil, kind: MediaKind,
         bytesBefore: Int, bytesAfter: Int, width: Int? = nil, height: Int? = nil, duration: TimeInterval? = nil,
-        startedAt: Date, finishedAt: Date, steps: [String] = []
+        startedAt: Date, finishedAt: Date, steps: [String] = [], link: URL? = nil, origin: RequestOrigin? = nil,
+        requestID: UUID? = nil
     ) {
         self.id = id
+        self.requestID = requestID
         self.source = source
         self.output = output
         self.backup = backup
@@ -241,6 +287,8 @@ public struct OptimisationResult: Codable, Identifiable, Sendable {
         self.startedAt = startedAt
         self.finishedAt = finishedAt
         self.steps = steps
+        self.link = link
+        self.origin = origin
     }
 
     public var savedBytes: Int { bytesBefore - bytesAfter }
@@ -255,12 +303,52 @@ public enum EsclopError: Error, Codable, Equatable, Sendable, CustomStringConver
     case toolMissing(String)
     case toolFailed(tool: String, exitCode: Int32, stderr: String)
     case alreadySmaller
+    /// Unchanged, as `alreadySmaller`, and its metadata stays: with strip on, removing it would
+    /// have made the file larger (a picture ImageIO must re-encode). Its code is `alreadySmaller`.
+    case metadataKept
     case cancelled
     case notPermitted(String)
     case invalidPipeline(String)
     case invalidArgument(String)
     case appNotRunning
+    /// A file of a kind L'Esclop handles that cannot be read: damaged, cut short or mislabelled.
+    /// The tool's own output goes to the log, not into this message.
+    case unreadable(kind: MediaKind)
+    /// The file is left as it is, for the reason given: one sentence for people, from the engine
+    /// ("Signed PDFs are left as they are, so their signatures stay valid."), shown as it is or
+    /// translated.
+    case leftAsIs(String)
+    /// The result had a backup, but it is gone: removed by retention after `afterDays` days, or
+    /// some other way when that is nil. `file` is the source path the backup was of.
+    case backupRemoved(file: String, afterDays: Int?)
+    /// A fit found nothing under `underBytes`: `smallest` is the smallest attempt, nil when no
+    /// attempt came out smaller than the original.
+    case cannotFit(underBytes: Int, smallest: Int?)
+    /// The output format keeps every bit (FLAC, WAV…), so it has no size to aim at.
+    // ponytail: like `leftAsIs` and `backupRemoved` before them, these two (and `metadataKept`) are new on the wire: an
+    // `esclop mcp` process older than the app cannot decode a report that carries one. The app,
+    // CLI and MCP server ship in one bundle. Trigger: a stale process seen failing on it; then
+    // encode them as `.other` / `.invalidArgument`.
+    case losslessCannotFit(format: String)
     case other(String)
+
+    /// Nothing changed: already as small as it gets, or its metadata kept.
+    public var isUnchanged: Bool { self == .alreadySmaller || self == .metadataKept }
+
+    /// A file macOS or its permissions keep L'Esclop from reading (another app's container, a
+    /// private folder, another user's file), as `notPermitted`: not "damaged". The card names
+    /// the file.
+    public static let noReadPermission = "L’Esclop has no permission to read this file."
+
+    /// "This file isn’t a video L'Esclop can read. It may be damaged."
+    public static func unreadableMessage(_ kind: MediaKind) -> String {
+        switch kind {
+        case .image: return "This file isn’t an image L’Esclop can read. It may be damaged."
+        case .video: return "This file isn’t a video L’Esclop can read. It may be damaged."
+        case .pdf: return "This file isn’t a PDF L’Esclop can read. It may be damaged."
+        case .audio: return "This file isn’t audio L’Esclop can read. It may be damaged."
+        }
+    }
 
     public var description: String {
         switch self {
@@ -269,11 +357,20 @@ public enum EsclopError: Error, Codable, Equatable, Sendable, CustomStringConver
         case let .toolMissing(t): return "Missing tool: \(t)"
         case let .toolFailed(tool, code, stderr): return "\(tool) failed (\(code)): \(stderr)"
         case .alreadySmaller: return "The file is already as small as it gets"
+        case .metadataKept: return "Metadata kept (removing it would make the file larger)"
         case .cancelled: return "Cancelled"
         case let .notPermitted(why): return "Not permitted: \(why)"
         case let .invalidPipeline(why): return "Invalid pipeline: \(why)"
         case let .invalidArgument(why): return "Invalid argument: \(why)"
         case .appNotRunning: return "The esclop app is not running"
+        case let .unreadable(kind): return Self.unreadableMessage(kind)
+        case let .leftAsIs(reason): return reason
+        case let .backupRemoved(file, days?): return "The backup of \(file) was removed after \(days) \(days == 1 ? "day" : "days") (Settings → Advanced → Backups)"
+        case let .backupRemoved(file, nil): return "The backup of \(file) is no longer there"
+        case let .cannotFit(target, smallest):
+            let size = { (bytes: Int) in ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
+            return "Could not fit under \(size(target)); the smallest attempt was \(smallest.map(size) ?? "nothing smaller than the original")"
+        case let .losslessCannotFit(format): return "\(format) is lossless and cannot be fitted to a size"
         case let .other(msg): return msg
         }
     }

@@ -351,7 +351,7 @@ extension PipelineLanguage {
         case let .targetSize(bytes, location):
             return "shrink it until it is under \(ByteSize.format(bytes))" + where_(location)
         case .stripExif:
-            return "remove its EXIF and GPS metadata"
+            return "remove its metadata"
         case let .watermark(image, position, opacity, scale, location):
             var s = "place the watermark \(template(image)) at the \(words(position.rawValue)), \(percent(scale)) of the width"
             if opacity < 1 { s += ", \(percent(opacity)) opaque" }
@@ -406,6 +406,8 @@ extension PipelineLanguage {
             return "put it on the \(app.capitalized) shelf"
         case let .uploadWith(app):
             return "upload it with \(app.capitalized)"
+        case let .upload(target):
+            return "upload it to \(target.map { "“\($0)”" } ?? "the default upload target") and copy the link"
         case let .openWith(app):
             return "open it in \(app)"
         }

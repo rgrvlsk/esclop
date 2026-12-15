@@ -145,6 +145,10 @@ pub struct Carry {
     pub icc: Option<Vec<u8>>,
     /// TIFF payload.
     pub exif: Option<Vec<u8>>,
+    /// XMP packet. ponytail: a packet over a JPEG marker (65,504 bytes, no extended XMP), a
+    /// compressed PNG `iTXt` and the rav1e AVIF build drop it without a step; split it into
+    /// extended XMP or add a step if large packets turn up.
+    pub xmp: Option<Vec<u8>>,
 }
 
 /// What to carry from `meta`. `upright` says the pixels were already rotated to the EXIF
@@ -152,19 +156,29 @@ pub struct Carry {
 pub fn carry(meta: &SourceMeta, out: &OutputParams, upright: bool) -> Carry {
     let keep = out.keep_list();
     let icc = if !out.strip || keep.contains(&Keep::Icc) { meta.icc.clone() } else { None };
-    let exif = if !out.strip {
-        meta.exif.clone().map(|mut e| {
+    let exif = match &meta.exif {
+        Some(e) if !out.strip => {
+            let mut e = e.clone();
             if upright {
                 meta::exif_set_orientation(&mut e, 1);
             }
-            e
-        })
-    } else if keep.contains(&Keep::Orientation) && !upright && meta.orientation != 1 {
-        Some(meta::minimal_exif(meta.orientation))
-    } else {
-        None
+            // ponytail: a kept EXIF without XResolution does not get the PNG's or JFIF density;
+            // rebuild it with `kept_exif`'s entries if such sources lose their dpi.
+            Some(e)
+        }
+        _ => {
+            let orientation = (out.strip && keep.contains(&Keep::Orientation) && !upright).then_some(meta.orientation);
+            meta::kept_exif(meta.exif.as_deref(), orientation, keep.contains(&Keep::Icc), meta.density)
+        }
     };
-    Carry { icc, exif }
+    // XMP may repeat the orientation (tiff:Orientation): upright pixels get 1 there too, so no
+    // viewer turns them twice. A packet it cannot rewrite goes.
+    let xmp = meta
+        .xmp
+        .clone()
+        .filter(|_| !out.strip)
+        .and_then(|mut x| (!upright || meta.orientation == 1 || meta::xmp_set_orientation(&mut x, 1)).then_some(x));
+    Carry { icc, exif, xmp }
 }
 
 /// Default output format for a decoded input.
@@ -187,6 +201,9 @@ pub fn encode_content(content: &Content, fmt: Format, p: &EncodeParams, carry: &
             if let Some(x) = &carry.exif {
                 markers.push((meta::APP1, meta::exif_app1(x)));
             }
+            if let Some(x) = &carry.xmp {
+                markers.push((meta::APP1, [meta::XMP_ID, x].concat()));
+            }
             if let Some(icc) = &carry.icc {
                 markers.extend(meta::icc_app2(icc).into_iter().map(|d| (meta::APP2, d)));
             }
@@ -194,6 +211,7 @@ pub fn encode_content(content: &Content, fmt: Format, p: &EncodeParams, carry: &
                 quality,
                 progressive: p.progressive.unwrap_or(true),
                 fast_scans: p.jpeg_fast_scans,
+                chroma_full: false,
                 markers: &markers,
             };
             let still = content.first_frame();
@@ -210,7 +228,8 @@ pub fn encode_content(content: &Content, fmt: Format, p: &EncodeParams, carry: &
         }
         Format::Png => {
             let img = content.first_frame();
-            let chunks: Vec<([u8; 4], Vec<u8>)> = carry.exif.iter().map(|x| (*b"eXIf", x.clone())).collect();
+            let mut chunks: Vec<([u8; 4], Vec<u8>)> = carry.exif.iter().map(|x| (*b"eXIf", x.clone())).collect();
+            chunks.extend(carry.xmp.iter().map(|x| (*b"iTXt", [meta::PNG_XMP_PREFIX, x].concat())));
             let level = quality::png_level(f);
             if p.lossy.unwrap_or(true) {
                 let (_, target) = quality::png_quality(f);
@@ -237,9 +256,21 @@ pub fn encode_content(content: &Content, fmt: Format, p: &EncodeParams, carry: &
             e.bytes = match content {
                 Content::Anim(a) => {
                     e.frames = a.frames.len() as u32;
-                    codec::webp::encode_animation(a, &o, carry.icc.as_deref(), carry.exif.as_deref())?
+                    codec::webp::encode_animation(
+                        a,
+                        &o,
+                        carry.icc.as_deref(),
+                        carry.exif.as_deref(),
+                        carry.xmp.as_deref(),
+                    )?
                 }
-                Content::Still(img) => codec::webp::encode_still(img, &o, carry.icc.as_deref(), carry.exif.as_deref())?,
+                Content::Still(img) => codec::webp::encode_still(
+                    img,
+                    &o,
+                    carry.icc.as_deref(),
+                    carry.exif.as_deref(),
+                    carry.xmp.as_deref(),
+                )?,
             };
             e.quality = (!lossless).then_some(quality);
             e.lossy = !lossless;
@@ -250,7 +281,13 @@ pub fn encode_content(content: &Content, fmt: Format, p: &EncodeParams, carry: &
             })?;
             let quality = q.unwrap_or_else(|| quality::avif_quality(f));
             let o = AvifOptions { quality, alpha_quality: quality, speed: p.speed.unwrap_or(6).clamp(1, 10) };
-            e.bytes = codec.encode(&content.first_frame(), &o, carry.icc.as_deref(), carry.exif.as_deref())?;
+            e.bytes = codec.encode(
+                &content.first_frame(),
+                &o,
+                carry.icc.as_deref(),
+                carry.exif.as_deref(),
+                carry.xmp.as_deref(),
+            )?;
             e.quality = Some(quality);
             e.lossy = true;
         }

@@ -76,6 +76,22 @@ final class EventLog: @unchecked Sendable {
     var kinds: [String] { lock.lock(); defer { lock.unlock() }; return events }
 }
 
+/// IPC and MCP place files by the engines' rule (one owner): in place never replaces an
+/// unrelated sibling, and the agent gate checks the file the engine will write.
+@Suite struct OutputPlanning {
+    @Test func plansLikeTheEngines() throws {
+        let temp = TempDir()
+        let png = temp.file("IMG.png")
+        try Data("unrelated".utf8).write(to: temp.url.appendingPathComponent("IMG.jpg"))
+        let inPlace = try OutputPlanner.destination(for: png, location: .inPlace, suffix: "x", extension: "jpg")
+        #expect(inPlace.lastPathComponent == "IMG 2.jpg")
+        #expect(try OutputPlanner.destination(for: png, location: .inPlace, suffix: "x") == png)
+        let planned = OutputPlanner.plannedFile(for: png, location: .path("out/"), operation: .convert(.webp))
+        #expect(planned == OutputLocation.path("out/").destination(for: png, extension: "webp"))
+        #expect(planned?.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL == png.deletingLastPathComponent().standardizedFileURL)
+    }
+}
+
 @Suite struct PDFTools {
     @Test func cropSetsTheCropBoxAndUncropRestoresIt() async throws {
         let temp = TempDir()
@@ -99,6 +115,7 @@ final class EventLog: @unchecked Sendable {
         let restored = await executor.run(OptimisationJob(request: request, operation: .uncropPDF))
         #expect(restored.results.first?.output == output)
         #expect(restored.results.first?.backup != nil, "in place keeps a backup")
+        #expect(BackupStore(root: temp.url.appendingPathComponent("backups")).entries().count == 1, "with its manifest, so retention prunes it")
         let back = try #require(PDFDocument(url: output))
         #expect(back.page(at: 0)!.bounds(for: .cropBox) == CGRect(x: 0, y: 0, width: 600, height: 600))
     }
@@ -110,15 +127,18 @@ final class EventLog: @unchecked Sendable {
         #expect(abs(rect.minY + 100) < 0.01)
     }
 
-    @Test func exportsPages() throws {
+    @Test func signedPDFsAreNotCroppedOrUncropped() async throws {
         let temp = TempDir()
-        let pdf = temp.pdf("doc.pdf", pages: [CGSize(width: 100, height: 200), CGSize(width: 100, height: 200), CGSize(width: 100, height: 200)])
-        let written = try PDFPageTools().exportPages(pdf, pages: [1, 3], format: .png, dpi: 144, into: temp.url.appendingPathComponent("pages"))
-        #expect(written.map(\.lastPathComponent) == ["doc-1.png", "doc-3.png"])
-        let image = try #require(CGImageSourceCreateWithURL(written[0] as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
-        #expect(image.width == 200)
-        #expect(image.height == 400)
-        #expect(throws: EsclopError.self) { try PDFPageTools().exportPages(pdf, pages: [9], format: .png, dpi: 72, into: temp.url) }
+        let pdf = temp.url.appendingPathComponent("contract.pdf")
+        try signedPDF(at: pdf)
+        let before = try Data(contentsOf: pdf)
+        let executor = JobExecutor(engine: FakeEngine(), backups: temp.url.appendingPathComponent("backups"))
+        for operation in [JobOperation.cropPDF(PDFCropSpec(aspectRatio: 0.75)), .uncropPDF] {
+            let report = await executor.run(OptimisationJob(request: OptimisationRequest(sources: [pdf], origin: .cli, location: .inPlace), operation: operation))
+            #expect(report.failures.first?.error.description == PDFSignature.reason, "\(operation)")
+        }
+        #expect(try Data(contentsOf: pdf) == before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.path).filter { $0 != "backups" } == ["contract.pdf"])
     }
 
     @Test func notAPDF() async {
@@ -200,7 +220,8 @@ final class EventLog: @unchecked Sendable {
             Issue.record("expected a refusal")
         } catch let EsclopError.notPermitted(message) {
             #expect(message.contains("allowOverwriteOriginals"))
-            #expect(message.contains("Settings → MCP"))
+            #expect(message.contains("Settings → Agents"))
+            #expect(message.contains("esclop://settings/agents/allowOverwriteOriginals"), "a link the person can click")
         } catch {
             Issue.record("wrong error \(error)")
         }
@@ -256,6 +277,49 @@ final class EventLog: @unchecked Sendable {
         #expect(PathInput.expand([temp.url], recursive: true, extensions: ["jpg"]) == [b.standardizedFileURL])
     }
 
+    /// Y2: a link given by name is optimised as the file it points at, relative or absolute.
+    @Test func aLinkExpandsToItsTarget() throws {
+        let temp = TempDir()
+        let photo = temp.file("photos/photo.png")
+        let relative = temp.url.appendingPathComponent("photos/relative.png")
+        let absolute = temp.url.appendingPathComponent("absolute.png")
+        try FileManager.default.createSymbolicLink(atPath: relative.path, withDestinationPath: "photo.png")
+        try FileManager.default.createSymbolicLink(atPath: absolute.path, withDestinationPath: photo.path)
+        let real = photo.resolvingSymlinksInPath().path
+        #expect(PathInput.expand([relative, absolute, photo], recursive: false).map { $0.resolvingSymlinksInPath().path } == [real, real, real])
+        #expect(PathInput.expand([relative, absolute], recursive: false).allSatisfy { $0.lastPathComponent == "photo.png" })
+    }
+
+    /// V1: a link whose target's name says no kind (`store/abc123`) stays a link,
+    /// and a job refuses it in one sentence instead of writing a new file beside the target. A
+    /// folder holding only links says so (they are not followed inside folders).
+    @Test func aLinkToAFileWithoutItsKindIsRefused() async throws {
+        let temp = TempDir()
+        _ = temp.file("store/abc123")
+        _ = temp.file("store/other.jpeg")
+        let unnamed = temp.url.appendingPathComponent("photo.png"), named = temp.url.appendingPathComponent("named.png")
+        try FileManager.default.createSymbolicLink(atPath: unnamed.path, withDestinationPath: "store/abc123")
+        try FileManager.default.createSymbolicLink(atPath: named.path, withDestinationPath: "store/other.jpeg")
+        #expect(PathInput.expand([unnamed], recursive: false) == [unnamed])
+        #expect(PathInput.expand([named], recursive: false).map(\.lastPathComponent) == ["other.jpeg"], "a named target, other name: the target")
+        let current = temp.url.appendingPathComponent("current")
+        try FileManager.default.createSymbolicLink(atPath: current.path, withDestinationPath: "store/other.jpeg")
+        #expect(PathInput.resolvingLink(current).lastPathComponent == "other.jpeg", "a link without an extension to a named file")
+        let report = await JobExecutor(engine: FakeEngine()).run(
+            OptimisationJob(request: OptimisationRequest(sources: [unnamed], origin: .cli), operation: .optimise)
+        )
+        #expect(report.results.isEmpty)
+        #expect(report.failures.map(\.error) == [.leftAsIs(PathInput.unnamedLink)])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.appendingPathComponent("store").path).sorted() == ["abc123", "other.jpeg"])
+
+        let links = temp.url.appendingPathComponent("links")
+        try FileManager.default.createDirectory(at: links, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: links.appendingPathComponent("a.png").path, withDestinationPath: "../store/other.jpeg")
+        #expect(PathInput.holdsOnlyLinks(links))
+        #expect(!PathInput.holdsOnlyLinks(temp.url.appendingPathComponent("store")))
+        #expect(PathInput.onlyLinks(links) == "links holds only links, and links inside a folder are not followed: give the links or their files by name")
+    }
+
     @Test func settingValues() throws {
         let bool = AgentPermission.allowRunScripts.descriptor
         #expect(try bool.parse("on") == .bool(true))
@@ -270,9 +334,9 @@ final class EventLog: @unchecked Sendable {
     }
 
     @Test func registryProviderUsesTheRegistry() throws {
-        let suite = "dev.esclop.tests.\(UUID().uuidString)"
-        defer { UserDefaults().removePersistentDomain(forName: suite) }
-        let provider = RegistrySettingsProvider(store: SettingsStore(suiteName: suite))
+        let store = SettingsStore(suiteName: "dev.esclop.tests.\(UUID().uuidString)")
+        defer { store.removeAll() }
+        let provider = RegistrySettingsProvider(store: store)
         #expect(!provider.isAllowed(.allowSettingsChanges))
         #expect(try provider.setValue("true", forKey: "allowSettingsChanges") == .bool(true))
         #expect(provider.isAllowed(.allowSettingsChanges))
@@ -299,12 +363,141 @@ final class EventLog: @unchecked Sendable {
 
     @Test func resultsLogDeduplicatesAndOrders() {
         let temp = TempDir()
-        let log = ResultsLog(url: temp.url.appendingPathComponent("r.jsonl"), keep: 3)
+        let log = ResultsLog(url: temp.url.appendingPathComponent("r.jsonl"), keep: 3, trimEvery: 1)
         let first = sampleResult("1.png"), second = sampleResult("2.png")
         log.append([first, second])
         log.append([first])
         #expect(log.recent(limit: 10).map(\.id) == [first.id, second.id])
         log.append((0 ..< 10).map { sampleResult("\($0).png") })
         #expect(log.recent(limit: 100).count <= 6)
+    }
+
+    /// Recent's Clear: no file name or path is left anywhere in the log, the CLI and MCP list
+    /// nothing, and the saving still counts.
+    @Test func clearingLeavesNoNameOrPathAndKeepsTheSaving() throws {
+        let temp = TempDir()
+        let url = temp.url.appendingPathComponent("r.jsonl")
+        let log = ResultsLog(url: url)
+        log.append([sampleResult("Holiday in Mallorca.png"), sampleResult("Secret plans.png")])
+        let sizes = log.savings().map(\.bytesBefore)
+        try log.redactAll()
+        let text = try String(contentsOf: url, encoding: .utf8)
+        for word in ["Holiday", "Mallorca", "Secret", "/tmp", "out-", "backup", ".png", "pngquant", "oxipng"] {
+            #expect(!text.contains(word), "\(word) is still in the log")
+        }
+        #expect(log.recent(limit: 10).isEmpty, "the CLI and MCP list nothing")
+        #expect(log.savings().map(\.bytesBefore) == sizes && log.savings().allSatisfy { $0.redacted == true }, "the saving stays")
+        log.append([sampleResult("new.png")])
+        #expect(log.recent(limit: 10).map(\.output.lastPathComponent) == ["out-new.png"], "what comes after is listed again")
+    }
+
+    @Test func theTrimKeepsTheLastEightDays() {
+        let temp = TempDir()
+        let log = ResultsLog(url: temp.url.appendingPathComponent("r.jsonl"), keep: 3, trimEvery: 1)
+        var fresh = (0 ..< 8).map { sampleResult("\($0).png") }
+        for index in fresh.indices { fresh[index].finishedAt = Date().addingTimeInterval(-Double(index) * 3600) }
+        // The log is in the order results finish: the old ones first.
+        log.append((0 ..< 8).map { sampleResult("old-\($0).png") })
+        log.append(fresh.reversed())
+        #expect(Set(log.savings().map(\.id)).isSuperset(of: fresh.map(\.id)), "the week's results stay for its saving")
+        #expect(log.savings().count < 16, "old ones beyond the last three go")
+
+        // All from this week: nothing can go, and the file is not rewritten on each append.
+        let week = ResultsLog(url: temp.url.appendingPathComponent("w.jsonl"), keep: 2, trimEvery: 1)
+        week.append(Array(fresh.prefix(5)))
+        let written = try? FileManager.default.attributesOfItem(atPath: week.url.path)[.systemFileNumber] as? Int
+        week.append([fresh[5]])
+        #expect(week.savings().count == 6)
+        #expect((try? FileManager.default.attributesOfItem(atPath: week.url.path)[.systemFileNumber] as? Int) == written, "appended in place, not replaced")
+    }
+    /// The trim reads the whole log: it runs on the first append in a process and then every
+    /// `trimEvery` appends, not on each one.
+    @Test func theTrimRunsOnASchedule() {
+        let temp = TempDir()
+        let log = ResultsLog(url: temp.url.appendingPathComponent("r.jsonl"), keep: 1, trimEvery: 3)
+        func old(_ name: String) -> OptimisationResult { var result = sampleResult(name); result.finishedAt = .distantPast; return result }
+        log.append((0 ..< 10).map { old("\($0).png") })
+        #expect(log.savings().count == 1, "the first append trims")
+        log.append([old("a.png")])
+        log.append([old("b.png")])
+        #expect(log.savings().count == 3, "the next ones only append")
+        log.append([old("c.png")])
+        #expect(log.savings().count == 1, "the third one trims again")
+    }
+
+    /// A log too small to need a trim is not read for one: each CLI run appends once, and would
+    /// otherwise read the whole log every time.
+    @Test func aSmallLogIsNotReadForATrim() throws {
+        let temp = TempDir()
+        let url = temp.url.appendingPathComponent("r.jsonl")
+        // Thirty lines shorter than any real one: under the bound, though more than `keep * 2`.
+        let tiny = Data(String(repeating: "{}\n", count: 30).utf8)
+        try tiny.write(to: url)
+        ResultsLog(url: url, keep: 10, trimEvery: 1).append([sampleResult()])
+        #expect(try Data(contentsOf: url).prefix(tiny.count) == tiny, "left as it was")
+    }
+
+    /// A restored result, or one a re-run replaced, stops counting and leaves `recent`; it stays
+    /// withdrawn after a clear.
+    @Test func aWithdrawnResultNoLongerCountsOrLists() throws {
+        let temp = TempDir()
+        let log = ResultsLog(url: temp.url.appendingPathComponent("r.jsonl"))
+        let first = sampleResult("a.png"), second = sampleResult("b.png")
+        log.append([first, second])
+        log.append([], withdrawing: [first])
+        #expect(log.recent(limit: 10).map(\.id) == [second.id])
+        #expect(log.savings().map(\.id) == [second.id])
+        log.append([first])
+        #expect(log.savings().map(\.id) == [second.id], "a batch that writes its results again at its end does not revive it")
+        try log.redactAll()
+        #expect(log.savings().map(\.id) == [second.id])
+    }
+
+    /// Lines carry where the request came from; lines written before 0.2 have no origin and
+    /// still read.
+    @Test func theOriginIsKeptAndOldLinesStillRead() throws {
+        let temp = TempDir()
+        let url = temp.url.appendingPathComponent("r.jsonl")
+        let log = ResultsLog(url: url)
+        var copied = sampleResult("copied.png")
+        copied.origin = .clipboard
+        log.append([copied])
+        var old = try JSONSerialization.jsonObject(with: JSONCoding.wireEncoder().encode(sampleResult("old.png"))) as! [String: Any]
+        old["origin"] = nil
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: JSONSerialization.data(withJSONObject: old) + Data([0x0A]))
+        try handle.close()
+        #expect(log.recent(limit: 10).map(\.origin) == [nil, .clipboard])
+    }
+
+    /// Clear does not report success while the names are still on disk.
+    @Test func clearFailsWhenTheLogCannotBeRead() throws {
+        let temp = TempDir()
+        let url = temp.url.appendingPathComponent("r.jsonl")
+        let log = ResultsLog(url: url)
+        log.append([sampleResult("Secret.png")])
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
+        #expect(throws: (any Error).self) { try log.redactAll() }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        #expect(try String(contentsOf: url, encoding: .utf8).contains("Secret"))
+        try FileManager.default.removeItem(at: url)
+        try log.redactAll()
+    }
+
+    /// Without the lock, nothing writes or clears the log.
+    @Test func nothingChangesWithoutTheLock() throws {
+        let temp = TempDir()
+        let url = temp.url.appendingPathComponent("r.jsonl")
+        let log = ResultsLog(url: url)
+        log.append([sampleResult("a.png")])
+        let before = try Data(contentsOf: url)
+        try FileManager.default.createDirectory(atPath: url.path + ".lock.tmp", withIntermediateDirectories: true)
+        try FileManager.default.removeItem(atPath: url.path + ".lock")
+        try FileManager.default.moveItem(atPath: url.path + ".lock.tmp", toPath: url.path + ".lock")
+        log.append([sampleResult("b.png")])
+        #expect(throws: (any Error).self) { try log.redactAll() }
+        #expect(try Data(contentsOf: url) == before)
     }
 }

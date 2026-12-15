@@ -111,12 +111,15 @@ public struct AppClient: Sendable {
         if isAppRunning { throw EsclopError.other("The L'Esclop app is still running \(Int(timeout)) s after being asked to quit") }
     }
 
+    /// Tells the app it was opened for the CLI or an agent, not by the person: it shows nothing.
+    public static let backgroundLaunch = "--background"
+
     /// Opens the app in the background and waits until it listens.
     public func launchApp(timeout: TimeInterval = 15) async throws {
         if isAppRunning { return }
         let open = Process()
         open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        open.arguments = ["-g", "-b", bundleIdentifier]
+        open.arguments = ["-g", "-b", bundleIdentifier, "--args", Self.backgroundLaunch]
         open.standardOutput = FileHandle.nullDevice
         open.standardError = FileHandle.nullDevice
         open.standardInput = FileHandle.nullDevice
@@ -141,6 +144,7 @@ public struct AppClient: Sendable {
         case timedOut
     }
 
+    /// Sendable by hand: `value` is behind `lock`.
     private final class Flag: @unchecked Sendable {
         private let lock = NSLock()
         private var value = false
@@ -161,6 +165,12 @@ public struct AppClient: Sendable {
             if let envelope = try? IPCEnvelope<AppEvent>.decode(data), envelope.id == id {
                 heard.set()
                 continuation.yield(.event(envelope.body))
+            } else if let header = try? JSONCoding.wireDecoder().decode(IPCHeader.self, from: data), header.id == id,
+                      header.version != IPCProtocol.version {
+                // An app of another version answered: say so, instead of waiting for a reply
+                // this client cannot read.
+                heard.set()
+                continuation.yield(.event(.refused(IPCProtocol.mismatch(header.version))))
             }
         }
         defer {

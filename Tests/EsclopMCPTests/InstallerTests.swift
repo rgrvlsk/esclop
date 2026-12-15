@@ -128,11 +128,170 @@ import Testing
         return try JSONCDocument(temp.read(relative(agent.configPaths[0]))).value(at: agent.container + ["esclop"])
     }
 
+    /// Disconnect undoes Connect: a file Connect created, untouched since, goes away; one the
+    /// person edited, or that existed before, keeps everything but the esclop entry (UI check, N7).
+    @Test func disconnectRemovesOnlyAFileConnectCreated() throws {
+        let temp = TempDir()
+        let installer = installer(temp)
+        let agent = try #require(AgentCatalog.agent("cursor"))
+        let config = temp.url.appendingPathComponent(".cursor/mcp.json")
+        let fm = FileManager.default
+
+        try installer.install(agent, command: Self.command)
+        #expect(fm.fileExists(atPath: config.path), "Connect created it")
+        let plan = try #require(try installer.planUninstall(agent))
+        #expect(plan.removesFile)
+        #expect(plan.diff().allSatisfy { $0.kind != .added }, "the preview shows every line going")
+        try installer.apply(plan)
+        #expect(!fm.fileExists(atPath: config.path), "no empty { \"mcpServers\": { } } left behind")
+        #expect(try String(contentsOf: try #require(plan.backup), encoding: .utf8) == plan.before, "its last version is kept")
+
+        // Created by Connect, then edited: only the esclop entry goes.
+        try installer.install(agent, command: Self.command)
+        var edited = try String(contentsOf: config, encoding: .utf8)
+        edited = edited.replacingOccurrences(of: "\"mcpServers\": {", with: "\"mcpServers\": {\n    \"other\": { \"command\": \"x\" },")
+        try edited.write(to: config, atomically: true, encoding: .utf8)
+        let partial = try #require(try installer.planUninstall(agent))
+        #expect(!partial.removesFile)
+        try installer.apply(partial)
+        let left = try String(contentsOf: config, encoding: .utf8)
+        #expect(left.contains("\"other\"") && !left.contains("\"esclop\""))
+
+        // There before Connect: the file stays.
+        try installer.install(agent, command: Self.command)
+        let again = try #require(try installer.planUninstall(agent))
+        #expect(!again.removesFile)
+        try installer.apply(again)
+        #expect(fm.fileExists(atPath: config.path))
+    }
+
+    @Test func previewIsExactlyWhatIsWritten() throws {
+        let temp = TempDir()
+        let installer = installer(temp)
+        let agent = try #require(AgentCatalog.agent("cursor"))
+        let config = temp.url.appendingPathComponent(".cursor/mcp.json")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let original = "{\n  \"mcpServers\": {\n    \"other\": { \"command\": \"x\" }\n  }\n}\n"
+        try original.write(to: config, atomically: true, encoding: .utf8)
+        let change = try installer.planInstall(agent, command: Self.command)
+        #expect(try String(contentsOf: config, encoding: .utf8) == original, "planning writes nothing")
+        #expect(change.before == original)
+        #expect(change.shownPath == "~/.cursor/mcp.json")
+        let diff = change.diff()
+        #expect(diff.contains { $0.kind == .added && $0.text.contains("\"esclop\"") })
+        #expect(change.after.contains("\"other\": { \"command\": \"x\" }"), "other servers stay")
+        try installer.apply(change)
+        #expect(try String(contentsOf: config, encoding: .utf8) == change.after)
+        let backup = try #require(change.backup)
+        #expect(try String(contentsOf: backup, encoding: .utf8) == original, "the previous version is kept")
+    }
+
+    @Test func aFileChangedAfterThePreviewIsLeftAlone() throws {
+        let temp = TempDir()
+        let installer = installer(temp)
+        let agent = try #require(AgentCatalog.agent("gemini"))
+        let change = try installer.planInstall(agent, command: Self.command)
+        #expect(!change.fileExists)
+        let config = temp.url.appendingPathComponent(".gemini/settings.json")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{\"theme\": \"dark\"}\n".write(to: config, atomically: true, encoding: .utf8)
+        #expect(throws: ConfigLayoutError.self) { try installer.apply(change) }
+        #expect(try String(contentsOf: config, encoding: .utf8) == "{\"theme\": \"dark\"}\n")
+    }
+
+    @Test func aChangeAimedAtAnotherFileWritesNothing() throws {
+        let temp = TempDir()
+        let installer = installer(temp)
+        let agent = try #require(AgentCatalog.agent("cursor"))
+        let planned = try installer.planInstall(agent, command: Self.command)
+        let elsewhere = temp.url.appendingPathComponent("Documents/notes.json")
+        var redirected = planned
+        redirected.file = elsewhere
+        redirected.shownPath = "~/Documents/notes.json"
+        #expect(throws: ConfigLayoutError.self) { try installer.apply(redirected) }
+        #expect(!FileManager.default.fileExists(atPath: elsewhere.path))
+        #expect(!FileManager.default.fileExists(atPath: planned.file.path), "the real config is not written either")
+
+        // An existing config, with its backup pointed somewhere else.
+        try FileManager.default.createDirectory(at: planned.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{}\n".write(to: planned.file, atomically: true, encoding: .utf8)
+        var misplaced = try installer.planInstall(agent, command: Self.command)
+        let strayBackup = temp.url.appendingPathComponent("Desktop/cursor.json")
+        misplaced.backup = strayBackup
+        #expect(throws: ConfigLayoutError.self) { try installer.apply(misplaced) }
+        #expect(!FileManager.default.fileExists(atPath: strayBackup.path))
+        #expect(try String(contentsOf: planned.file, encoding: .utf8) == "{}\n")
+        // The unaltered plan still applies.
+        try installer.apply(try installer.planInstall(agent, command: Self.command))
+        #expect(installer.status(agent, expected: Self.command).state == .installed)
+    }
+
+    @Test(arguments: editable.map(\.id))
+    func writesOnlyTheConfigAndItsBackup(_ id: String) throws {
+        let temp = TempDir()
+        let installer = installer(temp)
+        let agent = try #require(AgentCatalog.agent(id))
+        try installer.install(agent, command: Self.command)
+        try installer.install(agent, command: ServerCommand(command: "/usr/local/bin/esclop"))
+        try installer.uninstall(agent)
+        let config = try #require(installer.configURL(agent)).standardizedFileURL.path
+        let written = try FileManager.default.subpathsOfDirectory(atPath: temp.url.path)
+            .map { temp.url.appendingPathComponent($0) }
+            .filter { !$0.hasDirectoryPath && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+            .map(\.standardizedFileURL.path)
+        for path in written {
+            #expect(path == config || path.hasPrefix(installer.backupFolder.standardizedFileURL.path + "/"), "\(id) wrote \(path)")
+        }
+    }
+
+    @Test func uninstallPlanIsNilWhenAbsent() throws {
+        let temp = TempDir()
+        let agent = try #require(AgentCatalog.agent("claude-code"))
+        #expect(try installer(temp).planUninstall(agent) == nil)
+    }
+
+    @Test func diffShowsOnlyTheSpliceWithContext() {
+        let before = (1 ... 40).map { "line \($0)" }.joined(separator: "\n") + "\n"
+        var lines = (1 ... 40).map { "line \($0)" }
+        lines.insert("new", at: 20)
+        let change = ConfigChange(
+            agentID: "x", agentName: "X", action: .install, file: URL(fileURLWithPath: "/tmp/x"), shownPath: "~/x",
+            fileExists: true, before: before, after: lines.joined(separator: "\n") + "\n", command: nil, backup: nil, shownBackup: nil
+        )
+        let diff = change.diff(context: 2)
+        #expect(diff.map(\.kind) == [.skipped, .same, .same, .added, .same, .same, .skipped])
+        #expect(diff.first?.skipped == 18)
+        #expect(diff.last?.skipped == 18)
+        #expect(diff[3].text == "new" && diff[3].number == 21)
+    }
+
+    @Test func shellLinesSurviveApostrophesAndSpaces() {
+        #expect(ServerCommand(command: "/usr/local/bin/esclop").shellLine == "/usr/local/bin/esclop mcp serve")
+        #expect(ServerCommand(command: "/Applications/L'Esclop.app/Contents/MacOS/esclop").shellLine == "\"/Applications/L'Esclop.app/Contents/MacOS/esclop\" mcp serve")
+        #expect(ServerCommand(command: "/Volumes/My Disk/esclop").shellLine == "\"/Volumes/My Disk/esclop\" mcp serve")
+    }
+
+    /// The shell reads every quoted word back exactly as it was.
+    @Test func quotedWordsSurviveTheShell() throws {
+        for word in ["/Applications/L'Esclop.app/esclop", "My Disk", "it's \"$HOME\"", "a`b`", "back\\slash", "bang!", "plain"] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", "printf %s " + ServerCommand.shellQuoted(word)]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            try process.run()
+            process.waitUntilExit()
+            #expect(String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) == word)
+        }
+    }
+
     @Test func entryShapes() throws {
         #expect(try installedEntry("claude-code") == ["command": .string(Self.command.command), "args": ["mcp", "serve"]])
         #expect(try installedEntry("copilot") == ["type": "local", "command": .string(Self.command.command), "args": ["mcp", "serve"], "tools": ["*"]])
         #expect(try installedEntry("opencode") == ["type": "local", "command": [.string(Self.command.command), "mcp", "serve"], "enabled": true])
         #expect(try installedEntry("vscode") == ["type": "stdio", "command": .string(Self.command.command), "args": ["mcp", "serve"]])
+        #expect(try installedEntry("vscode-insiders") == ["type": "stdio", "command": .string(Self.command.command), "args": ["mcp", "serve"]])
+        #expect(try installedEntry("crush") == ["type": "stdio", "command": .string(Self.command.command), "args": ["mcp", "serve"]])
         #expect(try installedEntry("zed")?["command"] == .string(Self.command.command))
     }
 
@@ -355,9 +514,25 @@ import Testing
         #expect(installer.isPresent(claude) && installer.isPresent(desktop) && installer.isPresent(gemini))
     }
 
+    /// Antigravity's app and its `agy` CLI share one config file: either one finds it.
+    @Test func antigravityIsFoundByItsAppOrItsCLI() throws {
+        let agent = try #require(AgentCatalog.agent("agy"))
+        #expect(agent.id == "antigravity" && agent.configPaths == ["~/.gemini/config/mcp_config.json"])
+        let byApp = TempDir(), byCLI = TempDir()
+        #expect(!installer(byApp).isPresent(agent))
+        try FileManager.default.createDirectory(at: byApp.url.appendingPathComponent("Applications/Antigravity.app"), withIntermediateDirectories: true)
+        #expect(installer(byApp).isPresent(agent))
+        let agy = byCLI.file("bin/agy")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: agy.path)
+        #expect(installer(byCLI).isPresent(agent))
+        #expect(AgentCatalog.agent("kimi-code")?.configPaths == ["~/.kimi-code/mcp.json"])
+    }
+
     @Test func aliasesResolve() {
         #expect(AgentCatalog.agent("claude")?.id == "claude-code")
         #expect(AgentCatalog.agent("ChatGPT")?.id == "codex")
+        #expect(AgentCatalog.agent("code-insiders")?.configPaths == ["~/Library/Application Support/Code - Insiders/User/mcp.json"])
+        #expect(AgentCatalog.agent("crush")?.configPaths == ["~/.config/crush/crush.json"])
         #expect(AgentCatalog.agent("nope") == nil)
         #expect(Set(AgentCatalog.all.map(\.id)).isSuperset(of: ["claude-code", "claude-desktop", "codex", "cursor", "windsurf", "zed", "gemini", "copilot", "opencode", "pi", "warp"]))
     }

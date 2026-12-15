@@ -9,10 +9,33 @@
 # never finished, and exits 124. CI sets it so a hang fails in minutes, with names and stacks.
 set -eu
 cd "$(dirname "$0")/.."
+# Engine tests run whatever Binaries/esclop-engine holds: refuse one older than its sources.
+# CI unpacks an engine built for these exact sources (cached by their hash), with older dates.
+# ESCLOP_ALLOW_STALE_ENGINE=1 runs anyway.
+if [ -f Binaries/esclop-engine ] && [ -z "${CI:-}" ] && [ "${ESCLOP_ALLOW_STALE_ENGINE:-}" != 1 ]; then
+    # The sources CI's engine cache key hashes (.github/workflows/binaries.yml).
+    newer="$(find engine/crates engine/Cargo.toml engine/Cargo.lock Scripts/build-engine.sh Scripts/build-libaom.sh \
+        -type f -newer Binaries/esclop-engine | head -1)"
+    if [ -n "$newer" ]; then
+        echo "Binaries/esclop-engine is older than $newer. Run Scripts/build-engine.sh, or set ESCLOP_ALLOW_STALE_ENGINE=1." >&2
+        exit 1
+    fi
+fi
+# PNG folders that render tests of earlier runs left in the temporary folder; they write none
+# now unless ESCLOP_RENDER_DIR names one. Remove this line once 0.2 has shipped.
+find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'esclop-renders-*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+# Every test world leaves a folder in esclop-tests. This run has made none yet, so one an hour
+# old is from an earlier run. Scripts/test-sweep-check.sh runs this line in a sandbox.
+# ponytail: a test folder's date moves while its test writes, but fake-engine-* is written once
+# per run: a run in another checkout still going after an hour loses its fake engine.
+find "${TMPDIR:-/tmp}/esclop-tests" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} + 2>/dev/null || true
 # The MCP conformance test drives the real `esclop mcp serve` binary over stdio.
 swift build --product esclop >&2
 ESCLOP_TEST_BINARY="$(swift build --show-bin-path)/esclop"
 export ESCLOP_TEST_BINARY
+# The app's copy follows the system language; tests check the English base unless asked.
+ESCLOP_LANGUAGE="${ESCLOP_LANGUAGE:-en}"
+export ESCLOP_LANGUAGE
 DEV_DIR="$(xcode-select -p)"
 PLUGIN="$DEV_DIR/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib"
 if [ -f "$PLUGIN" ] && ! [ -d "$DEV_DIR/../Applications" ]; then

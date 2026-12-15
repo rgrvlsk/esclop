@@ -32,32 +32,38 @@ public enum ParamType: Hashable, Codable, Sendable {
     case compression
 
     /// A short description for signatures and error messages.
-    public var summary: String {
+    public var summary: String { summaryText.english }
+
+    /// The summary as a template, for messages an app shows in its own language.
+    public var summaryText: DiagnosticText {
         switch self {
         case let .integer(min, max):
             switch (min, max) {
-            case let (lo?, hi?): "a whole number from \(lo) to \(hi)"
-            case let (lo?, nil): "a whole number of at least \(lo)"
-            default: "a whole number"
+            case let (lo?, hi?): T("a whole number from %@ to %@", String(lo), String(hi))
+            case let (lo?, nil): T("a whole number of at least %@", String(lo))
+            default: T("a whole number")
             }
         case let .number(min, max, exclusive):
-            switch (min, max) {
-            case let (lo?, hi?): "a number \(exclusive ? "above" : "from") \(PipelineSerializer.number(lo)) \(exclusive ? "up to" : "to") \(PipelineSerializer.number(hi))"
-            case let (lo?, nil): "a number \(exclusive ? "above" : "of at least") \(PipelineSerializer.number(lo))"
-            default: "a number"
+            switch (min, max, exclusive) {
+            case let (lo?, hi?, true): T("a number above %@ up to %@", PipelineSerializer.number(lo), PipelineSerializer.number(hi))
+            case let (lo?, hi?, false): T("a number from %@ to %@", PipelineSerializer.number(lo), PipelineSerializer.number(hi))
+            case let (lo?, nil, true): T("a number above %@", PipelineSerializer.number(lo))
+            case let (lo?, nil, false): T("a number of at least %@", PipelineSerializer.number(lo))
+            default: T("a number")
             }
-        case .boolean: "`true` or `false`"
-        case let .choice(values): "one of " + values.map { "`\($0)`" }.joined(separator: ", ")
-        case .byteSize: "a size such as `500KB`, `10MB` or `2MiB`"
-        case .duration: "a duration such as `15m`, `1h`, `3d` or `never`"
-        case .text: "quoted text"
-        case .location: "`inPlace`, `sameFolder`, `temporaryFolder` or a quoted path template"
-        case .aspectRatio: "a ratio such as `16:9`, `4:3` or `1.91:1`"
-        case .typeList: "space-separated types such as `jpeg png webp` or `image`"
-        case .resolution: "a size such as `640x480`"
-        case .compression: "`adaptive`, `auto` or a number from 5 (best quality) to 100 (smallest file)"
+        case .boolean: T("`true` or `false`")
+        case let .choice(values): T("one of %@", values.map { "`\($0)`" }.joined(separator: ", "))
+        case .byteSize: T("a size such as `500KB`, `10MB` or `2MiB`")
+        case .duration: T("a duration such as `15m`, `1h`, `3d` or `never`")
+        case .text: T("quoted text")
+        case .location: T("`inPlace`, `sameFolder`, `temporaryFolder` or a quoted path template")
+        case .aspectRatio: T("a ratio such as `16:9`, `4:3` or `1.91:1`")
+        case .typeList: T("space-separated types such as `jpeg png webp` or `image`")
+        case .resolution: T("a size such as `640x480`")
+        case .compression: T("`adaptive`, `auto` or a number from 5 (best quality) to 100 (smallest file)")
         }
     }
+
 
     /// Values an editor can offer.
     public var suggestions: [String] {
@@ -157,7 +163,7 @@ public let convertTargets: [(name: String, kinds: Set<MediaKind>, doc: String)] 
     ("webp", [.image], "WebP image"),
     ("avif", [.image], "AVIF image (the AV1 video codec is `av1`)"),
     ("heic", [.image], "HEIC image"),
-    ("jxl", [.image], "JPEG XL image"),
+    ("jxl", [.image], "JPEG XL image, only on a Mac that writes it (macOS 26 reads it only)"),
     ("jpeg", [.image], "JPEG image"),
     ("jpg", [.image], "JPEG image (same as `jpeg`)"),
     ("png", [.image], "PNG image"),
@@ -194,7 +200,7 @@ extension PipelineLanguage {
                 ParamSpec("compression", .compression, kinds: [.image, .video, .audio],
                           "how hard to compress, 5 (best quality) to 100 (smallest file), `adaptive` to pick per file or `auto` to follow the app's setting"),
                 ParamSpec("adaptive", .boolean, default: "false", kinds: [.image],
-                          "let the format change when it makes the file smaller (PNG to JPEG and back)"),
+                          "also try a PNG without transparency as JPEG and keep the JPEG when it is much smaller"),
                 ParamSpec("dpi", .integer(min: 24, max: 1200), kinds: [.pdf],
                           "PDF only: downsample images to this resolution. 300 keeps print quality, 150 is for reading on screen, 72 is smallest"),
                 ParamSpec("location", .location, default: "inPlace", locationDoc),
@@ -225,7 +231,7 @@ extension PipelineLanguage {
             summary: "Change the format and compress in the same pass. Converting to the format the file already has does nothing.",
             params: [
                 ParamSpec("to", .choice(convertTargets.map(\.name)), required: true,
-                          "images: webp, avif, heic, jxl, jpeg, png, gif; video: mp4, hevc, x265, av1, webm, gif; audio: m4a, mp3, ogg, flac, wav, aiff"),
+                          "images: webp, avif, heic, jpeg, png, gif; video: mp4, hevc, x265, av1, webm, gif; audio: m4a, mp3, ogg, flac, wav, aiff"),
                 ParamSpec("location", .location, default: "sameFolder", locationDoc + ". Defaults to `sameFolder`, so the original stays"),
             ],
             positional: "to", example: "convert(to: webp)"
@@ -263,7 +269,7 @@ extension PipelineLanguage {
             positional: "size", example: "targetSize(size: 10MB)",
             notes: ["It already compresses: a following `optimise` only costs quality."]
         ),
-        StepSpec("stripExif", .processing, kinds: [.image, .video], summary: "Remove EXIF and GPS metadata.", example: "stripExif"),
+        StepSpec("stripExif", .processing, kinds: [.image, .video, .pdf], summary: "Remove EXIF, GPS and document metadata.", example: "stripExif"),
         StepSpec(
             "watermark", .processing, kinds: [.image, .video],
             summary: "Overlay an image, such as a logo, on the file.",
@@ -351,7 +357,7 @@ extension PipelineLanguage {
                 ParamSpec("code", .text, "one line of zsh, e.g. `\"sips -Z 800 $1\"`; must not contain `->`"),
             ],
             example: "runScript(code: \"sips -Z 800 $1\")",
-            notes: ["Give `path` or `code`.", "Bundled tools (ffmpeg, gs, exiftool...) are in `$ESCLOP_BIN`; the file is also in `$ESCLOP_INPUT_FILE`.", "Scripts only run where the setting that allows them is on."]
+            notes: ["Give `path` or `code`.", "Bundled tools (ffmpeg, gifsicle, esclop-engine) are in `$ESCLOP_BIN`; the file is also in `$ESCLOP_INPUT_FILE`.", "Scripts only run where the setting that allows them is on."]
         ),
         StepSpec(
             "runShortcut", .action, kinds: [.image, .video, .pdf, .audio],
@@ -370,7 +376,7 @@ extension PipelineLanguage {
         ),
         StepSpec(
             "copyLinkForSending", .action, kinds: allKinds,
-            summary: "Share the file through a link and copy the link.",
+            summary: "Clop's link sharing. L'Esclop has no sharing service, so the step is skipped; use upload(to:).",
             params: [ParamSpec("expiration", .duration, "stop sharing after this long, or `never`; left out, the app's setting decides")],
             positional: "expiration", example: "copyLinkForSending(expiration: 1d)"
         ),
@@ -385,6 +391,12 @@ extension PipelineLanguage {
             summary: "Put the file on a shelf app.",
             params: [ParamSpec("app", .choice(shelfApps), required: true, "the shelf app")],
             positional: "app", example: "shelveWith(app: yoink)"
+        ),
+        StepSpec(
+            "upload", .action, kinds: allKinds,
+            summary: "Upload the file to one of your upload targets (Settings › Uploads) and copy its link. Needs the app.",
+            params: [ParamSpec("to", .text, "the upload target's name; left out, the default one")],
+            positional: "to", example: "optimise -> upload(to: \"R2\")"
         ),
         StepSpec(
             "uploadWith", .action, kinds: allKinds,
@@ -434,7 +446,7 @@ extension PipelineLanguage {
         "strip": "stripExif", "stripMetadata": "stripExif", "removeMetadata": "stripExif", "stripexif": "stripExif",
         "mute": "removeAudio", "speed": "changeSpeed", "fps": "capFps",
         "fitUnder": "targetSize", "fit": "targetSize", "maxSize": "targetSize",
-        "open": "openWith", "upload": "uploadWith", "shelve": "shelveWith", "shortcut": "runShortcut", "script": "runScript",
+        "open": "openWith", "share": "upload", "shelve": "shelveWith", "shortcut": "runShortcut", "script": "runScript",
         "clipboard": "copyToClipboard", "duplicate": "copy", "trash": "delete", "remove": "delete",
     ]
 }

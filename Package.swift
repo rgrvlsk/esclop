@@ -10,25 +10,40 @@ import PackageDescription
 // joins the package when the active developer directory is an Xcode (DEVELOPER_DIR, else the
 // one `xcode-select` chose) or ESCLOP_WITH_APP is set. Having Xcode installed is not enough:
 // with the Command Line Tools selected, the SwiftUI macro plugins are still missing.
+// `xcode-select -s` records its choice in /var/db/xcode_select_link; with no choice recorded
+// (never switched, or `--reset`), xcode-select uses /Applications/Xcode.app when it exists.
 let environment = ProcessInfo.processInfo.environment
 let developerDir = environment["DEVELOPER_DIR"]
     ?? (try? FileManager.default.destinationOfSymbolicLink(atPath: "/var/db/xcode_select_link"))
-    ?? ""
+    ?? (FileManager.default.fileExists(atPath: "/Applications/Xcode.app") ? "/Applications/Xcode.app/Contents/Developer" : "")
 let buildApp = developerDir.contains(".app/") || environment["ESCLOP_WITH_APP"] != nil
 
 let appProducts: [Product] = buildApp ? [.executable(name: "EsclopApp", targets: ["EsclopApp"])] : []
 let appDependencies: [Package.Dependency] = buildApp
-    ? [.package(url: "https://github.com/sindresorhus/KeyboardShortcuts", from: "2.2.0")] : []
+    ? [
+        .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", from: "2.2.0"),
+        // Updates: an appcast and EdDSA-signed DMGs (docs/release.md › Updates).
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+    ] : []
 let appTargets: [Target] = buildApp ? [
-    // Menu bar app: clipboard watcher, floating results, drop zone, settings, batch, crop.
-    .executableTarget(
-        name: "EsclopApp",
+    // Menu bar app: clipboard watcher, floating results, drop zone, hotkeys, IPC server side.
+    // Everything but the entry point lives in EsclopAppKit so tests and renders can reach it.
+    .target(
+        name: "EsclopAppKit",
         dependencies: [
-            "EsclopCore", "EsclopIPC", "EsclopPipelines", "EsclopOptimisers",
+            "EsclopCore", "EsclopIPC", "EsclopPipelines", "EsclopOptimisers", "EsclopMCP",
             .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts"),
+            .product(name: "Sparkle", package: "Sparkle"),
         ],
+        // MenuBarIcon.pdf: the menu bar glyph, generated from assets/menubar.svg (make icons).
         resources: [.process("Resources")]
     ),
+    .executableTarget(
+        name: "EsclopApp", dependencies: ["EsclopAppKit"],
+        // Sparkle.framework sits in Contents/Frameworks of the bundle (Scripts/bundle-app.sh).
+        linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
+    ),
+    .testTarget(name: "EsclopAppTests", dependencies: ["EsclopAppKit"]),
 ] : []
 
 let package = Package(
@@ -79,7 +94,7 @@ let package = Package(
         ),
 
         .testTarget(name: "EsclopCoreTests", dependencies: ["EsclopCore"]),
-        .testTarget(name: "EsclopOptimisersTests", dependencies: ["EsclopCore", "EsclopOptimisers"]),
+        .testTarget(name: "EsclopOptimisersTests", dependencies: ["EsclopCore", "EsclopOptimisers", "EsclopPipelines"]),
         .testTarget(name: "EsclopPipelinesTests", dependencies: ["EsclopPipelines"]),
         .testTarget(name: "EsclopIPCTests", dependencies: ["EsclopIPC"]),
         .testTarget(
@@ -90,3 +105,8 @@ let package = Package(
         .testTarget(name: "esclopTests", dependencies: ["esclop", "EsclopIPC", "EsclopMCP"]),
     ] + appTargets
 )
+
+// Full concurrency checking in every target of the package (dependencies keep their own).
+for target in package.targets {
+    target.swiftSettings = (target.swiftSettings ?? []) + [.enableExperimentalFeature("StrictConcurrency")]
+}

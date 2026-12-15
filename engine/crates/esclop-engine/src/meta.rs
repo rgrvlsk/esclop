@@ -38,6 +38,149 @@ pub fn minimal_exif(orientation: u8) -> Vec<u8> {
     v
 }
 
+/// What stripping keeps of an EXIF block: the orientation (`Some` and not 1), the resolution
+/// (XResolution, YResolution, ResolutionUnit: describing the picture, like JFIF density and PNG
+/// pHYs) and, with `colour`, the tags an Adobe RGB photo without a profile is read by
+/// (ColorSpace, InteroperabilityIndex). A source without XResolution gets one from `density`
+/// (dots per inch, X and Y: a PNG's pHYs or a JPEG's JFIF header), so a WebP or AVIF made from a
+/// 144 dpi screenshot still reads 144 dpi. In the source's byte order; None when nothing is left.
+pub fn kept_exif(
+    source: Option<&[u8]>,
+    orientation: Option<u8>,
+    colour: bool,
+    density: Option<(f64, f64)>,
+) -> Option<Vec<u8>> {
+    let src = source.and_then(|t| match t.get(0..4)? {
+        b"II\x2a\0" => Some((t, true)),
+        b"MM\0\x2a" => Some((t, false)),
+        _ => None,
+    });
+    let le = src.is_some_and(|(_, le)| le);
+    let ifd = |off: Option<u32>| src.zip(off).map(|((t, le), o)| ifd_entries(t, o as usize, le)).unwrap_or_default();
+    let pointer = |entries: &[IfdEntry], tag: u16| {
+        entries.iter().find(|e| e.tag == tag && e.value.len() == 4).and_then(|e| read_u32(&e.value, 0, le))
+    };
+    let pick = |entries: Vec<IfdEntry>, tags: &[u16]| -> Vec<IfdEntry> {
+        entries.into_iter().filter(|e| tags.contains(&e.tag)).collect()
+    };
+    let ifd0 = ifd(src.and_then(|(t, le)| read_u32(t, 4, le)));
+    let exif = if colour { ifd(pointer(&ifd0, EXIF_IFD)) } else { Vec::new() };
+    let interop = pick(ifd(pointer(&exif, INTEROP_IFD)), &[0x0001]);
+    let mut exif = pick(exif, &[0xA001]);
+    if !interop.is_empty() {
+        exif.push(IfdEntry { tag: INTEROP_IFD, kind: 4, count: 1, value: vec![0; 4] });
+    }
+    let short = |v: u16| if le { v.to_le_bytes() } else { v.to_be_bytes() }.to_vec();
+    let mut first: Vec<IfdEntry> = orientation
+        .filter(|o| *o != 1)
+        .map(|o| IfdEntry { tag: 0x0112, kind: 3, count: 1, value: short(o as u16) })
+        .into_iter()
+        .collect();
+    first.extend(pick(ifd0, &[0x011A, 0x011B, 0x0128]));
+    // 72 dpi is what a reader assumes without one: no EXIF for it.
+    if let Some((x, y)) = density.filter(|(x, y)| x.round() != 72.0 || y.round() != 72.0)
+        && !first.iter().any(|e| e.tag == 0x011A)
+    {
+        first.retain(|e| e.tag != 0x011B && e.tag != 0x0128);
+        let u32b = |v: u32| if le { v.to_le_bytes() } else { v.to_be_bytes() };
+        let rational = |dpi: f64| -> Vec<u8> {
+            // pHYs counts dots per metre: 5669 is 143.99 dpi, written as 144.
+            let (num, den) =
+                if (dpi - dpi.round()).abs() < 0.02 { (dpi.round(), 1) } else { ((dpi * 100.0).round(), 100) };
+            [u32b(num as u32), u32b(den)].concat()
+        };
+        first.push(IfdEntry { tag: 0x011A, kind: 5, count: 1, value: rational(x) });
+        first.push(IfdEntry { tag: 0x011B, kind: 5, count: 1, value: rational(y) });
+        first.push(IfdEntry { tag: 0x0128, kind: 3, count: 1, value: short(2) }); // inches
+    }
+    if !exif.is_empty() {
+        first.push(IfdEntry { tag: EXIF_IFD, kind: 4, count: 1, value: vec![0; 4] });
+    }
+    if first.is_empty() {
+        return None;
+    }
+    let mut chain = vec![first];
+    if !exif.is_empty() {
+        chain.push(exif);
+        if !interop.is_empty() {
+            chain.push(interop);
+        }
+    }
+    Some(tiff_from_ifds(le, &chain))
+}
+
+const EXIF_IFD: u16 = 0x8769;
+const INTEROP_IFD: u16 = 0xA005;
+
+#[derive(Debug, Clone)]
+struct IfdEntry {
+    tag: u16,
+    kind: u16,
+    count: u32,
+    /// The value bytes in the block's byte order, wherever they were stored.
+    value: Vec<u8>,
+}
+
+/// The entries of the IFD at `off` (values up to 1 KB each; longer ones are skipped).
+fn ifd_entries(tiff: &[u8], off: usize, le: bool) -> Vec<IfdEntry> {
+    let n = read_u16(tiff, off, le).unwrap_or(0) as usize;
+    (0..n.min(512))
+        .filter_map(|i| {
+            let e = off + 2 + i * 12;
+            let (tag, kind, count) = (read_u16(tiff, e, le)?, read_u16(tiff, e + 2, le)?, read_u32(tiff, e + 4, le)?);
+            let unit = match kind {
+                1 | 2 | 6 | 7 => 1,
+                3 | 8 => 2,
+                4 | 9 | 11 => 4,
+                5 | 10 | 12 => 8,
+                _ => return None,
+            };
+            let len = unit * count as usize;
+            if len == 0 || len > 1024 {
+                return None;
+            }
+            let at = if len <= 4 { e + 8 } else { read_u32(tiff, e + 8, le)? as usize };
+            Some(IfdEntry { tag, kind, count, value: tiff.get(at..at + len)?.to_vec() })
+        })
+        .collect()
+}
+
+/// A TIFF block of `chain`'s IFDs in order; the EXIF and interoperability pointer entries in
+/// each one point to the next.
+fn tiff_from_ifds(le: bool, chain: &[Vec<IfdEntry>]) -> Vec<u8> {
+    let u16b = |v: u16| if le { v.to_le_bytes() } else { v.to_be_bytes() };
+    let u32b = |v: u32| if le { v.to_le_bytes() } else { v.to_be_bytes() };
+    let mut out = if le { b"II\x2a\0".to_vec() } else { b"MM\0\x2a".to_vec() };
+    out.extend_from_slice(&u32b(8));
+    for entries in chain {
+        let data_start = out.len() + 2 + entries.len() * 12 + 4;
+        let data_len: usize =
+            entries.iter().filter(|e| e.value.len() > 4).map(|e| e.value.len().next_multiple_of(2)).sum();
+        let next = (data_start + data_len) as u32;
+        let mut data = Vec::with_capacity(data_len);
+        out.extend_from_slice(&u16b(entries.len() as u16));
+        for e in entries {
+            out.extend_from_slice(&u16b(e.tag));
+            out.extend_from_slice(&u16b(e.kind));
+            out.extend_from_slice(&u32b(e.count));
+            if e.tag == EXIF_IFD || e.tag == INTEROP_IFD {
+                out.extend_from_slice(&u32b(next));
+            } else if e.value.len() <= 4 {
+                let mut v = e.value.clone();
+                v.resize(4, 0);
+                out.extend_from_slice(&v);
+            } else {
+                out.extend_from_slice(&u32b((data_start + data.len()) as u32));
+                data.extend_from_slice(&e.value);
+                data.resize(data.len().next_multiple_of(2), 0);
+            }
+        }
+        out.extend_from_slice(&u32b(0)); // no next IFD
+        out.extend_from_slice(&data);
+    }
+    out
+}
+
 fn read_u16(b: &[u8], off: usize, le: bool) -> Option<u16> {
     let s: [u8; 2] = b.get(off..off + 2)?.try_into().ok()?;
     Some(if le { u16::from_le_bytes(s) } else { u16::from_be_bytes(s) })
@@ -78,7 +221,9 @@ pub const APP14: u8 = 0xEE;
 pub const COM: u8 = 0xFE;
 
 const EXIF_ID: &[u8] = b"Exif\0\0";
-const XMP_ID: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+pub const XMP_ID: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+/// The keyword and empty flags, language and translated keyword of a PNG `iTXt` XMP chunk.
+pub const PNG_XMP_PREFIX: &[u8] = b"XML:com.adobe.xmp\0\0\0\0\0";
 const XMP_EXT_ID: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 const ICC_ID: &[u8] = b"ICC_PROFILE\0";
 const MPF_ID: &[u8] = b"MPF\0";
@@ -158,6 +303,23 @@ impl<'a> JpegParts<'a> {
         }
     }
 
+    /// Fails when the image data stops before its end-of-image marker: a file cut short (a broken
+    /// download or copy). Decoders fill the missing rows with grey and say nothing, so the result
+    /// would look like a saving. In scan data a 0xFF byte is always stuffed or a marker, so 0xFF
+    /// 0xD9 there is the end; an EXIF thumbnail's own end lies before the first scan. Without
+    /// it, a file whose rows all decode from data that is there (only the marker is missing, and
+    /// Preview opens it) passes: `bytes` is the whole file.
+    /// ponytail: searches everything after the first scan, so a progressive file cut short whose
+    /// later tables (DHT, DQT, COM between scans) hold those two bytes still passes. Walk the
+    /// segments between scans if such a file is ever seen.
+    pub fn check_complete(&self, bytes: &[u8]) -> Result<()> {
+        if self.scan.windows(2).any(|w| w == [0xFF, 0xD9]) || crate::codec::jpeg::decodes_every_row(bytes) {
+            Ok(())
+        } else {
+            Err(EngineError::decode("JPEG is cut short: it has no end-of-image marker"))
+        }
+    }
+
     pub fn exif(&self) -> Option<&'a [u8]> {
         self.segments.iter().find(|s| s.is_exif()).map(|s| &s.data[EXIF_ID.len()..])
     }
@@ -185,6 +347,11 @@ impl<'a> JpegParts<'a> {
         self.segments.iter().any(|s| s.is_xmp())
     }
 
+    /// The main XMP packet (not its extensions).
+    pub fn xmp(&self) -> Option<&'a [u8]> {
+        self.segments.iter().find_map(|s| (s.marker == APP1).then(|| s.data.strip_prefix(XMP_ID)).flatten())
+    }
+
     pub fn has_mpf(&self) -> bool {
         self.segments.iter().any(|s| s.is_mpf())
     }
@@ -196,6 +363,14 @@ impl<'a> JpegParts<'a> {
 
     pub fn progressive(&self) -> bool {
         self.sof().is_some_and(|s| matches!(s.marker, 0xC2 | 0xC6 | 0xCA | 0xCE))
+    }
+
+    /// Width and height from the start-of-frame segment.
+    pub fn dimensions(&self) -> Option<(u32, u32)> {
+        let d = self.sof()?.data;
+        let h = u16::from_be_bytes([*d.get(1)?, *d.get(2)?]);
+        let w = u16::from_be_bytes([*d.get(3)?, *d.get(4)?]);
+        Some((u32::from(w), u32::from(h)))
     }
 
     pub fn components(&self) -> u8 {
@@ -236,7 +411,7 @@ const ZIGZAG: [usize; 64] = [
 ///
 /// JFIF and Adobe segments describe the old encoding and are written fresh by the encoder; MPF
 /// indexes secondary images (gain maps) that a re-encode does not keep. With `strip`, only the
-/// ICC chunks and a minimal orientation block survive (as `keep` allows).
+/// ICC chunks and what [`kept_exif`] keeps survive (as `keep` allows).
 pub fn jpeg_markers_to_carry(
     parts: &JpegParts,
     strip: bool,
@@ -266,13 +441,82 @@ pub fn jpeg_markers_to_carry(
             out.push((s.marker, s.data.to_vec()));
         }
     }
-    if strip && keep_orientation {
-        let o = orientation_override.unwrap_or_else(|| parts.orientation());
-        if o != 1 {
-            out.insert(0, (APP1, exif_app1(&minimal_exif(o))));
+    if strip {
+        let o = keep_orientation.then(|| orientation_override.unwrap_or_else(|| parts.orientation()));
+        if let Some(exif) = kept_exif(parts.exif(), o, keep_icc, None) {
+            out.insert(0, (APP1, exif_app1(&exif)));
         }
     }
     out
+}
+
+/// The JFIF density (unit, X, Y: the DPI) of a JPEG, as its five bytes.
+pub fn jfif_density(parts: &JpegParts) -> Option<[u8; 5]> {
+    parts.segments.iter().find(|s| s.is_jfif() && s.data.starts_with(b"JFIF\0"))?.data.get(7..12)?.try_into().ok()
+}
+
+/// The JFIF density in dots per inch (X, Y); None for an aspect ratio without a unit.
+pub fn jfif_dpi(parts: &JpegParts) -> Option<(f64, f64)> {
+    let [unit, x1, x0, y1, y0] = jfif_density(parts)?;
+    let per_inch = match unit {
+        1 => 1.0,
+        2 => 2.54,
+        _ => return None,
+    };
+    let (x, y) = (u16::from_be_bytes([x1, x0]), u16::from_be_bytes([y1, y0]));
+    (x > 0 && y > 0).then(|| (f64::from(x) * per_inch, f64::from(y) * per_inch))
+}
+
+/// A PNG's pHYs density in dots per inch (X, Y); None without one or without a unit.
+pub fn png_dpi(chunks: &[Chunk]) -> Option<(f64, f64)> {
+    let d = chunks.iter().find(|c| &c.name == b"pHYs")?.data;
+    let (x, y) = (read_u32(d, 0, false)?, read_u32(d, 4, false)?);
+    (d.get(8) == Some(&1) && x > 0 && y > 0).then(|| (f64::from(x) * 0.0254, f64::from(y) * 0.0254))
+}
+
+/// Sets every `tiff:Orientation` in an XMP packet to `value`, attribute (`tiff:Orientation="6"`)
+/// or element (`<tiff:Orientation>6</tiff:Orientation>`), in place. False when one is in a form
+/// it cannot read; the caller then drops the packet rather than let a viewer turn upright pixels.
+pub fn xmp_set_orientation(xmp: &mut [u8], value: u8) -> bool {
+    const NAME: &[u8] = b"tiff:Orientation";
+    let mut from = 0;
+    while let Some(at) = xmp[from..].windows(NAME.len()).position(|w| w == NAME).map(|p| from + p) {
+        let mut i = at + NAME.len();
+        let skip = |xmp: &[u8], mut i: usize| {
+            while xmp.get(i).is_some_and(u8::is_ascii_whitespace) {
+                i += 1;
+            }
+            i
+        };
+        i = skip(xmp, i);
+        let digit = match xmp.get(i) {
+            // closing tag `</tiff:Orientation>`
+            _ if at > 0 && xmp[at - 1] == b'/' => None,
+            Some(b'=') => {
+                i = skip(xmp, i + 1);
+                matches!(xmp.get(i), Some(b'"' | b'\'')).then(|| skip(xmp, i + 1))
+            }
+            Some(b'>') => Some(skip(xmp, i + 1)),
+            _ => return false,
+        };
+        if let Some(d) = digit {
+            if !xmp.get(d).is_some_and(|c| (b'1'..=b'8').contains(c)) || xmp.get(d + 1).is_some_and(u8::is_ascii_digit)
+            {
+                return false;
+            }
+            xmp[d] = b'0' + value;
+        }
+        from = at + NAME.len();
+    }
+    true
+}
+
+/// Writes `density` into the JFIF header an encoder put first in `jpeg`.
+pub fn set_jfif_density(jpeg: &mut [u8], density: [u8; 5]) {
+    // FFD8, FFE0, length, "JFIF\0", version (2 bytes), then unit, X and Y density.
+    if jpeg.len() > 18 && jpeg[2..4] == [0xFF, APP0] && &jpeg[6..11] == b"JFIF\0" {
+        jpeg[13..18].copy_from_slice(&density);
+    }
 }
 
 /// An APP1 payload for a TIFF/EXIF block.
@@ -461,6 +705,11 @@ pub fn png_chunks_to_carry(
         }
     }
     out
+}
+
+/// The XMP packet of an uncompressed PNG `iTXt` chunk.
+pub fn png_xmp<'a>(chunks: &[Chunk<'a>]) -> Option<&'a [u8]> {
+    chunks.iter().find_map(|c| (&c.name == b"iTXt").then(|| c.data.strip_prefix(PNG_XMP_PREFIX)).flatten())
 }
 
 /// `metadata.strip` for PNG: drop metadata chunks (and Apple's iDOT, whose IDAT offsets would
@@ -735,6 +984,92 @@ pub fn gif_strip(b: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stripping_keeps_orientation_resolution_and_colour_space_only() {
+        let e = |tag, kind, count, value: &[u8]| IfdEntry { tag, kind, count, value: value.to_vec() };
+        let rational = [300u32.to_le_bytes(), 1u32.to_le_bytes()].concat();
+        let source = tiff_from_ifds(
+            true,
+            &[
+                vec![
+                    e(0x010F, 2, 7, b"Camera\0"),
+                    e(0x0112, 3, 1, &6u16.to_le_bytes()),
+                    e(0x011A, 5, 1, &rational),
+                    e(0x011B, 5, 1, &rational),
+                    e(0x0128, 3, 1, &2u16.to_le_bytes()),
+                    e(EXIF_IFD, 4, 1, &[0; 4]),
+                ],
+                vec![
+                    e(0x9003, 2, 20, b"2026:01:02 03:04:05\0"),
+                    e(0xA001, 3, 1, &0xFFFFu16.to_le_bytes()),
+                    e(INTEROP_IFD, 4, 1, &[0; 4]),
+                ],
+                vec![e(0x0001, 2, 4, b"R03\0")],
+            ],
+        );
+        let tags = |entries: &[IfdEntry]| entries.iter().map(|e| e.tag).collect::<Vec<_>>();
+        let next = |entry: &IfdEntry| read_u32(&entry.value, 0, true).unwrap() as usize;
+
+        let kept = kept_exif(Some(&source), Some(6), true, None).unwrap();
+        let ifd0 = ifd_entries(&kept, 8, true);
+        assert_eq!(tags(&ifd0), [0x0112, 0x011A, 0x011B, 0x0128, EXIF_IFD]);
+        assert_eq!(exif_orientation(&kept), Some(6));
+        assert_eq!(ifd0[1].value, rational);
+        let exif = ifd_entries(&kept, next(&ifd0[4]), true);
+        assert_eq!(tags(&exif), [0xA001, INTEROP_IFD]);
+        assert_eq!(exif[0].value, 0xFFFFu16.to_le_bytes());
+        assert_eq!(ifd_entries(&kept, next(&exif[1]), true)[0].value, b"R03\0");
+
+        let plain = kept_exif(Some(&source), None, false, None).unwrap();
+        assert_eq!(tags(&ifd_entries(&plain, 8, true)), [0x011A, 0x011B, 0x0128]);
+        assert_eq!(kept_exif(None, Some(1), true, None), None);
+        assert_eq!(kept_exif(None, Some(3), false, None).as_deref().and_then(exif_orientation), Some(3));
+    }
+
+    #[test]
+    fn density_fills_a_missing_resolution_only() {
+        let tags = |t: &[u8]| ifd_entries(t, 8, false).iter().map(|e| e.tag).collect::<Vec<_>>();
+        // A 144 dpi PNG's pHYs (5669 dots per metre) without EXIF: resolution in inches.
+        let made = kept_exif(None, Some(6), false, Some((5669.0 * 0.0254, 5669.0 * 0.0254))).unwrap();
+        assert_eq!(tags(&made), [0x0112, 0x011A, 0x011B, 0x0128]);
+        let ifd0 = ifd_entries(&made, 8, false);
+        assert_eq!(ifd0[1].value, [144u32.to_be_bytes(), 1u32.to_be_bytes()].concat());
+        assert_eq!(ifd0[3].value, 2u16.to_be_bytes());
+        // An EXIF resolution wins over the density.
+        let rational = [300u32.to_be_bytes(), 1u32.to_be_bytes()].concat();
+        let e = |tag, kind, value: &[u8]| IfdEntry { tag, kind, count: 1, value: value.to_vec() };
+        let source = tiff_from_ifds(false, &[vec![e(0x011A, 5, &rational), e(0x011B, 5, &rational)]]);
+        let kept = kept_exif(Some(&source), None, false, Some((72.0, 72.0))).unwrap();
+        assert_eq!(ifd_entries(&kept, 8, false)[0].value, rational);
+        assert_eq!(kept_exif(None, None, false, None), None);
+        assert_eq!(kept_exif(None, None, false, Some((72.0, 72.0))), None);
+    }
+
+    #[test]
+    fn xmp_orientation_is_rewritten_in_both_forms() {
+        let mut attr = br#"<rdf:Description tiff:Orientation="6" dc:title="x"/>"#.to_vec();
+        assert!(xmp_set_orientation(&mut attr, 1));
+        assert_eq!(attr, br#"<rdf:Description tiff:Orientation="1" dc:title="x"/>"#);
+        let mut element = b"<tiff:Orientation> 8 </tiff:Orientation>".to_vec();
+        assert!(xmp_set_orientation(&mut element, 1));
+        assert_eq!(element, b"<tiff:Orientation> 1 </tiff:Orientation>");
+        let mut none = b"<dc:subject>Holiday</dc:subject>".to_vec();
+        assert!(xmp_set_orientation(&mut none, 1));
+        assert!(!xmp_set_orientation(&mut b"tiff:Orientation=\"Rotate 90\"".to_vec(), 1));
+    }
+
+    #[test]
+    fn jfif_density_survives_a_fresh_header() {
+        use crate::codec::jpeg::{EncodeOptions, Layout, codec};
+        let opts =
+            EncodeOptions { quality: 80, progressive: false, fast_scans: false, chroma_full: false, markers: &[] };
+        let mut jpeg = codec().encode(&[128; 8 * 8 * 3], 8, 8, Layout::Rgb, &opts).unwrap();
+        let dpi300 = [1, 1, 44, 1, 44];
+        assert_ne!(jfif_density(&JpegParts::parse(&jpeg).unwrap()), Some(dpi300));
+        set_jfif_density(&mut jpeg, dpi300);
+        assert_eq!(jfif_density(&JpegParts::parse(&jpeg).unwrap()), Some(dpi300));
+    }
 
     #[test]
     fn orientation_roundtrip() {

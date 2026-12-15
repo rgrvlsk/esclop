@@ -11,7 +11,7 @@ import Foundation
 ///
 /// `perform` reports each file through `events` and returns when the job is done; throwing refuses
 /// the whole job (for example `notPermitted` from `AgentPolicy`). The app should check
-/// `AgentPolicy` itself: it is the place an agent cannot route around. `JobExecutor` does the
+/// `AgentPolicy` itself, on the origin the client declares. `JobExecutor` does the
 /// actual work if the app has nothing more specific to do.
 public protocol AppRequestHandler: Sendable {
     func perform(_ job: OptimisationJob, events: @escaping @Sendable (JobEvent) -> Void) async throws
@@ -23,6 +23,7 @@ public protocol AppRequestHandler: Sendable {
     func quit() async
 }
 
+/// Sendable by hand: the listeners and jobs are behind `lock`.
 public final class AppServer: @unchecked Sendable {
     public let ports: IPCPorts
     private let handler: any AppRequestHandler
@@ -79,19 +80,12 @@ public final class AppServer: @unchecked Sendable {
 
     // MARK: Receiving
 
-    /// The part of every envelope that survives a version change, so a refusal can be sent back.
-    private struct Header: Decodable {
-        var version: Int
-        var id: UUID
-        var replyPort: String?
-    }
-
     /// Decodes a message, or tells the sender why it could not (a newer or older client).
     private func decode<Body: Codable & Sendable>(_ data: Data, as _: Body.Type) -> IPCEnvelope<Body>? {
         do {
             return try IPCEnvelope<Body>.decode(data)
         } catch {
-            if let header = try? JSONCoding.wireDecoder().decode(Header.self, from: data), let port = header.replyPort {
+            if let header = try? JSONCoding.wireDecoder().decode(IPCHeader.self, from: data), let port = header.replyPort {
                 let reply = ReplySender(port: port, id: header.id)
                 reply.send(.refused(EsclopError.wrap(error)))
             }
@@ -178,7 +172,7 @@ public final class AppServer: @unchecked Sendable {
 }
 
 /// Sends replies for one exchange, in order, without blocking the caller.
-final class ReplySender: @unchecked Sendable {
+final class ReplySender: Sendable {
     private let port: String
     private let id: UUID
     private let queue: DispatchQueue
@@ -207,7 +201,27 @@ extension EsclopError {
     /// Any error as an `EsclopError`, keeping its message.
     public static func wrap(_ error: Error) -> EsclopError {
         if let error = error as? EsclopError { return error }
+        if let error = error as? PipelineStepFailure { return error.error }
         if error is CancellationError { return .cancelled }
+        if let refusal = writeRefusal(error) { return .other(refusal) }
         return .other(String(describing: error))
+    }
+
+    /// A write the folder or the disk refused, in one sentence for people instead of the raw
+    /// error with its temporary paths; translated by the app (no file name: the card names it).
+    /// ponytail: any refused write says "that folder", also one into the backups or the staging
+    /// file beside the result; tell them apart if one is ever reported.
+    public static let noWritePermission = "L’Esclop has no permission to write in that folder."
+    public static let readOnlyDisk = "That disk is read-only."
+
+    static func writeRefusal(_ error: Error) -> String? {
+        let error = error as NSError
+        guard error.domain == NSCocoaErrorDomain,
+              error.code == NSFileWriteNoPermissionError || error.code == NSFileWriteVolumeReadOnlyError
+        else { return nil }
+        let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        let readOnly = error.code == NSFileWriteVolumeReadOnlyError
+            || (underlying?.domain == NSPOSIXErrorDomain && underlying?.code == Int(EROFS))
+        return readOnly ? readOnlyDisk : noWritePermission
     }
 }

@@ -12,6 +12,11 @@ import Foundation
 extension Pipeline {
     var allSteps: [PipelineStep] { sections.flatMap(\.steps) }
 
+    /// Steps that upload the file to one of the person's upload targets.
+    public var usesUploads: Bool {
+        allSteps.contains { if case .upload = $0 { return true } else { return false } }
+    }
+
     /// Steps that run the person's own code or Shortcuts.
     public var usesScripts: Bool {
         allSteps.contains { step in
@@ -137,12 +142,22 @@ public struct StorePipelineRunner: PipelineRunning {
     public let allowRunScripts: Bool
     public let allowDelete: Bool
     public let temporaryDirectory: URL
+    /// What steps that need the app reach (the app's own host, with uploads); nil: the default for
+    /// the origin, which cannot upload.
+    public let host: (any PipelineHost)?
+    /// The app a copy came from, for `if(copiedBy:)`; nil outside a clipboard run.
+    public let sourceApp: String?
 
-    public init(store: PipelineStore, allowRunScripts: Bool, allowDelete: Bool, temporaryDirectory: URL = Paths.temporary) {
+    public init(
+        store: PipelineStore, allowRunScripts: Bool, allowDelete: Bool, temporaryDirectory: URL = Paths.temporary,
+        host: (any PipelineHost)? = nil, sourceApp: String? = nil
+    ) {
         self.store = store
         self.allowRunScripts = allowRunScripts
         self.allowDelete = allowDelete
         self.temporaryDirectory = temporaryDirectory
+        self.host = host
+        self.sourceApp = sourceApp
     }
 
     /// A saved name, a built-in preset, or inline steps.
@@ -154,6 +169,10 @@ public struct StorePipelineRunner: PipelineRunning {
         try resolve(pipeline).usesScripts
     }
 
+    public func usesUploads(_ pipeline: String) throws -> Bool {
+        try resolve(pipeline).usesUploads
+    }
+
     public func run(
         pipeline: String, on source: URL, request: OptimisationRequest, engine: any OptimisationEngine,
         progress: @escaping @Sendable (OptimisationProgress) -> Void
@@ -161,9 +180,9 @@ public struct StorePipelineRunner: PipelineRunning {
         let resolved = try resolve(pipeline)
         let started = Date()
         let before = Self.size(source)
-        let host: any PipelineHost = request.origin == .cli ? CommandLinePipelineHost() : NoopPipelineHost()
+        let host: any PipelineHost = self.host ?? (request.origin == .cli ? CommandLinePipelineHost() : NoopPipelineHost())
         let options = PipelineRunOptions(
-            origin: request.origin, allowRunScripts: allowRunScripts, allowDelete: allowDelete,
+            origin: request.origin, allowRunScripts: allowRunScripts, allowDelete: allowDelete, sourceApp: sourceApp,
             quality: request.quality, temporaryDirectory: temporaryDirectory
         )
         let requestID = request.id
@@ -174,24 +193,40 @@ public struct StorePipelineRunner: PipelineRunning {
         let log = file.log.map { entry in
             "\(entry.step): \(entry.outcome.rawValue)\(entry.message.map { " (\($0))" } ?? "")"
         }
-        switch file.status {
-        case .completed, .filtered:
-            let output = file.finalFile ?? source
+        // Whether any step other than a filter did something (an engine step, a file operation, a
+        // script); the result's backup is the first step's that kept one.
+        let untouched = !file.log.contains { entry in
+            entry.outcome == .done && (try? PipelineParser.parseSteps(entry.step))?.first?.isFilter != true
+        }
+        func result(_ prefix: [String] = []) -> OptimisationResult {
             let last = file.results.last
             return OptimisationResult(
-                source: source, output: output, backup: file.results.first?.backup,
+                source: source, output: file.finalFile ?? source, backup: file.results.lazy.compactMap(\.backup).first,
                 kind: file.kind ?? MediaKind.of(source) ?? .image,
                 bytesBefore: before, bytesAfter: file.finalFile.map(Self.size) ?? 0,
                 width: last?.width, height: last?.height, duration: last?.duration,
                 startedAt: started, finishedAt: Date(),
-                steps: (file.status == .filtered ? ["filtered: no step applied"] : []) + log + file.extraOutputs.map { "also wrote \($0.path)" }
+                steps: prefix + log + file.extraOutputs.map(ResultSummary.alsoWroteStep), requestID: requestID
             )
-        case .cancelled:
-            throw EsclopError.cancelled
+        }
+        switch file.status {
+        case .completed where untouched && file.log.contains(where: { $0.outcome == .unchanged }):
+            // An engine step found nothing to save and nothing else ran: unchanged, as a plain
+            // optimisation says, not a 0 % result in the recent results.
+            // ponytail: a step skipped beside it (copyLinkForSending in the CLI) loses its note;
+            // carry the log on the failure if someone misses it.
+            throw EsclopError.alreadySmaller
+        case .completed, .filtered:
+            return result(file.status == .filtered && untouched ? [ResultSummary.filteredStep] : [])
         case .unsupported:
             throw EsclopError.unsupportedFile(file.error ?? "\(source.lastPathComponent): the pipeline has no steps for this kind of file")
-        case .failed:
-            throw EsclopError.other(([file.error ?? "The pipeline failed"] + log).joined(separator: "\n"))
+        case .cancelled, .failed:
+            let error = file.status == .cancelled ? EsclopError.cancelled : file.cause ?? .other(file.error ?? "The pipeline failed")
+            let step = file.log.last { $0.outcome == .failed }?.step
+            // Earlier steps may have changed the file already: report what they made, so it is in
+            // the recent results and its backup can be restored.
+            guard !untouched || step != nil else { throw error }
+            throw PipelineStepFailure(step: step, error: error, partial: untouched ? nil : result())
         }
     }
 

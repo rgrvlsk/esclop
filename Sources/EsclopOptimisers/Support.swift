@@ -45,7 +45,9 @@ struct Plan: Sendable {
         format = request.format
         downscale = request.downscale.flatMap { $0 > 0 && $0 < 1 ? $0 : nil }
         crop = request.crop
-        strip = request.stripMetadata || env.value(EsclopSettings.stripMetadata)
+        let setting = env.value(EsclopSettings.stripMetadata)
+        // An agent may ask for more stripping, never less: false from MCP keeps the setting.
+        strip = request.origin == .mcp ? (request.stripMetadata == true || setting) : request.stripMetadata ?? setting
         keepHDR = request.keepHDR ?? env.value(EsclopSettings.keepHDR)
         automatic = [.app, .clipboard, .dropZone, .watchedFolder, .hotkey].contains(request.origin)
     }
@@ -113,6 +115,8 @@ struct Produced: Sendable {
     var steps: [String]
     /// Format or geometry changed, so a larger file is still a valid answer.
     var allowLarger: Bool
+    /// No pixel or sample changed (a lossless recompression), so any saving is worth keeping.
+    var lossless = false
 }
 
 /// A scratch folder for one operation, removed when done.
@@ -170,6 +174,16 @@ struct ProgressSink: Sendable {
 // MARK: - Placing results
 
 enum ResultWriter {
+    /// A lossy re-encode in the same format and size replaces the original only when it saves
+    /// at least this share: a smaller gain is not worth another generation of loss.
+    /// ponytail: one share for every kind and size; per-format thresholds if a format needs one.
+    static let minimumLossyGain = 0.03
+
+    /// Bytes a result has to save to replace its source: one byte when lossless.
+    static func minimumSaving(of bytes: Int, lossless: Bool) -> Int {
+        lossless ? 1 : max(1, Int((Double(bytes) * minimumLossyGain).rounded(.up)))
+    }
+
     /// Moves `produced` where the request says and returns the result. Backs up the original
     /// before anything overwrites it, marks the output, copies the original's dates.
     static func place(
@@ -182,26 +196,31 @@ enum ResultWriter {
         guard bytesAfter > 0 else {
             throw EsclopError.other("The optimiser produced an empty file for \(source.lastPathComponent)")
         }
-        if !produced.allowLarger, bytesAfter >= bytesBefore {
+        if !produced.allowLarger, bytesBefore - bytesAfter < minimumSaving(of: bytesBefore, lossless: produced.lossless) {
             throw EsclopError.alreadySmaller
         }
 
-        // Same format, same extension: photo.jpg stays photo.jpg, not photo.jpeg.
+        // Same format, same extension: photo.jpg stays photo.jpg, not photo.jpeg. A new JPEG
+        // takes the usual .jpg.
         var ext = produced.url.pathExtension.isEmpty ? source.pathExtension : produced.url.pathExtension
         if let producedType = UTType(filenameExtension: ext.lowercased()),
            producedType == UTType(filenameExtension: source.pathExtension.lowercased())
         {
             ext = source.pathExtension
+        } else if ext.lowercased() == "jpeg" {
+            ext = "jpg"
         }
-        let destination = request.location.destination(
+        let location = Self.location(for: request, source: source, kind: kind, extension: ext, env: env)
+        let destination = location.destination(
             for: source, extension: ext,
             sameFolderTemplate: env.value(EsclopSettings.sameFolderNameTemplate),
             temporaryRoot: Paths.temporary
         )
+        if case .path = location { try OutputLocation.checkExtension(of: destination, matches: ext) }
         let sourcePath = source.standardizedFileURL.path
         let replacesSource = destination.standardizedFileURL.path == sourcePath
         // A template can resolve to the source itself; that is an in-place write too.
-        let inPlace = request.location == .inPlace || replacesSource
+        let inPlace = location == .inPlace || replacesSource
         if inPlace, request.origin == .mcp, !env.value(EsclopSettings.allowOverwriteOriginals) {
             throw EsclopError.notPermitted(Self.agentOverwriteMessage)
         }
@@ -210,10 +229,11 @@ enum ResultWriter {
         if inPlace {
             backup = try env.backups.backUp(source, requestID: request.id)
         }
+        var overwritten: BackupEntry?
         if !replacesSource, fm.fileExists(atPath: destination.path) {
-            // Whatever is about to be overwritten (a sibling with the new extension, a file a
-            // template names) is kept too. No backup, no overwrite.
-            try env.backups.backUp(destination, requestID: request.id)
+            // A file a template names is about to be overwritten: it is kept too. No backup, no
+            // overwrite. (In place, a sibling with the new extension is never replaced.)
+            overwritten = try env.backups.backUp(destination, requestID: request.id)
         }
 
         if env.value(EsclopSettings.preserveDates) {
@@ -222,10 +242,14 @@ enum ResultWriter {
 
         // Stage next to the destination so the final swap stays on one volume.
         let folder = destination.deletingLastPathComponent()
-        try Paths.ensure(folder)
         let staging = folder.appendingPathComponent(".\(destination.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
-        try fm.moveItem(at: produced.url, to: staging)
         do {
+            try Paths.ensure(folder)
+            StagedFiles.removeLeftovers(in: folder)
+            try fm.moveItem(at: produced.url, to: staging)
+            if inPlace, kind == .image {
+                try copyFinderDetails(from: source, to: staging)
+            }
             if fm.fileExists(atPath: destination.path) {
                 _ = try fm.replaceItemAt(destination, withItemAt: staging)
             } else {
@@ -233,11 +257,13 @@ enum ResultWriter {
             }
         } catch {
             try? fm.removeItem(at: staging)
+            // Nothing was replaced: a backup of it would list a file never changed in Originals.
+            for entry in [backup, overwritten].compactMap({ $0 }) { try? env.backups.delete(entry) }
             throw error
         }
 
         // In place with a new extension: the converted file replaces the original.
-        if request.location == .inPlace, !replacesSource, fm.fileExists(atPath: sourcePath) {
+        if location == .inPlace, !replacesSource, fm.fileExists(atPath: sourcePath) {
             try fm.removeItem(at: source)
         }
 
@@ -250,19 +276,52 @@ enum ResultWriter {
         let finished = Date()
         Log.engine.info("\(source.lastPathComponent, privacy: .private): \(bytesBefore) -> \(bytesAfter) bytes in \(String(format: "%.2f", finished.timeIntervalSince(started))) s")
         return OptimisationResult(
-            id: request.id, source: source, output: destination, backup: backup?.backup,
+            source: source, output: destination, backup: backup?.backup,
             kind: MediaKind.of(destination) ?? kind, bytesBefore: bytesBefore, bytesAfter: bytesAfter,
             width: produced.width, height: produced.height, duration: produced.duration,
-            startedAt: started, finishedAt: finished, steps: produced.steps
+            startedAt: started, finishedAt: finished, steps: produced.steps, requestID: request.id
         )
     }
 
+    /// The request's location, except for a result in another format (`ext` differs from the
+    /// source's) when the location came from the settings: then "Converted … go" for `kind`. An
+    /// agent that may not overwrite files keeps its own default where that setting says in place or
+    /// names a folder (a template could land on a file that exists, which its policy refuses).
+    static func location(for request: OptimisationRequest, source: URL, kind: MediaKind, extension ext: String, env: EngineEnvironment) -> OutputLocation {
+        guard request.locationFromSettings == true, ext.lowercased() != source.pathExtension.lowercased() else { return request.location }
+        let converted = env.value(EsclopSettings.convertedBehaviour(for: kind))
+            .location(specificFolder: env.value(EsclopSettings.specificFolderTemplate))
+        guard request.origin != .mcp || env.value(EsclopSettings.allowOverwriteOriginals) else {
+            return converted == .sameFolder || converted == .temporary ? converted : request.location
+        }
+        return converted
+    }
+
     static let agentOverwriteMessage =
-        "agents may not overwrite originals. Choose another output location, or allow it in Settings › Agents"
+        "agents may not overwrite originals. Choose another output location, or allow it in Settings → Agents (esclop://settings/agents/allowOverwriteOriginals)"
 
     static func markNote() -> String {
         let date = ISO8601DateFormatter().string(from: Date())
         return #"{"by":"esclop","at":"\#(date)"}"#
+    }
+
+    /// A conversion creates a new file, so Finder cannot inherit these from the destination.
+    /// Apply them on the destination volume before committing the replacement. Do not copy
+    /// the old type, creator, alias flags, embedded metadata or L’Esclop’s own marks.
+    static func copyFinderDetails(from source: URL, to staging: URL) throws {
+        for name in ["com.apple.metadata:_kMDItemUserTags", "com.apple.metadata:kMDItemFinderComment"] {
+            if let value = Xattr.get(name, at: source) { try Xattr.set(name, value, at: staging) }
+        }
+        let name = "com.apple.FinderInfo"
+        guard let info = Xattr.get(name, at: source), info.count == 32 else { return }
+        var target = Xattr.get(name, at: staging) ?? Data(count: 32)
+        guard target.count == 32 else { return }
+        // FileInfo's two flag bytes are big-endian. Keep invisibility, stationery and name
+        // lock, the Finder label and hidden extension, then the two icon coordinates.
+        target[8] = (target[8] & ~0x58) | (info[8] & 0x58)
+        target[9] = (target[9] & ~0x1E) | (info[9] & 0x1E)
+        target[10 ..< 14] = info[10 ..< 14]
+        try Xattr.set(name, target, at: staging)
     }
 
     static func copyDates(from source: URL, to target: URL) {
@@ -274,8 +333,9 @@ enum ResultWriter {
     }
 }
 
-/// Applies `backupRetentionDays` at most once an hour per process, after a new backup.
-enum BackupPruner {
+/// Applies `backupRetentionDays` at most once an hour per process, after a new backup, and in
+/// the app at launch and every hour after (`prune`).
+public enum BackupPruner {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var last: [String: Date] = [:]
 
@@ -292,6 +352,42 @@ enum BackupPruner {
         DispatchQueue.global(qos: .utility).async {
             let removed = backups.prune(olderThan: days)
             if removed > 0 { Log.backups.info("Pruned \(removed) backups older than \(days) days") }
+        }
+    }
+
+    /// The temporary folder's own limit, in days: it goes after this long even when backups are
+    /// kept for ever.
+    // ponytail: a copied file's result lives there; Undo of a copy older than a week finds its
+    // place gone while its backup lasts. Follow the backups' days if people undo older copies.
+    public static let temporaryDays = 7
+
+    /// The app's sweep, at launch and hourly, so old originals go even when no new in-place job
+    /// runs: backups older than `days` (0 keeps them), and whatever L'Esclop left in its temporary
+    /// folder (copied images, optimised copies, downloads, dropped files, work and estimate
+    /// folders, a pipeline's or a Shortcut's files) not touched for `days`, or `temporaryDays`
+    /// when that is shorter or backups are kept for ever. A folder that holds only folders (`clipboard`, `results`, `downloads` …)
+    /// holds one per item: each goes on its own date. Anything else goes on its own. Blocks;
+    /// call it off the main actor.
+    public static func prune(days: Int, backups: BackupStore, temporary: URL = Paths.temporary, now: Date = Date()) {
+        if days > 0 {
+            let removed = backups.prune(olderThan: days, now: now)
+            if removed > 0 { Log.backups.info("Pruned \(removed) backups older than \(days) days") }
+        }
+        let limit = days > 0 ? min(days, temporaryDays) : temporaryDays
+        let cutoff = now.addingTimeInterval(-Double(limit) * 86400)
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isDirectoryKey]
+        func children(_ folder: URL) -> [URL] { (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? [] }
+        func isFolder(_ url: URL) -> Bool { (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false }
+        func isOld(_ url: URL) -> Bool { ((try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? now) < cutoff }
+        // A folder's date moves when something is added to it or removed from it.
+        for entry in children(temporary) {
+            let inside = isFolder(entry) ? children(entry) : []
+            if isFolder(entry), inside.allSatisfy(isFolder) {
+                for item in inside where isOld(item) { try? fm.removeItem(at: item) }
+            } else if isOld(entry) {
+                try? fm.removeItem(at: entry)
+            }
         }
     }
 }
