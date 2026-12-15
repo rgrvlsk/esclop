@@ -7,18 +7,19 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>New versions of L'Esclop, written by Scripts/appcast.sh.</description>
     <language>en</language>
     <item>
-      <title>L'Esclop 0.2.1</title>
-      <pubDate>Sun, 13 Dec 2026 03:47:53 GMT</pubDate>
-      <sparkle:version>18</sparkle:version>
-      <sparkle:shortVersionString>0.2.1</sparkle:shortVersionString>
+      <title>L'Esclop 0.2.2</title>
+      <pubDate>Tue, 15 Dec 2026 03:19:52 GMT</pubDate>
+      <sparkle:version>21</sparkle:version>
+      <sparkle:shortVersionString>0.2.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <description sparkle:format="markdown"><![CDATA[- Choose compression and output format before starting a manual batch. Green bars show the fraction saved.
-- Image conversions now replace the source by default. Explicit output settings still apply. In-place images retain Finder tags, label colour, comments, extension visibility and stored icon coordinates.
-- Compare a kept original with its result in Originals. After a batch, reveal its backups in Finder or delete them permanently.]]></description>
-      <enclosure url="https://github.com/rgrvlsk/esclop/releases/download/v0.2.1/LEsclop-0.2.1.dmg" length="50207688" type="application/x-apple-diskimage" sparkle:edSignature="ZxAvxGtWMohgsq7RaF0IHTe5QVoKI0XhuSoGYYE4NKDqq24ocnICuxwG1fZVj0BTKKLxAw783ZNhhbVFhhUDBA=="></enclosure>
+      <description sparkle:format="markdown"><![CDATA[- Find clipboard, folder and drop settings by source. Preview which workflow handles a new file in a watched folder.
+- Edit pipelines under Workflows, try them on a copy and see when more than one workflow matches.
+- Set compression and saving by file type, preview the destination and open Originals from Saving. Existing settings and pipeline files keep working.
+- Keep the watched folder count up to date if a folder appears or moves while macOS asks for access.]]></description>
+      <enclosure url="https://github.com/rgrvlsk/esclop/releases/download/v0.2.2/LEsclop-0.2.2.dmg" length="50345246" type="application/x-apple-diskimage" sparkle:edSignature="NNBvVrKjViNKmpMgFuW5ggWzhhr00zzw8WxHpdq78kry9zYSDpjpy9Q1qtuS40+e8fhoXkvMyaua0HJH5Qf9AQ=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 46Wl2s1gB8bHh+3q+m1F5PzpFHFjE9i4jh5ekHl13tTTKRvDElKr3ZiMdCSMYhOnLwwFShYu4rHSKCX9C54xBw==
-length: 1692
+edSignature: vlikQ57ewPfUYUl+19GYykuDBehS+uQweDYf5IsfydzWEySICFFgL+lE8yjxtwD2z15Zdfs3sX46mx6k+WsRDQ==
+length: 1720
 -->
