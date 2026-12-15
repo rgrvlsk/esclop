@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Settings › Floating results › Preset zones: every pipeline that can be a preset zone, with a
+// Settings › Drag & Drop › Preset zones: every pipeline that can be a preset zone, with a
 // switch and, for the ones that are on, buttons to move it up or down. A saved pipeline's switch
 // is its "A preset zone while dragging" trigger, the same one the pipeline editor shows; a
 // built-in preset's switch adds it to the `presetZones` setting, which also holds the order.
@@ -14,14 +14,13 @@ struct PresetZoneList: View {
     let descriptor: SettingDescriptor
     let model: SettingsViewModel
     let label: AnyView
-    /// Bumped after a trigger changes in a pipeline file, which the setting alone may not show.
-    @State private var revision = 0
+    @State private var sample: MediaKind = .image
+    @State private var failure: String?
 
     private var order: [String] { (descriptor.value?.arrayValue ?? []).compactMap(\.stringValue) }
 
     private var catalog: [PresetZone] {
-        _ = revision
-        let saved = (try? model.pipelines?.list()) ?? []
+        let saved = model.savedWorkflows
         return PresetZones.catalog(saved: saved, order: order)
     }
 
@@ -38,7 +37,7 @@ struct PresetZoneList: View {
                         .accessibilityHidden(true)
                     TitledToggle(
                         title: zone.title,
-                        subtitle: zone.builtIn ? Strings.text("Built-in template") : Strings.text("Saved pipeline"),
+                        subtitle: zone.builtIn ? Strings.text("Built-in template") : Strings.text("Saved workflow"),
                         isOn: Binding(get: { zone.isOn }, set: { turn(zone, on: $0, in: zones) })
                     )
                     .toggleStyle(.switch)
@@ -55,6 +54,12 @@ struct PresetZoneList: View {
                 }
                 .padding(.leading, 12)
             }
+            Divider()
+            MediaPicker(kind: $sample)
+            let shown = PresetZones.shown(zones, dragged: [sample])
+            Text(shown.isEmpty ? Strings.text("No compatible zones") : shown.map(\.title).joined(separator: "  ·  "))
+                .font(.callout)
+            if let failure { Text(failure).foregroundStyle(Ink.error) }
             Text(Strings.text("A drag shows the first four that work on every file in it, beside the drop zone."))
                 .font(.callout)
                 .foregroundStyle(Ink.secondary)
@@ -75,16 +80,18 @@ struct PresetZoneList: View {
     }
 
     private func turn(_ zone: PresetZone, on: Bool, in zones: [PresetZone]) {
-        Self.turn(zone, on: on, in: zones, model: model)
-        revision += 1
+        failure = Self.turn(zone, on: on, in: zones, model: model)
     }
 
     /// A saved pipeline's switch is its trigger; every switch rewrites the order. A pipeline that
     /// went away meanwhile is left alone.
-    static func turn(_ zone: PresetZone, on: Bool, in zones: [PresetZone], model: SettingsViewModel) {
-        if !zone.builtIn, let store = model.pipelines {
-            if on { try? store.attach(.presetZone, to: zone.name) } else { _ = try? store.detach(.presetZone, from: zone.name) }
+    @discardableResult
+    static func turn(_ zone: PresetZone, on: Bool, in zones: [PresetZone], model: SettingsViewModel) -> String? {
+        if !zone.builtIn {
+            do { try model.setTrigger(.presetZone, on: zone.name, enabled: on) }
+            catch { return error.localizedDescription }
         }
         model.set(EsclopSettings.presetZones.key, to: .array(PresetZones.turning(zone.name, on: on, in: zones).map { .string($0) }))
+        return nil
     }
 }

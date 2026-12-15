@@ -99,7 +99,7 @@ glyph; a second click, a click anywhere else, Esc or a command closes it. It nev
 the app, so the app in front keeps its windows, but it takes the keys, so ⌘O works.
 
 - **Header:** "Today" in the serif, and a round gear: Pause L'Esclop ⌃⇧P (Resume L'Esclop while
-  paused), Settings… ⌘, Pipelines…, Originals… (every
+  paused), Settings… ⌘, Workflows…, Originals… (every
   kept original, newest first, with its date, size, Restore and Show in Finder; the total and
   Remove All under them), Show Backups in Finder, Welcome to L'Esclop…, Check for Updates…, Quit
   L'Esclop ⌘Q.
@@ -177,7 +177,7 @@ on that one file. It replaces a long context menu. It is not the menu-bar menu. 
   the person's pipelines ("Your pipeline"), Upload ("Copies a link"; Set Up Uploads… without a
   target, with a chevron since it opens Settings), Copy Link after an upload, Share… ("AirDrop, Mail, Messages"), shelf and upload apps
   when installed; then flat rows Copy ⌘C, Save as… ⇧⌘S, Quick Look ⌘Y and Show in Finder ⌘R
-  with their keys, Run a Shortcut › and Open with ›, and a dashed "Edit Pipelines…". Pipelines
+  with their keys, Run a Shortcut › and Open with ›, and a dashed "Edit Workflows…". Pipelines
   are listed only for the kinds they do something for. The keys work from every tab;
   Compare is the detail's loupe; how long results stay visible is in Settings.
 - Every choice that changes size shows an estimate before it is applied. Long lists are
@@ -207,7 +207,7 @@ current file. When a rule was applied, the result capsule shows a small rule gly
 tooltip "Rule: PNG screenshots → WebP", and the popover opens with the box ticked. The line under
 a ticked box says what the stored rule does; trying another choice leaves the rule as it is,
 and a "Use this from now on" link under it stores the new choice. Rules are
-listed and edited in Settings › Automation › Clipboard rules.
+listed and edited in Settings › Clipboard › Exceptions.
 
 ## Batch window
 When a job brings more files than the stack of three floating results can show (four by
@@ -231,45 +231,39 @@ many copied files, or a list from the CLI or an agent. It comes forward without 
   files join a batch that is still running. VoiceOver announces the batch once, when it ends.
 
 ## Settings
-A warm window (`pr7-settings`): a warm sidebar of seven panes, the search at its top and ⌘1–⌘7
-for the panes, the one shown cream and raised; and the chosen pane as cream panels on the page.
-Each pane opens with its one heading in New York and a line on what it is for ("Automatic / What
-L'Esclop does on its own").
+The warm sidebar groups the ways files come in, what happens to them, what you do with results
+and how the app runs. Search stays at the top and the shared pause at the bottom. Pause stops
+the clipboard and watched folders. You can still drop files.
 
-| Pane | Panels |
+| Pane | What you change |
 |---|---|
-| General | Menu bar (with Open at login), Every file, Keyboard shortcuts, Where results go |
-| Automatic | the pause, Clipboard, Images · Videos · PDFs · Audio in folders, Pipelines |
-| Compression | Normally, When aggressive, then Images · Video · PDF · Audio |
-| Results | Floating results, Drop zone |
-| Uploads | the targets, the default one and automatic uploads |
-| Agents | connect an agent, test the server, what agents may do |
-| Advanced | Updates, Backups, File names and folders, Settings file, Maintenance |
+| Clipboard | What to optimise when copying, what goes back on the clipboard, exceptions and workflows |
+| Folders | One row per folder, a sample file, active types, size and count limits |
+| Drag & Drop | Drop zone, copying results, preset order and compatible zones, workflows |
+| Workflows | Saved workflows, templates, steps, triggers, trial on a copy and manual runs |
+| Compression | Normal and aggressive settings together, conversions and sizes by type, shared metadata and dates |
+| Saving | Same format or conversion, name and folder templates, original retention and recovery |
+| Results | Floating results, screen, timing, batch threshold and All Results |
+| Shortcuts | App shortcuts, keys under the pointer and workflow shortcuts |
+| Uploads | Targets, default target and automatic uploads |
+| Agents | Connect an agent, test its connection and grant individual MCP permissions |
+| General | Open at login, menu bar, updates, settings files and maintenance |
 
-- **A panel is a feature.** It is a cream tile. Its heading is a 36 pt symbol in a sunken
-  circle, the name, and one line on what it does now ("Watching 2 folders", "Off", "Images and
-  PDFs"). When the feature has a switch, the switch is in the heading (charcoal when on) and the
-  settings show under a hairline once the chevron, or the heading, opens it. A panel with no
-  switch and few rows is a tile named in small caps, always open.
-- **Round checks** for a set of kinds: Clipboard's (Images, Videos, PDFs, Audio) and the formats
-  always squeezed hard (JPEG, PNG, GIF, Video, PDF): charcoal with a white check when on, a
-  sand disc with a ring at 3:1 when off, on one pitch. Each is the same setting as
-  before.
-- **Every registry setting is in exactly one panel**, by key; the registry's own sections stay
-  for the CLI and agents. A test fails when a key has no panel or two.
-- **Finding your way among 100 settings:** under the heading, the pane's panels as chips (a
-  click opens the panel and scrolls to it); a dot on a chip and on a sidebar pane, and "2 settings
-  changed" in a panel's status, where something differs from its default; ⌘1–⌘7 for the panes
-  and ↑ ↓ in the sidebar. Pause is a panel heading of its own, and while it is on the panels under
-  it dim and say Paused.
-- A deep link or a search result opens the pane and the closed panel that holds the row, then
-  scrolls to it and marks it. The panes before 0.2 (`images`, `clipboard`, `floatingResults`…)
-  still open from a link, in their new place.
-- Rows keep native controls: a yes-or-no inside a panel is a checkbox (the panel's switch is
-  the feature's), menus are pop-up buttons, sliders show their figure, fields have a stepper and
-  unit; each row has its title and a one-line explanation, and the reset arrow while the value
-  differs from the default. A folder L'Esclop cannot watch is amber with Open Privacy Settings;
-  Add Folder… is a dashed outline.
+- A pane opens with its heading in New York. The rows use native controls and name what changes.
+  The setting description remains available in help and to VoiceOver. Changes show a reset arrow
+  and a dot in the sidebar. A group with a switch puts it beside its heading.
+- The four media types share one selection across Compression, Saving and the folder limits.
+  Each registry key belongs to one panel. Search and deep links select the right type, open
+  any disclosure and mark the row, even when the link names a former pane. ⌘1–⌘7 keep the
+  previous destinations, with ⌘2 opening Folders and ⌘7 opening Updates. ⌘8 and ⌘9 open
+  Clipboard and Workflows. ↑ and ↓ move through the sidebar.
+- A folder shows what happens to each type, its workflows and its exclusions. Its sample
+  represents one new file and uses the watcher's rules. Workflow-only folders remain visible
+  even when all four standard types are off. Ignore files are read for the sample only when
+  the watcher has access.
+- Workflows are the same `.pipeline` files the CLI and MCP use. A source can open a workflow,
+  make a new one with that source or change a saved trigger. The folder uses its first workflow
+  by name. Clipboard and drop use the first compatible workflow for each file.
 
 ## First run
 One warm window, 600 × 540 pt of content under a transparent title bar (`pr8-first-run`), the
@@ -302,15 +296,19 @@ another, so macOS's Desktop question never covers a step. What the tour no longe
 access and the agents.
 
 ## Pipeline editor
-A warm window (`pr9-pipeline-editor`). On the left, a warm sidebar with Yours and Examples (the
+Settings › Workflows opens one workflow in place. Steps and Text edit the same draft. Try on
+a Copy… runs in isolation. The Result section shows the metadata step for the selected type.
+Open in Separate Window and existing `esclop://pipelines` links use the same editor and draft.
+
+The separate editor is a warm window (`pr9-pipeline-editor`). On the left, a warm sidebar with Yours and Examples (the
 built-in templates, with no padlock) in small caps, the open one cream and raised, ↑ and ↓ to
-move and ⌫ to delete one of yours; a dashed "New Pipeline" at the bottom. On the right, one
+move and ⌫ to delete one of yours; a dashed "New workflow" at the bottom. On the right, one
 pipeline on the page:
 
 - **The name as the one heading,** in New York, regular, edited in place, and its description
   under it; Try It…, Run on Files… and a "…" menu (Duplicate, Delete…) as white pills at the top
   right in every state. Run on Files… runs the saved pipeline, so it waits, dimmed, while there
-  are changes to save (Save is in the toolbar). An example says so and offers Make It Mine.
+  are changes to save (Save is in the toolbar). An example says so and offers Customise….
 - **One sentence of chips:** "Runs for [PNG files named “Screenshot”] when [copied] or [new in
   Inbox] ⊕". A connective travels with its chip and ⊕ with the last one, so a line never ends on
   "or". The filter chip opens the filter in a popover; a trigger chip and ⊕ open what runs it.
@@ -434,7 +432,7 @@ A result takes Clop's keys, with Clop's modifiers, where it has the action: on t
 pointer moved onto and rests on (after 200 ms, with no click, and the app in front keeps its
 window; a card that appears or moves under a still pointer waits for it to move), and on the
 card with the keys (a click, or the "Go to the newest result" hotkey, ⌃⇧N by default, in
-Settings › General and on the last onboarding page). "Show the last result" (unset by default)
+Settings › Shortcuts and on the last onboarding page). "Show the last result" (unset by default)
 brings back the newest result that is not on screen; pressed again it goes further back, never
 round to one it pushed off the three places, and beeps at the oldest. The hotkey lends the keys:
 Esc on the card, or Undo, Copy or Save (by key or by click), gives them back to the app in

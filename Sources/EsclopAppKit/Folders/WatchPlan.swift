@@ -187,6 +187,15 @@ public enum WatchPlan {
 
     /// Every folder to watch, from the settings and the pipelines' folder triggers.
     public static func targets(settings: SettingsStore, pipelines: [Pipeline]) -> [WatchTarget] {
+        let active = lists.compactMap { kind, enabled, list in
+            enabled.value(in: settings) ? (kind, true, list.value(in: settings)) : nil
+        }
+        return targets(memberships: active, pipelines: pipelines, rules: FolderRules.all(in: settings))
+    }
+
+    /// The editor includes inactive memberships so people can still find and change them.
+    /// Only active types enter the plan, just as when the watcher builds it.
+    static func targets(memberships: [(MediaKind, Bool, [String])], pipelines: [Pipeline], rules: [FolderRules]) -> [WatchTarget] {
         var byFolder: [URL: WatchTarget] = [:]
         var order: [URL] = []
         func target(_ folder: URL) -> WatchTarget {
@@ -196,11 +205,11 @@ public enum WatchPlan {
             }
             return byFolder[folder]!
         }
-        for (kind, enabled, list) in lists where enabled.value(in: settings) {
-            for path in list.value(in: settings) {
+        for (kind, enabled, paths) in memberships {
+            for path in paths {
                 let folder = canonical(path)
                 var entry = target(folder)
-                entry.kinds.insert(kind)
+                if enabled { entry.kinds.insert(kind) }
                 byFolder[folder] = entry
             }
         }
@@ -215,7 +224,6 @@ public enum WatchPlan {
                 byFolder[folder] = entry
             }
         }
-        let rules = FolderRules.all(in: settings)
         return order.compactMap { folder in
             byFolder[folder].map { target in
                 var target = target

@@ -191,6 +191,7 @@ public enum SettingPresentation {
 
     /// The switch that has to be on for a setting to matter: the row is dimmed while it is off.
     public static let dependsOn: [String: String] = [
+        "appendClipboardResults": "autoCopyToClipboard",
         "autoHideFloatingResultsAfter": "autoHideFloatingResults",
         "autoHideClipboardResultAfter": "autoHideFloatingResults",
         "targetVideoFPS": "capVideoFPS",

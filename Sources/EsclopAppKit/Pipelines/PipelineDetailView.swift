@@ -14,7 +14,9 @@ struct PipelineDetailView: View {
     @Bindable var model: PipelineEditorModel
     /// Asks to delete the pipeline shown; nil for an example or a new one.
     var delete: (() -> Void)?
+    var back: (() -> Void)?
     @State private var tryingIt = false
+    @State private var showOptions = false
     /// The list is taller than the window: a legacy scroller shows at the right.
     @State private var overflows = false
 
@@ -39,7 +41,8 @@ struct PipelineDetailView: View {
                 list
             }
         }
-        .modifier(DetailChrome(model: model, tryingIt: $tryingIt))
+        .modifier(DetailChrome(model: model, tryingIt: $tryingIt, back: back))
+        .onAppear { showOptions = model.settingsOrigin == .shortcuts }
     }
 
     /// A plain list on the warm page: each row draws its own tile, and the steps keep the
@@ -50,7 +53,13 @@ struct PipelineDetailView: View {
             // An example can be read, not changed: its chips and steps still open, their
             // controls are disabled inside.
             // 15 pt under the description, so it does not read as a row of chips.
+            if back != nil {
+                Text(Strings.text("When it runs")).warmLabel().warmRow(top: Spacing.m, bottom: 0)
+            }
             PipelineSentence(model: model).warmRow(top: 10, bottom: 0)
+            if let conflict = model.triggerConflict {
+                PanelFooter(text: conflict).warmRow(top: Spacing.xs, bottom: 0)
+            }
             PipelineStepsSection(model: model)
             optionsSection
                 .disabled(model.isTemplate)
@@ -62,7 +71,7 @@ struct PipelineDetailView: View {
         .readsOverflow($overflows)
         // Even gutters, with or without a scroller showing.
         .environment(\.rowTrailing, Gutter.trailing(Spacing.xl, overflows: overflows))
-        .environment(\.defaultMinListRowHeight, 0)
+        .environment(\.defaultMinListRowHeight, 1)
         .labeledContentStyle(PanelRowStyle())
     }
 }
@@ -71,6 +80,8 @@ struct PipelineDetailView: View {
 private struct DetailChrome: ViewModifier {
     @Bindable var model: PipelineEditorModel
     @Binding var tryingIt: Bool
+    @State private var discardNew = false
+    var back: (() -> Void)?
 
     /// Nothing marked wrong, in the steps or in the text.
     private var canSave: Bool {
@@ -83,12 +94,47 @@ private struct DetailChrome: ViewModifier {
             Text(Strings.text("Text")).tag(true)
         }
         .pickerStyle(.segmented)
-        .accessibilityLabel(Strings.text("Show the pipeline as steps or as text"))
-        .help(Strings.text("Show the pipeline as steps or as text"))
+        .accessibilityLabel(Strings.text("Show the workflow as steps or as text"))
+        .help(Strings.text("Show the workflow as steps or as text"))
     }
 
     func body(content: Content) -> some View {
-        content
+        Group {
+            if let back {
+                VStack(spacing: Spacing.s) {
+                    HStack {
+                        Button(action: back) { Label(Strings.text("Workflows"), systemImage: "chevron.left") }
+                        Spacer()
+                        viewPicker.labelsHidden().fixedSize()
+                        Spacer()
+                        if !model.isTemplate {
+                            if model.selection == .new {
+                                Button { discardNew = true } label: { Image(systemName: "trash") }
+                                    .accessibilityLabel(Strings.text("Discard Changes"))
+                                    .confirmationDialog(Strings.text("Discard this workflow?"), isPresented: $discardNew, titleVisibility: .visible) {
+                                        Button(Strings.text("Discard Changes"), role: .destructive) {
+                                            model.select(nil)
+                                            back()
+                                        }
+                                    }
+                            } else {
+                                Button { model.revert() } label: { Image(systemName: "arrow.uturn.backward") }
+                                    .accessibilityLabel(Strings.text("Revert")).disabled(!model.hasChanges)
+                            }
+                            Button(Strings.text("Save")) { model.save() }
+                                .buttonStyle(PillButtonStyle(prominent: true, compact: true))
+                                .keyboardShortcut("s", modifiers: .command)
+                                .disabled(!canSave || !model.hasChanges)
+                        }
+                    }
+                    .buttonStyle(PillButtonStyle(compact: true))
+                    .padding(.horizontal, Spacing.xl)
+                    content
+                }
+            } else {
+                standalone(content)
+            }
+        }
         .sheet(isPresented: $tryingIt) {
             VStack(spacing: 0) {
                 Form { PipelineTryItSection(model: model) }
@@ -106,6 +152,10 @@ private struct DetailChrome: ViewModifier {
             .frame(width: 560, height: 460)
             .designTint()
         }
+    }
+
+    private func standalone(_ content: Content) -> some View {
+        content
         .modifier(NoToolbarTitle())
         .toolbar {
             // Over the pipeline's column, not the window's middle: half the sidebar along. The
@@ -157,9 +207,14 @@ extension PipelineDetailView {
         VStack(alignment: .leading, spacing: Spacing.m) {
             // One layout at every width and in every state: the pills at the top right, the
             // name taking the rest and giving way when it is long.
-            HStack(alignment: .top, spacing: Spacing.l) {
+            if back != nil {
                 names
-                actions.padding(.top, 6)
+                actions
+            } else {
+                HStack(alignment: .top, spacing: Spacing.l) {
+                    names
+                    actions.padding(.top, 6)
+                }
             }
             if model.isTemplate {
                 HStack(spacing: Spacing.m) {
@@ -167,7 +222,7 @@ extension PipelineDetailView {
                         .foregroundStyle(Ink.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button(Strings.text("Make It Mine")) { model.duplicate() }
+                    Button(Strings.text("Customise…")) { model.duplicate() }
                         .buttonStyle(PillButtonStyle(prominent: true, compact: true))
                         .accessibilityLabel(Strings.format("Make %@ yours", model.draft.name))
                 }
@@ -221,7 +276,7 @@ extension PipelineDetailView {
     /// Try It…, Run on Files…, and a menu with Duplicate and Delete….
     private var actions: some View {
         HStack(spacing: Spacing.s) {
-            Button(Strings.text("Try It…")) { tryingIt = true }
+            Button(Strings.text(back == nil ? "Try It…" : "Try on a Copy…")) { tryingIt = true }
                 .help(Strings.text("Run the pipeline as it is here on a copy of a file"))
             if case .saved = model.selection {
                 // It runs the saved pipeline: it waits while there are changes to save.
@@ -245,17 +300,41 @@ extension PipelineDetailView {
 
     private var optionsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(Strings.text("Options")).warmLabel().accessibilityAddTraits(.isHeader)
-            option(
-                Strings.text("Optimise first"),
-                Strings.text("Compress the file before the steps run, unless the first step re-encodes it anyway."),
-                isOn: $model.draft.optimiseFirst
-            )
+            Text(Strings.text("Result")).warmLabel().accessibilityAddTraits(.isHeader)
+            if let section = model.currentSection {
+                Text(section.steps.contains(where: { $0.name == "stripExif" }) ? Strings.text("Remove metadata") : Strings.text("No metadata removal step"))
+                    .foregroundStyle(Ink.secondary)
+            }
             option(
                 Strings.text("Run without a floating result"),
                 Strings.text("Nothing appears on screen when it runs on its own."),
                 isOn: $model.draft.hideResult
             )
+            DisclosureGroup(Strings.text("Other options"), isExpanded: $showOptions) {
+                VStack(alignment: .leading, spacing: Spacing.m) {
+                    LabeledContent(Strings.text("Keyboard shortcut")) {
+                        TextField("ctrl+alt+cmd+b", text: $model.draft.hotkey)
+                            .labelsHidden()
+                            .accessibilityLabel(Strings.text("Keyboard shortcut"))
+                    }
+                    if !model.draft.hotkey.isEmpty, Hotkeys.shortcut(model.draft.hotkey) == nil {
+                        Text(Strings.text("Invalid shortcut. Use a modifier and a key, e.g. cmd+shift+b.")).foregroundStyle(Ink.error)
+                    }
+                    LabeledContent(Strings.text("Symbol")) {
+                        TextField("wand.and.stars", text: $model.draft.icon)
+                            .labelsHidden()
+                            .accessibilityLabel(Strings.text("Symbol"))
+                        Image(systemName: model.draft.icon.isEmpty ? "wand.and.stars" : model.draft.icon)
+                            .frame(width: 20).accessibilityHidden(true)
+                    }
+                    option(
+                        Strings.text("Optimise first"),
+                        Strings.text("Compress the file before the steps run, unless the first step re-encodes it anyway."),
+                        isOn: $model.draft.optimiseFirst
+                    )
+                }
+                .padding(.top, Spacing.s)
+            }
         }
         .padding(.horizontal, Spacing.l)
         .padding(.vertical, 14)

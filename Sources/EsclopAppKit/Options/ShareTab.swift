@@ -62,7 +62,7 @@ struct ShareTab: View {
             .padding(.leading, 20)
             .padding(.trailing, 20)
             Button { app.onOpenPipelines?(nil) } label: {
-                Label(Strings.text("Edit Pipelines…"), systemImage: "plus")
+                Label(Strings.text("Edit Workflows…"), systemImage: "plus")
                     .font(OptionsType.bodyStrong)
                     .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
                     .padding(.horizontal, 23)

@@ -13,6 +13,7 @@ public final class SettingsWindowController {
     public let agents: AgentsModel
     let actions: SettingsActions
     private(set) var window: NSWindow?
+    private var closeObserver: NSObjectProtocol?
 
     public init(model: SettingsViewModel, agents: AgentsModel = AgentsModel(), actions: SettingsActions) {
         self.model = model
@@ -56,6 +57,11 @@ public final class SettingsWindowController {
         window.contentMinSize = NSSize(width: 720, height: 480)
         window.center()
         window.setFrameAutosaveName("dev.esclop.settings")
+        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak model] _ in
+            MainActor.assumeIsolated {
+                if model?.editor?.settingsOrigin != nil { model?.editor?.discardTry() }
+            }
+        }
         return window
     }
 }

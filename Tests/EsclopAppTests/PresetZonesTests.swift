@@ -171,6 +171,6 @@ import Testing
         #expect(EsclopSettings.all.contains { $0.key == "presetZones" })
         let descriptor = try RegistrySettingsProvider(store: TestSettings().store).descriptor(forKey: "presetZones")
         #expect(SettingPresentation.control(for: descriptor) == .presetZones)
-        #expect(SettingsPane.place(of: "presetZones")?.pane == .results)
+        #expect(SettingsPane.place(of: "presetZones")?.pane == .dragDrop)
     }
 }

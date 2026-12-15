@@ -13,8 +13,7 @@ struct SettingRow: View {
     let descriptor: SettingDescriptor
     let model: SettingsViewModel
     let actions: SettingsActions
-    /// A shorter name the tile makes clear ("Images" under "When aggressive"); it drops the
-    /// explanation, which only said the same.
+    /// The shorter title when the picker or section already names the file type.
     var shortTitle: String?
 
     var key: String { descriptor.key }
@@ -27,11 +26,12 @@ struct SettingRow: View {
                 // trailing edge; the explanation under them, the tile's whole width.
                 HStack(alignment: .center, spacing: Spacing.s) {
                     control
-                        .accessibilityHint(shortTitle == nil ? "" : descriptor.summary)
+                        .accessibilityHint(descriptor.summary)
+                        .help(descriptor.summary)
                     resetButton
                         .frame(width: 24)
                 }
-                if shortTitle == nil {
+                if key.hasPrefix("allow") || key == EsclopSettings.optimiseURLClipboard.key {
                     Text(Typeset.smart(descriptor.summary))
                         .font(.system(size: 11.5))
                         .foregroundStyle(Ink.secondary)
@@ -103,7 +103,11 @@ struct SettingRow: View {
     /// The title, its explanation and the reset arrow, for the editors that lay out a list.
     private var label: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            SettingLabel(title: shortTitle ?? descriptor.title, summary: descriptor.summary)
+            if key == EsclopSettings.presetZones.key || key == EsclopSettings.clipboardIgnoredAppBundleIds.key {
+                title.help(descriptor.summary).accessibilityHint(descriptor.summary)
+            } else {
+                SettingLabel(title: shortTitle ?? descriptor.title, summary: descriptor.summary)
+            }
             if model.isModified(key) {
                 Spacer(minLength: 8)
                 resetButton
@@ -163,7 +167,7 @@ struct SettingRow: View {
                 title
             }
         case .folders:
-            FolderListEditor(descriptor: descriptor, model: model, label: AnyView(label))
+            FolderOverview(model: model, actions: actions)
         case .apps:
             StringListEditor(descriptor: descriptor, model: model, label: AnyView(label))
         case .clipboardRules:
@@ -193,17 +197,25 @@ struct SettingRow: View {
 extension View {
     /// A setting's context menu, wherever its control is drawn: reset, its link, its command.
     func settingMenu(_ descriptor: SettingDescriptor, model: SettingsViewModel, actions: SettingsActions) -> some View {
+        contextMenu { SettingCommands(descriptor: descriptor, model: model, actions: actions) }
+    }
+}
+
+struct SettingCommands: View {
+    let descriptor: SettingDescriptor
+    let model: SettingsViewModel
+    let actions: SettingsActions
+
+    var body: some View {
         let key = descriptor.key
-        return contextMenu {
-            Button(Strings.text("Reset to Default")) { model.reset(key) }
-                .disabled(!model.isModified(key))
-            Divider()
-            if let link = model.link(to: key) {
-                Button(Strings.text("Copy Link to Setting")) { actions.copy(link.absoluteString) }
-            }
-            Button(Strings.text("Copy Terminal Command")) {
-                actions.copy("esclop settings set \(key) \(SettingRow.shellQuoted(SettingsViewModel.text(for: descriptor.value ?? descriptor.defaultValue)))")
-            }
+        Button(Strings.text("Reset to Default")) { model.reset(key) }
+            .disabled(!model.isModified(key))
+        Divider()
+        if let link = model.link(to: key) {
+            Button(Strings.text("Copy Link to Setting")) { actions.copy(link.absoluteString) }
+        }
+        Button(Strings.text("Copy Terminal Command")) {
+            actions.copy("esclop settings set \(key) \(SettingRow.shellQuoted(SettingsViewModel.text(for: descriptor.value ?? descriptor.defaultValue)))")
         }
     }
 }

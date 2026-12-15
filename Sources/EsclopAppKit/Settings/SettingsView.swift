@@ -21,10 +21,17 @@ public struct SettingsView: View {
 
     public var body: some View {
         HStack(spacing: 0) {
-            SettingsSidebar(model: model)
+            SettingsSidebar(model: model, actions: actions)
                 .frame(width: 216)
                 .background(Surface.sidebar.ignoresSafeArea())
-            SettingsPaneView(pane: model.pane, model: model, agents: agents, actions: actions)
+            Group {
+                if model.pane == .workflows, let editor = model.editor, editor.settingsOrigin != nil {
+                    WorkflowDetail(model: model, editor: editor)
+                } else {
+                    SettingsPaneView(pane: model.pane, model: model, agents: agents, actions: actions)
+                        .id(model.pane)
+                }
+            }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .warmPage()
@@ -40,9 +47,9 @@ public struct SettingsView: View {
 public struct SettingsActions {
     public var reveal: @MainActor (URL) -> Void
     public var copy: @MainActor (String) -> Void
-    /// L'Esclop's data folder (pipelines, backups, logs), for the Advanced pane.
+    /// L'Esclop's data folder (pipelines, backups, logs), for the General pane.
     public var supportFolder: URL?
-    /// Opens the pipeline editor (the Advanced pane's Pipelines row).
+    /// Opens the pipeline editor (the Workflows pane).
     public var openPipelines: (@MainActor () -> Void)?
     /// The settings General's Export… and Import… carry (`SettingsFile`).
     public var settingsStore: SettingsStore?
@@ -64,6 +71,7 @@ public struct SettingsActions {
 /// list, Return opens a found setting, ↓ from the search field goes into the list.
 struct SettingsSidebar: View {
     @Bindable var model: SettingsViewModel
+    let actions: SettingsActions
     @State private var hit: String?
     @FocusState private var listFocused: Bool
     /// The keyboard came to the list (Tab, ↓, an arrow): its ring shows until a click.
@@ -90,6 +98,7 @@ struct SettingsSidebar: View {
                     list
                 }
                 .scrollIndicators(.never)
+                .onChange(of: model.pane) { if !searching { proxy.scrollTo(model.pane) } }
                 .onChange(of: hit) { if let hit { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { proxy.scrollTo(hit) } } }
             }
             .focusable()
@@ -114,17 +123,31 @@ struct SettingsSidebar: View {
                 model.open(found)
                 return .handled
             }
+            if let pause = model.descriptor(EsclopSettings.pauseAutomaticOptimisations.key) {
+                Button {
+                    model.set(pause.key, to: .bool(!model.paused))
+                } label: {
+                    Label(model.paused ? Strings.text("Resume automatic tasks") : Strings.text("Pause automatic tasks"),
+                          systemImage: model.paused ? "play.circle.fill" : "pause.circle")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(PillButtonStyle(compact: true))
+                .help(Strings.text("Clipboard and folders"))
+                .accessibilityHint(Strings.text("Clipboard and folders"))
+                .settingMenu(pause, model: model, actions: actions)
+                .padding(.bottom, Spacing.m)
+            }
         }
         .padding(.horizontal, Spacing.m)
         .padding(.top, Spacing.xs)
         .onChange(of: model.query) { hit = nil }
         .background {
-            // ⌘1 to ⌘7 open the panes as they are listed, from a search too.
-            ForEach(Array(SettingsPane.allCases.prefix(9).enumerated()), id: \.element) { index, pane in
+            // Keep the old ⌘1…7 destinations. The former Advanced pane now starts at Updates.
+            ForEach(Self.shortcuts.indices, id: \.self) { index in
                 Button("") {
                     model.query = ""
                     keyboardMoved = false
-                    model.pane = pane
+                    model.open(Self.shortcuts[index])
                 }
                 .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
                 .hidden()
@@ -133,16 +156,25 @@ struct SettingsSidebar: View {
         }
     }
 
+    static let shortcuts: [SettingsRoute] = [
+        .init(pane: .general), .init(pane: .folders), .init(pane: .compression), .init(pane: .results),
+        .init(pane: .uploads), .init(pane: .agents), .init(pane: .general, row: EsclopSettings.checkForUpdatesAutomatically.key),
+        .init(pane: .clipboard), .init(pane: .workflows),
+    ]
+
     private var searching: Bool { !model.query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     @ViewBuilder private var list: some View {
         if !searching {
             VStack(spacing: 2) {
                 ForEach(Array(SettingsPane.allCases.enumerated()), id: \.element) { index, pane in
+                    if pane == .workflows || pane == .results || pane == .agents {
+                        Divider().padding(.vertical, 4)
+                    }
                     let selected = model.pane == pane
                     Button {
                         keyboardMoved = false
-                        model.pane = pane
+                        model.open(SettingsRoute(pane: pane))
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: pane.symbol)
@@ -160,8 +192,7 @@ struct SettingsSidebar: View {
                                     .help(Strings.text("Needs attention"))
                                     .accessibilityHidden(true)
                             } else if let changed = changed(in: pane) {
-                                // Settings here differ from their defaults: the dot the panels'
-                                // index uses, the count in its help.
+                                // The help names how many settings differ from their defaults.
                                 Circle().fill(Ink.text.opacity(0.55)).frame(width: 5, height: 5)
                                     .help(changed == 1 ? Strings.text("1 setting changed") : Strings.format("%d settings changed", changed))
                                     .accessibilityHidden(true)
@@ -171,7 +202,8 @@ struct SettingsSidebar: View {
                     .buttonStyle(SidebarRowStyle(selected: selected, focused: listFocused && keyboardMoved))
                     // The list is the one keyboard stop; the arrows move inside it.
                     .focusable(false)
-                    .help(Strings.format("%@ (⌘%d)", pane.title, index + 1))
+                    .id(pane)
+                    .help(Self.shortcuts.firstIndex { $0.pane == pane }.map { Strings.format("%@ (⌘%d)", pane.title, $0 + 1) } ?? pane.title)
                     .accessibilityLabel(pane.title)
                     .accessibilityValue(([Strings.format("%d of %d", index + 1, SettingsPane.allCases.count)] + [needsAttention(pane) ? Strings.text("Needs attention") : nil, changed(in: pane).map { $0 == 1 ? Strings.text("1 setting changed") : Strings.format("%d settings changed", $0) }].compactMap { $0 }).joined(separator: ", "))
                     .accessibilityAddTraits(selected ? [.isSelected] : [])
@@ -278,7 +310,7 @@ struct SettingsSidebar: View {
         } else {
             let panes = SettingsPane.allCases
             guard let index = panes.firstIndex(of: model.pane), panes.indices.contains(index + step) else { return }
-            model.pane = panes[index + step]
+            model.open(SettingsRoute(pane: panes[index + step]))
         }
     }
 }

@@ -9,9 +9,10 @@ The language follows Clop's step names and syntax. Supported operations depend o
 engine and host; see [Coming from Clop](#coming-from-clop) for differences.
 esclop adds a file format around it (front matter, sections per kind of file, comments).
 
-In the app, the pipeline editor (menu → Pipelines…, or `esclop://pipelines`) makes and changes
-pipelines without the text: it saves the same files, written the way `esclop pipeline show`
-prints them.
+In the app, open Settings › Workflows to make or edit a pipeline. Start with a template or
+choose New workflow. Choose when it runs, arrange the steps and use Try on a Copy… before
+saving. The text view and the separate editor (`esclop://pipelines`) use the same draft.
+Saving writes the same files that `esclop pipeline show` prints.
 
 This page is the reference for people and for agents. The same catalog is available in code as
 `PipelineLanguage.steps`, and `PipelineLanguage.referenceMarkdown()` prints a compact version.
@@ -101,7 +102,7 @@ A plain Clop pipeline is just an `[any]` section, so Clop text is a valid `.pipe
 |---|---|
 | `clipboard` | on files and images you copy, instead of the plain optimisation, for the kinds it has steps for; the clipboard settings still decide which copies L'Esclop handles. It runs on a copy of a copied file, never on the original, and the copy goes back on the clipboard; `if(copiedBy:)` sees the app the copy was made in |
 | `dropZone` | on files dropped on the drop zone (not on its harder drop), instead of the plain optimisation, for the kinds it has steps for |
-| `presetZone` | from a preset zone beside the drop zone while you drag (order and built-in templates: Settings › Floating results › Preset zones) |
+| `presetZone` | from a preset zone beside the drop zone while you drag (order and built-in templates: Settings › Drag & Drop › Preset zones) |
 | `folder("~/path")` | on new files directly in that folder, instead of the plain optimisation, for the kinds it has steps for; the folder is watched even when no Settings list names it |
 | `rightClick` | from Finder's right-click menu: Quick Actions › Run a Pipeline with L’Esclop… lists every pipeline with this trigger (one runs straight away) |
 | `cli` | as a quick action offered by the command line |

@@ -152,19 +152,20 @@ import Testing
     /// row and the error, in one window. It waits longer: the row scrolls into view first.
     @Test(arguments: [ColorScheme.light, .dark])
     func deepLinkToARefusedValue(scheme: ColorScheme) async throws {
-        let model = model(TestSettings())
+        let settings = TestSettings()
+        let model = model(settings)
         model.set("imageCompression", text: "45")
-        model.open(SettingsRoute(pane: .automatic, row: "maxImageSizeMB"))
+        model.open(SettingsRoute(pane: .folders, row: "maxImageSizeMB"))
         model.set("maxImageSizeMB", text: "50000")
         let size = try await Self.renderWindow(SettingsView(model: model), size: CGSize(width: 780, height: 600), name: "settings-deep-link-error", scheme: scheme, settle: .milliseconds(600), warm: true)
         #expect(size.width == 780)
     }
 
-    /// Advanced › Updates, reached by its link.
+    /// General › Updates, reached by its link.
     @Test(arguments: [ColorScheme.light, .dark])
     func updates(scheme: ColorScheme) async throws {
         let model = model(TestSettings())
-        model.open(SettingsRoute(pane: .advanced, row: "installUpdatesAutomatically"))
+        model.open(SettingsRoute(pane: .general, row: "installUpdatesAutomatically"))
         let size = try await Self.renderWindow(SettingsView(model: model), size: CGSize(width: 780, height: 600), name: "settings-updates", scheme: scheme, settle: .milliseconds(600), warm: true) {
             // While the window is open: a closed one never reports the row (council C7-F1).
             #expect(await eventually(.seconds(10)) { model.markInView == "installUpdatesAutomatically" }, "scrolled into view and marked")
@@ -172,7 +173,7 @@ import Testing
         #expect(size.width > 0)
     }
 
-    /// Search hits and links to rows in General and Advanced, with the window already open on another pane:
+    /// Search hits and links to rows in General and Shortcuts, with the window already open on another pane:
     /// each row comes into view marked, however late the pane lays out (council C7-F1). The picture
     /// is the last one, the pause hotkey.
     @Test(arguments: [ColorScheme.light, .dark])
@@ -205,18 +206,18 @@ import Testing
     @Test(arguments: [ColorScheme.light, .dark])
     func keyboardShortcuts(scheme: ColorScheme) async throws {
         let model = model(TestSettings())
-        model.open(SettingsRoute(pane: .general, row: EsclopSettings.cardKeysUnderPointer.key))
+        model.open(SettingsRoute(pane: .shortcuts, row: EsclopSettings.cardKeysUnderPointer.key))
         try await Self.renderWindow(SettingsView(model: model), size: CGSize(width: 780, height: 600), name: "settings-keyboard-shortcuts", scheme: scheme, settle: .milliseconds(600), warm: true) {
             #expect(await eventually(.seconds(10)) { model.markInView == EsclopSettings.cardKeysUnderPointer.key }, "scrolled into view and marked")
         }
     }
 
-    /// Advanced › Settings on another Mac: Export… and Import…, reached by its search row.
+    /// General › Settings on another Mac: Export… and Import…, reached by its search row.
     @Test(arguments: [ColorScheme.light, .dark])
     func settingsFile(scheme: ColorScheme) async throws {
         let settings = TestSettings()
         let model = model(settings)
-        model.open(SettingsRoute(pane: .advanced, row: SettingsPaneView.settingsFileRow))
+        model.open(SettingsRoute(pane: .general, row: SettingsPaneView.settingsFileRow))
         let view = SettingsView(model: model, actions: SettingsActions(settingsStore: settings.store))
         try await Self.renderWindow(view, size: CGSize(width: 780, height: 600), name: "settings-export-import", scheme: scheme, settle: .milliseconds(600))
     }
@@ -272,14 +273,13 @@ import Testing
         try await Self.renderWindow(warned, size: CGSize(width: 520, height: 760), name: "settings-upload-editor-private-link", scheme: scheme)
     }
 
-    /// Settings › Automatic with Clipboard open, tall enough for every row, with an ignored app
+    /// Settings › Clipboard, tall enough for every row, with an ignored app
     /// shown by its name.
     @Test(arguments: [ColorScheme.light, .dark])
     func clipboardPane(scheme: ColorScheme) async throws {
         let model = model(TestSettings())
         model.set("clipboardIgnoredAppBundleIds", to: .array([.string("com.apple.TextEdit")]))
-        model.pane = .automatic
-        model.expanded = ["automatic.clipboard"]
+        model.pane = .clipboard
         try await Self.renderWindow(SettingsView(model: model), size: CGSize(width: 780, height: 1100), name: "settings-clipboard", scheme: scheme, warm: true)
     }
 
@@ -293,8 +293,7 @@ import Testing
         try await Self.renderWindow(SettingsView(model: model), size: CGSize(width: 780, height: 600), name: "settings-search-none", scheme: scheme, warm: true)
     }
 
-    /// Automatic as the target draws it: a kind's panel open on its folders, one of them a
-    /// folder macOS keeps L'Esclop out of, for a side-by-side with `pr7-settings`.
+    /// The folder list with a folder macOS keeps L’Esclop out of.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ESCLOP_RENDER_ALL"] == "1"), arguments: [ColorScheme.light, .dark])
     func likeTheTarget(scheme: ColorScheme) async throws {
         let locked = URL(fileURLWithPath: "/tmp/esclop-render-\(UUID().uuidString.prefix(6))/Exports", isDirectory: true)
@@ -306,27 +305,42 @@ import Testing
         }
         let model = model(TestSettings())
         model.set("imageDirs", to: .array(["~/Desktop", locked.path].map(JSONValue.string)))
-        model.pane = .automatic
-        model.expanded = ["automatic.images"]
+        model.pane = .folders
         try await Self.renderWindow(SettingsView(model: model), size: CGSize(width: 780, height: 600), name: "settings-target", scheme: scheme, warm: true)
     }
 
     /// Every pane, for a pull request's screenshots: ESCLOP_RENDER_ALL=1.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ESCLOP_RENDER_ALL"] == "1"), arguments: [ColorScheme.light, .dark])
     func everyPane(scheme: ColorScheme) async throws {
-        let model = model(TestSettings())
+        let settings = TestSettings()
+        let model = model(settings)
+        let temp = TempDir()
+        let editor = PipelineEditorModel(store: PipelineStore(directory: temp.url, useTrash: false))
+        model.editor = editor
+        model.openWorkflow(.new, source: .clipboard)
+        editor.draft.name = "Web"
+        editor.save()
+        editor.settingsOrigin = nil
+        let actions = SettingsActions(settingsStore: settings.store)
         model.set("imageCompression", text: "45")
         model.set("capVideoFPS", to: .bool(false))
         for pane in SettingsPane.allCases {
             model.pane = pane
-            model.expanded = []
-            try await Self.renderWindow(SettingsView(model: model), size: CGSize(width: 780, height: 600), name: "settings-\(pane.rawValue)", scheme: scheme, warm: true)
+            model.expanded = ["results.dropZone", "results.floating"]
+            try await Self.renderWindow(SettingsView(model: model, actions: actions), size: CGSize(width: 780, height: 600), name: "settings-\(pane.rawValue)", scheme: scheme, warm: true)
             // Every panel open, tall enough to show them.
             let panels = pane.panels.filter(\.collapsible).map(\.id)
             guard !panels.isEmpty else { continue }
             model.expanded = Set(panels)
-            try await Self.renderWindow(SettingsView(model: model), size: CGSize(width: 780, height: 1400), name: "settings-\(pane.rawValue)-open", scheme: scheme, warm: true)
+            try await Self.renderWindow(SettingsView(model: model, actions: actions), size: CGSize(width: 780, height: 1400), name: "settings-\(pane.rawValue)-open", scheme: scheme, warm: true)
         }
+        model.pane = .folders
+        model.folderDetail = "~/Desktop"
+        try await Self.renderWindow(SettingsView(model: model, actions: actions), size: CGSize(width: 720, height: 600), name: "settings-folder-detail", scheme: scheme, warm: true)
+        model.openWorkflow(.template(try #require(editor.templates.first).name))
+        try await Self.renderWindow(SettingsView(model: model, actions: actions), size: CGSize(width: 720, height: 600), name: "settings-workflow-template", scheme: scheme, warm: true)
+        model.openWorkflow(.saved("Web"))
+        try await Self.renderWindow(SettingsView(model: model, actions: actions), size: CGSize(width: 780, height: 680), name: "settings-workflow-detail", scheme: scheme, warm: true)
     }
 }
 

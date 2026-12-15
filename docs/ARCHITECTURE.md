@@ -165,8 +165,8 @@ holds the rest, in folders by feature:
 - `IPC/AppIPCHandler`: the `AppRequestHandler`; applies `AgentPolicy` again, then routes jobs
   into `AppModel.run` so CLI and MCP jobs show floating results too.
 - `Menu`: the menu bar menu.
-- `Settings`: the Settings window. `SettingsPane` maps registry sections to sidebar panes, so a
-  new registry setting appears in its pane without view code; `SettingPresentation` picks each
+- `Settings`: the Settings window. `SettingsPane` assigns each registry key to a single panel
+  and, when needed, a media type. `SettingPresentation` picks each
   setting's control, words and unit, and which switch it depends on; `SettingsRoute` parses
   `esclop://settings[/<pane>][/<key>][?highlight=<key>]` (the shape of Clop's settings links).
   `SettingsViewModel` reads and writes through the same `SettingsProvider` as the CLI and MCP
@@ -187,8 +187,9 @@ holds the rest, in folders by feature:
   settle, are decided again and go to `AppModel.optimise` or `AppModel.runPipeline`. The model
   remembers what it wrote for three seconds (`wasJustWritten`), and the optimised mark covers the
   rest, so a result is never picked up again. `AppServices` refreshes the watcher when the
-  lists, the pause, the pipelines folder or the mounted disks change. `FolderListEditor` is the
-  Settings control for the four lists.
+  lists, the pause, the pipelines folder or the mounted disks change. `FolderOverview` combines
+  the four lists and workflow triggers by canonical URL. It passes inactive memberships to
+  `WatchPlan` for display only. A single sample file goes through the same decision function.
 - `Compare`: the compare window. `CompareSides` resolves the two files from a result (its
   backup, or the original beside a result written next to it) and says when the original is no
   longer kept; `CompareViewport` is the zoom, pan and divider arithmetic shared by both sides;
@@ -206,7 +207,8 @@ holds the rest, in folders by feature:
   and warnings on their step, and turns into the `Pipeline` that `PipelineStore` saves through
   `PipelineSerializer`. `PipelineEditorModel` holds the list, the selection, the text view and
   "Try it" (a `PipelineRunner` with no host on a copy in a folder of its own);
-  `PipelineEditorWindowController` owns the window and `esclop://pipelines[/<name>]`. Rows bind
+  Settings › Workflows shares that model and `PipelineDetailView` with the separate editor.
+  `PipelineEditorWindowController` owns the separate window and `esclop://pipelines[/<name>]`. Rows bind
   to steps through `PipelineEditorModel.binding(for:)`, which looks the step up by id on every
   read, so a row read in the update where its step, section or filter went away does not trap.
   A try's folder is removed by the next try, a new selection and the window closing, and

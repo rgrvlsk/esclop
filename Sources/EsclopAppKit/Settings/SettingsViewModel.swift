@@ -54,11 +54,26 @@ public final class SettingsViewModel {
     /// The language the settings are shown in; tests set Catalan, the app follows `Strings`.
     @ObservationIgnored var locale = Strings.locale
 
-    public var pane: SettingsPane = .general
+    public var pane: SettingsPane = .folders
+    public var mediaKind: MediaKind = .image
+    var folderDetail: String?
+    var editor: PipelineEditorModel?
+    var closeStandaloneEditor: (() -> Void)?
+    var showOriginals: (() -> Void)?
+    var showResults: (() -> Void)?
+    var checkForUpdates: (() -> Void)?
+
+    var paused: Bool { value(EsclopSettings.pauseAutomaticOptimisations.key)?.boolValue == true }
+    var savedWorkflows: [Pipeline] { editor?.saved.compactMap(\.pipeline) ?? [] }
+
+    func visibleGroups(in pane: SettingsPane) -> [Group] {
+        groups(in: pane).filter { $0.id != "folders.pause" && ($0.panel.kind == nil || $0.panel.kind == mediaKind) }
+    }
+
     /// The row a deep link or a search result points at; the pane scrolls to it and marks it.
     public var highlighted: String?
     /// The panels that are open, by id. A link to a row inside a closed panel opens it.
-    public var expanded: Set<String> = []
+    public var expanded: Set<String> = ["results.floating", "results.dropZone"]
     /// The marked row, once it has been in view; the pane scrolls until it is. Only a new link
     /// clears it.
     @ObservationIgnored var markInView: String?
@@ -72,8 +87,11 @@ public final class SettingsViewModel {
     public private(set) var errors: [String: String] = [:]
 
     @ObservationIgnored let provider: any SettingsProvider
-    /// The saved pipelines, for the preset zones row (its switches attach the `presetZone` trigger).
-    @ObservationIgnored public var pipelines: PipelineStore?
+    /// Hosts that supply only a store still get the same list and editor.
+    public var pipelines: PipelineStore? {
+        get { editor?.store }
+        set { editor = newValue.map { PipelineEditorModel(store: $0) } }
+    }
     /// The Keychain and the test upload, for Settings › Uploads.
     @ObservationIgnored public var uploads: UploadSettingsSupport?
     /// The folder watcher, so a folder row shows what the watcher sees now.
@@ -204,6 +222,11 @@ public final class SettingsViewModel {
                     found.append(Hit(id: id, title: setting.title, summary: setting.summary, pane: host.flatMap { self.pane(of: $0) } ?? pane))
                 }
             }
+            if pane == .workflows, let editor {
+                for entry in editor.saved where matches([entry.name, entry.pipeline?.description ?? "", pane.title, "pipeline"]) {
+                    found.append(Hit(id: "workflow." + entry.name, title: entry.name, summary: pane.title, pane: pane))
+                }
+            }
             for row in extraRows where row.pane == pane && matches([row.id, row.title, row.summary, pane.title, pane.englishTitle] + row.keywords) {
 
                 found.append(Hit(id: row.id, title: row.title, summary: row.summary, pane: pane))
@@ -214,11 +237,24 @@ public final class SettingsViewModel {
 
     // MARK: Navigation
 
+    func limitKind(_ key: String) -> MediaKind? {
+        MediaKind.allCases.first { key.lowercased().contains($0.rawValue) }
+    }
+
     public func open(_ route: SettingsRoute) {
-        if let pane = route.pane { self.pane = pane }
+        if let destination = route.row.flatMap(pane(of:)) ?? route.pane {
+            pane = destination
+            folderDetail = nil
+            editor?.settingsOrigin = nil
+        }
+        if let kind = route.row.flatMap({ SettingsPane.place(of: $0)?.panel.kind }) ?? route.kind { mediaKind = kind }
+        if let row = route.row, let list = WatchPlan.lists.first(where: { $0.2.key == row || $0.1.key == row }) {
+            mediaKind = list.0
+        }
         // A row inside a closed panel: open it, so the pane can scroll to the row.
         if let row = route.row, let panel = SettingsPane.place(of: Self.editedIn[row] ?? row)?.panel, panel.collapsible, panel.switchKey != row {
             expanded.insert(panel.id)
+            if panel.id == "folders.limits", let kind = limitKind(row) { mediaKind = kind }
         }
         // A row that left while marked (another pane) never said so: start the new link afresh.
         markInView = nil
@@ -227,7 +263,11 @@ public final class SettingsViewModel {
     }
 
     public func open(_ hit: Hit) {
-        open(SettingsRoute(pane: hit.pane, row: hit.id))
+        if hit.id.hasPrefix("workflow.") {
+            openWorkflow(.saved(String(hit.id.dropFirst("workflow.".count))))
+        } else {
+            open(SettingsRoute(pane: hit.pane, row: hit.id))
+        }
     }
 
     public func link(to row: String) -> URL? {

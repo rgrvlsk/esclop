@@ -39,9 +39,9 @@ The cards take Clop's keys while the pointer rests on them: Space Quick Look, �
 ⌘1–⌘9 to downscale.
 
 The app also has Settings with search and `esclop://settings/<key>` links, one-click setup for
-AI agents, a pipeline editor, preset zones beside the drop zone, an Originals window to restore
+AI agents, a workflow editor for pipelines, preset zones beside the drop zone, an Originals window to restore
 or remove the kept originals, Open With and Dock drops, Finder Quick Actions, Shortcuts actions,
-uploads to your own S3-compatible storage, and automatic updates. Settings › Advanced ›
+uploads to your own S3-compatible storage, and automatic updates. Settings › General ›
 Export… and Import… carry your settings to another Mac. It is in English and Catalan. See the
 [roadmap](docs/PLAN.md) and [architecture](docs/ARCHITECTURE.md).
 
@@ -76,7 +76,7 @@ L'Esclop keeps its data in these places. Quit it first, then remove what you no 
 
 - `~/Library/Application Support/esclop`: backups of originals, pipelines, the logs with the
   recent results, and backups of agent configs. Backups are kept for 7 days by default (Settings ›
-  Backups; 0 keeps them for ever). Originals… in the menu's gear removes them from the app.
+  Saving › Originals, with 0 keeping them for ever). Originals… in the menu's gear removes them from the app.
 - The `esclop` folder in the temporary folder (`$TMPDIR`): downloads, dropped files and work
   folders. L'Esclop clears old files from it at launch and every hour.
 - The settings, in the preferences domain `dev.esclop.app`: `defaults delete dev.esclop.app`.
