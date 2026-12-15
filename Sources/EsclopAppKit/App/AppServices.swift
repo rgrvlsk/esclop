@@ -59,21 +59,27 @@ public final class AppServices {
             let missing = await EsclopEngine.missingVideoEncoders()
             settingsModel?.hiddenChoices[EsclopSettings.videoEncoder.key] = Set(missing.map(\.rawValue))
         }
-        settingsModel.pipelines = model.service.context.pipelines
         settingsModel.uploads = .live()
+        let pipelinesWindow = PipelineEditorWindowController(model: PipelineEditorModel(
+            store: model.service.context.pipelines, app: model
+        ))
+        self.pipelinesWindow = pipelinesWindow
+        settingsModel.editor = pipelinesWindow.model
+        settingsModel.closeStandaloneEditor = { [weak pipelinesWindow] in
+            if pipelinesWindow?.isVisible == true { pipelinesWindow?.window?.close() }
+        }
         settingsWindow = SettingsWindowController(model: settingsModel, agents: AgentsModel(), actions: SettingsActions(
             reveal: { [weak model] in model?.reveal([$0]) },
             // On the clipboard queue, marked as L'Esclop's own write, so the watcher leaves it alone.
             copy: { [weak model] text in Task { await model?.copyToClipboard(text: text) } },
             supportFolder: model.service.context.locations.support,
-            openPipelines: { [weak model] in model?.onOpenPipelines?(nil) },
+            openPipelines: { [weak pipelinesWindow] in pipelinesWindow?.show() },
             settingsStore: settings
         ))
-        let pipelinesWindow = PipelineEditorWindowController(model: PipelineEditorModel(
-            store: model.service.context.pipelines, app: model
-        ))
-        self.pipelinesWindow = pipelinesWindow
-        model.onOpenPipelines = { [weak pipelinesWindow] name in pipelinesWindow?.show(name) }
+        model.onOpenPipelines = { [weak settingsWindow, weak pipelinesWindow] name in
+            if let name { pipelinesWindow?.show(name) }
+            else { settingsWindow?.show(SettingsRoute(pane: .workflows)) }
+        }
         let compareWindow = CompareWindowController(model: CompareModel(app: model))
         self.compareWindow = compareWindow
         model.chooseBatch = AppModel.askBatchOptions
@@ -104,12 +110,15 @@ public final class AppServices {
         model.onBatchForgotten = { [weak batchWindow] in batchWindow?.close() }
         originalsWindow = OriginalsWindowController(model: OriginalsModel(app: model))
         allResultsWindow = AllResultsWindowController(model: model)
+        settingsModel.showOriginals = { [weak originalsWindow] in originalsWindow?.show() }
+        settingsModel.showResults = { [weak allResultsWindow] in allResultsWindow?.show() }
         let store = model.service.context.pipelines
         finderServices = FinderServices(model: model, pipelines: { (try? store.list()) ?? [] })
         let updater = Updater(settings: settings)
         self.updater = updater
         if Updater.isAvailable() {
             model.onCheckForUpdates = { [weak updater] in updater?.checkForUpdates() }
+            settingsModel.checkForUpdates = model.onCheckForUpdates
         }
         let folders = WatchedFolders(model: model, pipelines: { (try? store.list()) ?? [] })
         self.folders = folders

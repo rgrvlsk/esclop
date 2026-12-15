@@ -1,136 +1,110 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//
-// The Settings window's sidebar: seven panes, and in each the panels it lists. A panel is a
-// feature: its switch turns it on or off and its chevron opens its settings
-// (docs/design/targets/README.md, `pr7-settings`). Every registry setting sits in exactly one
-// panel, by key; the registry's own sections stay as they are for the CLI and agents.
+
+// The app groups settings by the work they affect. The registry stays stable for the CLI and MCP.
 
 import EsclopCore
 import Foundation
 
 public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case general, automatic, compression, results, uploads, agents, advanced
+    case clipboard, folders, dragDrop, workflows, compression, saving, results, shortcuts, uploads, agents, general
 
     public var id: String { rawValue }
+    public var title: String { Strings.text(englishTitle) }
 
-    /// The pane's name in the app's language.
-    public var title: String {
+    public var englishTitle: String {
         switch self {
-        case .general: return Strings.text("General")
-        case .automatic: return Strings.text("Automatic")
-        case .compression: return Strings.text("Compression")
-        case .results: return Strings.text("Results")
-        case .uploads: return Strings.text("Uploads")
-        case .agents: return Strings.text("Agents")
-        case .advanced: return Strings.text("Advanced")
+        case .clipboard: "Clipboard"
+        case .folders: "Folders"
+        case .dragDrop: "Drag & Drop"
+        case .workflows: "Workflows"
+        case .compression: "Compression"
+        case .saving: "Saving"
+        case .results: "Results"
+        case .shortcuts: "Shortcuts"
+        case .uploads: "Uploads"
+        case .agents: "Agents"
+        case .general: "General"
         }
     }
-
-    /// One line under the pane's heading.
-    public var subtitle: String {
-        switch self {
-        case .general: return Strings.text("What every file gets, and where it goes")
-        case .automatic: return Strings.text("What L’Esclop does on its own")
-        case .compression: return Strings.text("How hard each kind of file is squeezed")
-        case .results: return Strings.text("What you see after a file is done")
-        case .uploads: return Strings.text("Where files go when you share them")
-        case .agents: return Strings.text("What AI agents may do with L’Esclop")
-        case .advanced: return Strings.text("Updates, backups and maintenance")
-        }
-    }
-
-    /// The English name, which the search also matches.
-    public var englishTitle: String { Self.english[self] ?? rawValue }
-
-    static let english: [SettingsPane: String] = [
-        .general: "General", .automatic: "Automatic", .compression: "Compression", .results: "Results",
-        .uploads: "Uploads", .agents: "Agents", .advanced: "Advanced",
-    ]
 
     public var symbol: String {
         switch self {
-        case .general: return "gearshape"
-        case .automatic: return "arrow.triangle.2.circlepath"
-        case .compression: return "square.stack.3d.down.right"
-        case .results: return "rectangle.stack"
-        case .uploads: return "icloud.and.arrow.up"
-        case .agents: return "sparkles"
-        case .advanced: return "slider.horizontal.3"
+        case .clipboard: "clipboard"
+        case .folders: "folder"
+        case .dragDrop: "tray.and.arrow.down"
+        case .workflows: "point.3.connected.trianglepath.dotted"
+        case .compression: "square.stack.3d.down.right"
+        case .saving: "externaldrive"
+        case .results: "rectangle.stack"
+        case .shortcuts: "keyboard"
+        case .uploads: "icloud.and.arrow.up"
+        case .agents: "sparkles"
+        case .general: "gearshape"
         }
     }
 
-    /// The panels this pane lists, in order.
     public var panels: [SettingsPanel] {
         typealias S = EsclopSettings
         switch self {
-        case .general:
+        case .clipboard:
             return [
-                SettingsPanel("general.menuBar", Strings.text("Menu bar"), keys: [S.showMenubarIcon.key, S.showInScreenshots.key]),
-                SettingsPanel("general.everyFile", Strings.text("Every file"), keys: [S.stripMetadata.key, S.preserveDates.key, S.keepHDR.key]),
-                SettingsPanel("general.keys", Strings.text("Keyboard shortcuts"), keys: [S.cardKeysUnderPointer.key]),
-                SettingsPanel(
-                    "general.output", Strings.text("Where results go"), symbol: "folder", collapsible: true,
-                    keys: [
-                        S.optimisedImageBehaviour.key, S.optimisedVideoBehaviour.key, S.optimisedPDFBehaviour.key, S.optimisedAudioBehaviour.key,
-                        S.convertedImageBehaviour.key, S.convertedVideoBehaviour.key, S.convertedAudioBehaviour.key,
-                    ]
-                ),
+                SettingsPanel("automatic.clipboard", Strings.text("When copying"), keys: [
+                    S.enableClipboardOptimiser.key, S.optimiseVideoClipboard.key, S.optimisePDFClipboard.key, S.optimiseAudioClipboard.key,
+                    S.optimiseURLClipboard.key, S.optimiseImagePathClipboard.key,
+                ]),
+                SettingsPanel("clipboard.results", Strings.text("When finished"), keys: [S.autoCopyToClipboard.key, S.appendClipboardResults.key]),
+                SettingsPanel("clipboard.exceptions", Strings.text("Exceptions"), keys: [S.clipboardIgnoredAppBundleIds.key, S.clipboardRules.key]),
             ]
-        case .automatic:
+        case .folders:
             return [
-                SettingsPanel("automatic.pause", nil, keys: [S.pauseAutomaticOptimisations.key]),
-                SettingsPanel(
-                    "automatic.clipboard", Strings.text("Clipboard"), symbol: "clipboard", collapsible: true,
-                    keys: [
-                        S.enableClipboardOptimiser.key, S.optimiseVideoClipboard.key, S.optimisePDFClipboard.key, S.optimiseAudioClipboard.key,
-                        S.optimiseImagePathClipboard.key, S.optimiseURLClipboard.key, S.autoCopyToClipboard.key, S.appendClipboardResults.key,
-                        S.clipboardIgnoredAppBundleIds.key, S.clipboardRules.key,
-                    ]
-                ),
-                SettingsPanel(
-                    "automatic.images", Strings.text("Images in folders"), symbol: "photo", switchKey: S.enableAutomaticImageOptimisations.key,
-                    keys: [S.imageDirs.key, S.watchedFolderRules.key, S.maxImageSizeMB.key, S.minImageSizeKB.key, S.maxImageFileCount.key]
-                ),
-                SettingsPanel(
-                    "automatic.video", Strings.text("Videos in folders"), symbol: "video", switchKey: S.enableAutomaticVideoOptimisations.key,
-                    keys: [S.videoDirs.key, S.maxVideoSizeMB.key, S.minVideoSizeKB.key, S.maxVideoFileCount.key]
-                ),
-                SettingsPanel(
-                    "automatic.pdf", Strings.text("PDFs in folders"), symbol: "doc.richtext", switchKey: S.enableAutomaticPDFOptimisations.key,
-                    keys: [S.pdfDirs.key, S.maxPDFSizeMB.key, S.maxPDFFileCount.key]
-                ),
-                SettingsPanel(
-                    "automatic.audio", Strings.text("Audio in folders"), symbol: "waveform", switchKey: S.enableAutomaticAudioOptimisations.key,
-                    keys: [S.audioDirs.key, S.maxAudioSizeMB.key, S.maxAudioFileCount.key]
-                ),
+                SettingsPanel("folders.pause", nil, keys: [S.pauseAutomaticOptimisations.key]),
+                SettingsPanel("folders.list", Strings.text("New files"), keys: [S.imageDirs.key, S.videoDirs.key, S.pdfDirs.key, S.audioDirs.key, S.watchedFolderRules.key]),
+                SettingsPanel("folders.types", Strings.text("Active types in folders"), symbol: "checklist", collapsible: true,
+                              keys: [S.enableAutomaticImageOptimisations.key, S.enableAutomaticVideoOptimisations.key,
+                                     S.enableAutomaticPDFOptimisations.key, S.enableAutomaticAudioOptimisations.key]),
+                SettingsPanel("folders.limits", Strings.text("File size and count"), symbol: "gauge.with.dots.needle.50percent", collapsible: true, keys: [
+                    S.minImageSizeKB.key, S.maxImageSizeMB.key, S.maxImageFileCount.key,
+                    S.minVideoSizeKB.key, S.maxVideoSizeMB.key, S.maxVideoFileCount.key,
+                    S.maxPDFSizeMB.key, S.maxPDFFileCount.key, S.maxAudioSizeMB.key, S.maxAudioFileCount.key,
+                ]),
             ]
+        case .dragDrop:
+            return [
+                SettingsPanel("results.dropZone", Strings.text("Drop zone"), symbol: "tray.and.arrow.down", switchKey: S.enableDragAndDrop.key,
+                              keys: [S.dropZoneOnlyWithOption.key, S.copyDroppedResults.key]),
+                SettingsPanel("drop.zones", nil, keys: [S.presetZones.key]),
+            ]
+        case .workflows:
+            return [] // Stored as .pipeline files, never as defaults.
         case .compression:
             return [
-                SettingsPanel("compression.normally", Strings.text("Normally"), keys: [S.imageCompression.key, S.videoCompression.key, S.audioCompression.key]),
-                SettingsPanel(
-                    "compression.aggressive", Strings.text("When aggressive"),
-                    keys: [
-                        S.imageAggressiveCompression.key, S.videoAggressiveCompression.key, S.audioAggressiveCompression.key,
-                        S.useAggressiveOptimisationJPEG.key, S.useAggressiveOptimisationPNG.key, S.useAggressiveOptimisationGIF.key,
-                        S.useAggressiveOptimisationMP4.key, S.useAggressiveOptimisationPDF.key,
-                    ]
-                ),
-                SettingsPanel(
-                    "compression.images", Strings.text("Images"), symbol: "photo", collapsible: true,
-                    keys: [S.formatsToConvertToJPEG.key, S.formatsToConvertToPNG.key, S.adaptiveImageSize.key, S.downscaleRetinaImages.key, S.downscaleFactor.key, S.cropSizes.key]
-                ),
-                SettingsPanel(
-                    "compression.video", Strings.text("Video"), symbol: "video", collapsible: true,
-                    keys: [
-                        S.formatsToConvertToMP4.key, S.videoEncoder.key, S.capVideoFPS.key, S.targetVideoFPS.key, S.minVideoFPS.key,
-                        S.playbackSpeedFrames.key, S.removeAudioFromVideos.key, S.convertAudioToAAC.key, S.gifMaxWidth.key, S.gifFPS.key,
-                    ]
-                ),
-                SettingsPanel("compression.pdf", Strings.text("PDF"), symbol: "doc.richtext", collapsible: true, keys: [S.pdfDPI.key]),
-                SettingsPanel(
-                    "compression.audio", Strings.text("Audio"), symbol: "waveform", collapsible: true,
-                    keys: [S.formatsToConvertToAAC.key, S.formatsToConvertToMP3.key, S.normalizeLoudness.key, S.loudnessTarget.key, S.audioCoverArt.key]
-                ),
+                SettingsPanel("compression.images", Strings.text("Quality"), kind: .image, keys: [
+                    S.imageCompression.key, S.imageAggressiveCompression.key, S.useAggressiveOptimisationJPEG.key,
+                    S.useAggressiveOptimisationPNG.key, S.useAggressiveOptimisationGIF.key,
+                ]),
+                SettingsPanel("image.format", Strings.text("Format"), kind: .image, keys: [S.formatsToConvertToJPEG.key, S.formatsToConvertToPNG.key, S.adaptiveImageSize.key]),
+                SettingsPanel("image.size", Strings.text("Dimensions"), kind: .image, keys: [S.downscaleRetinaImages.key, S.downscaleFactor.key, S.cropSizes.key]),
+                SettingsPanel("compression.video", Strings.text("Quality"), kind: .video, keys: [
+                    S.videoCompression.key, S.videoAggressiveCompression.key, S.useAggressiveOptimisationMP4.key,
+                ]),
+                SettingsPanel("video.format", Strings.text("Format"), kind: .video, keys: [S.formatsToConvertToMP4.key, S.videoEncoder.key]),
+                SettingsPanel("video.speed", Strings.text("Playback"), kind: .video, keys: [S.capVideoFPS.key, S.targetVideoFPS.key, S.minVideoFPS.key, S.playbackSpeedFrames.key]),
+                SettingsPanel("video.audio", Strings.text("Sound"), kind: .video, keys: [S.removeAudioFromVideos.key, S.convertAudioToAAC.key]),
+                SettingsPanel("video.gif", "GIF", kind: .video, keys: [S.gifMaxWidth.key, S.gifFPS.key]),
+                SettingsPanel("compression.pdf", Strings.text("Quality"), kind: .pdf, keys: [S.pdfDPI.key, S.useAggressiveOptimisationPDF.key]),
+                SettingsPanel("compression.audio", Strings.text("Quality"), kind: .audio, keys: [S.audioCompression.key, S.audioAggressiveCompression.key]),
+                SettingsPanel("audio.format", Strings.text("Format"), kind: .audio, keys: [S.formatsToConvertToAAC.key, S.formatsToConvertToMP3.key]),
+                SettingsPanel("audio.sound", Strings.text("Sound and artwork"), kind: .audio, keys: [S.normalizeLoudness.key, S.loudnessTarget.key, S.audioCoverArt.key]),
+                SettingsPanel("compression.shared", Strings.text("Shared settings"), keys: [S.stripMetadata.key, S.preserveDates.key, S.keepHDR.key]),
+            ]
+        case .saving:
+            return [
+                SettingsPanel("saving.image", Strings.text("Destination"), kind: .image, keys: [S.optimisedImageBehaviour.key, S.convertedImageBehaviour.key]),
+                SettingsPanel("saving.video", Strings.text("Destination"), kind: .video, keys: [S.optimisedVideoBehaviour.key, S.convertedVideoBehaviour.key]),
+                SettingsPanel("saving.pdf", Strings.text("Destination"), kind: .pdf, keys: [S.optimisedPDFBehaviour.key]),
+                SettingsPanel("saving.audio", Strings.text("Destination"), kind: .audio, keys: [S.optimisedAudioBehaviour.key, S.convertedAudioBehaviour.key]),
+                SettingsPanel("saving.paths", Strings.text("File names and folders"), keys: [S.sameFolderNameTemplate.key, S.specificFolderTemplate.key]),
+                SettingsPanel("saving.backups", Strings.text("Originals"), keys: [S.backupRetentionDays.key]),
             ]
         case .results:
             return [
@@ -141,11 +115,9 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
                         S.autoHideClipboardResultAfter.key, S.batchWindowFrom.key,
                     ]
                 ),
-                SettingsPanel(
-                    "results.dropZone", Strings.text("Drop zone"), symbol: "tray.and.arrow.down", switchKey: S.enableDragAndDrop.key,
-                    keys: [S.dropZoneOnlyWithOption.key, S.presetZones.key, S.copyDroppedResults.key]
-                ),
             ]
+        case .shortcuts:
+            return [SettingsPanel("general.keys", Strings.text("Global shortcuts"), keys: [S.cardKeysUnderPointer.key])]
         case .uploads:
             return [SettingsPanel("uploads.targets", nil, keys: [S.uploadTargets.key, S.uploadTarget.key, S.uploadAutomatically.key])]
         case .agents:
@@ -153,11 +125,10 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
                 "agents.permissions", Strings.text("What agents may do without asking"),
                 keys: [S.allowOverwriteOriginals.key, S.allowDeleteBackups.key, S.allowRunScripts.key, S.allowSettingsChanges.key, S.allowUploads.key]
             )]
-        case .advanced:
+        case .general:
             return [
-                SettingsPanel("advanced.updates", Strings.text("Updates"), keys: [S.checkForUpdatesAutomatically.key, S.installUpdatesAutomatically.key]),
-                SettingsPanel("advanced.backups", Strings.text("Backups"), keys: [S.backupRetentionDays.key]),
-                SettingsPanel("advanced.paths", Strings.text("File names and folders"), keys: [S.sameFolderNameTemplate.key, S.specificFolderTemplate.key]),
+                SettingsPanel("general.menuBar", Strings.text("Menu bar"), keys: [S.showMenubarIcon.key, S.showInScreenshots.key]),
+                SettingsPanel("general.updates", Strings.text("Updates"), keys: [S.checkForUpdatesAutomatically.key, S.installUpdatesAutomatically.key]),
             ]
         }
     }
@@ -185,12 +156,12 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
     /// The panes before 0.2, registry sections and other words people type.
     static let aliases: [String: SettingsPane] = [
         "mcp": .agents, "agent": .agents, "agentsandmcp": .agents,
-        "floating": .results, "floatingresults": .results, "interface": .results, "dropzone": .results,
+        "floating": .results, "floatingresults": .results, "interface": .results, "dropzone": .dragDrop, "draganddrop": .dragDrop,
         "images": .compression, "image": .compression, "video": .compression, "videos": .compression,
         "pdf": .compression, "audio": .compression, "quality": .compression,
-        "clipboard": .automatic, "automation": .automatic, "folders": .automatic,
-        "output": .general, "menubar": .general,
-        "updates": .advanced, "backups": .advanced,
+        "automatic": .folders, "automation": .folders, "pipelines": .workflows, "pipeline": .workflows,
+        "output": .saving, "menubar": .general,
+        "advanced": .general, "updates": .general, "backups": .saving, "hotkeys": .shortcuts, "keyboardshortcuts": .shortcuts,
     ]
 
     static func normalized(_ text: String) -> String {
@@ -212,20 +183,22 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
 /// settings, shown under the heading or, when it is collapsible, when it is opened.
 public struct SettingsPanel: Identifiable, Hashable, Sendable {
     public let id: String
-    /// Nil for a group with no heading (the pause line, the upload targets).
+    /// Nil for a group that supplies its own heading.
     public let title: String?
     public let symbol: String?
     /// The switch in the panel's heading: on turns the feature on. Not among `keys`.
     public let switchKey: String?
+    public let kind: MediaKind?
     public let keys: [String]
     /// A panel with a switch always opens and closes; one without does when this is set.
     let opensAndCloses: Bool
 
-    init(_ id: String, _ title: String?, symbol: String? = nil, switchKey: String? = nil, collapsible: Bool = false, keys: [String]) {
+    init(_ id: String, _ title: String?, symbol: String? = nil, switchKey: String? = nil, collapsible: Bool = false, kind: MediaKind? = nil, keys: [String]) {
         self.id = id
         self.title = title
         self.symbol = symbol
         self.switchKey = switchKey
+        self.kind = kind
         self.keys = keys
         opensAndCloses = collapsible
     }

@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//
-// A watched-folder list in its kind's pane: each folder as a row with its icon and path, what
-// is wrong with it when something is (gone, or macOS keeps L'Esclop out), Show in Finder and
-// Stop watching; under each folder what it leaves alone (formats, and pixel sizes for images
-// and videos: `watchedFolderRules`) and Ignore Rules…, which edits the folder's `.esclopignore`
-// as plain text; Add Folder… with an open panel; and, for screenshots and
-// screen recordings, the folder macOS saves them to when it is not watched yet. Values go
-// through the settings model.
+// Folder access, file exclusions and the screenshot location shared with onboarding.
 
 import AppKit
 import EsclopCore
@@ -18,69 +11,11 @@ extension EnvironmentValues {
     @Entry var screenshotLocation: String = PathInput.abbreviate(OriginSignals.screenshotFolder())
 }
 
-struct FolderListEditor: View {
-    let descriptor: SettingDescriptor
-    let model: SettingsViewModel
-    let label: AnyView
-    /// The folder whose ignore rules are open in a sheet.
-    @State private var ignoring: String?
-    @Environment(\.screenshotLocation) private var screenshotLocation
-
-    var folders: [String] { descriptor.value?.arrayValue?.compactMap(\.stringValue) ?? [] }
-
-    /// Where macOS saves screenshots and screen recordings, when this list should offer it.
-    var screenshotFolder: String? {
-        guard descriptor.key == EsclopSettings.imageDirs.key || descriptor.key == EsclopSettings.videoDirs.key else { return nil }
-        return Self.unwatched(screenshotLocation, in: folders)
-    }
-
+@MainActor enum FolderListEditor {
     /// `location`, unless `folders` already has it.
     static func unwatched(_ location: String, in folders: [String]) -> String? {
         let watched = folders.map { WatchPlan.canonical($0).path }
         return watched.contains(WatchPlan.canonical(location).path) ? nil : location
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            label
-            if folders.isEmpty {
-                Text(Strings.text("No folders")).foregroundStyle(Ink.secondary)
-            }
-            ForEach(folders, id: \.self) { folder in
-                let status = status(of: folder)
-                FolderRow(folder: folder, status: status, ignoreRules: status == .watching || status == .notWatching ? { ignoring = folder } : nil) {
-                    write(folders.filter { $0 != folder })
-                    forgetRules(of: folder)
-                }
-                // Rules for a folder L'Esclop cannot read or find would do nothing yet.
-                if status == .watching || status == .notWatching {
-                    FolderRulesRow(folder: folder, pixels: descriptor.key == EsclopSettings.imageDirs.key || descriptor.key == EsclopSettings.videoDirs.key, model: model)
-                        .padding(.leading, 48)
-                }
-            }
-            if let screenshotFolder {
-                ScreenshotFolderRow(folder: screenshotFolder) { write(folders + [screenshotFolder]) }
-            }
-            Button { add() } label: {
-                Label(Strings.text("Add Folder…"), systemImage: "plus")
-            }
-            .sheet(item: Binding(get: { ignoring.map(IgnoredFolder.init) }, set: { ignoring = $0?.id })) { folder in
-                IgnoreRulesEditor(folder: folder.id) { ignoring = nil }
-                    .designTint()
-            }
-            .buttonStyle(DashedAddButtonStyle(radius: 12))
-            .accessibilityLabel(Strings.format("Add a folder to %@", descriptor.title))
-        }
-    }
-
-    struct IgnoredFolder: Identifiable { let id: String }
-
-    /// What the folder itself says, unless the watcher could not start. Reading the watcher's
-    /// statuses redraws the row when a folder appears, moves or goes away.
-    func status(of folder: String) -> FolderStatus {
-        let url = WatchPlan.canonical(folder)
-        if model.watchedFolders?.statuses[url] == .notWatching { return .notWatching }
-        return FolderStatus.check(url)
     }
 
     /// The folder's status without reading inside it. The watcher's own, while it watches the
@@ -94,36 +29,6 @@ struct FolderListEditor: View {
         return FileManager.default.isReadableFile(atPath: url.path) ? .watching : .unreadable
     }
 
-    func write(_ list: [String]) {
-        model.set(descriptor.key, to: .array(list.map(JSONValue.string)))
-    }
-
-    /// A folder no list watches any more takes its rules with it: added again later, it starts clean.
-    func forgetRules(of folder: String) {
-        let canonical = WatchPlan.canonical(folder)
-        let lists = WatchPlan.lists.map(\.2.key).compactMap { model.descriptor($0)?.value?.arrayValue?.compactMap(\.stringValue) }
-        guard !lists.joined().contains(where: { WatchPlan.canonical($0) == canonical }),
-              let rules = model.descriptor(EsclopSettings.watchedFolderRules.key)?.value?.arrayValue?.compactMap(\.stringValue)
-        else { return }
-        let kept = FolderRules.replacing(FolderRules(folder: folder), in: rules)
-        if kept != rules { model.set(EsclopSettings.watchedFolderRules.key, to: .array(kept.map(JSONValue.string))) }
-    }
-
-    func add() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.prompt = Strings.text("Watch")
-        guard panel.runModal() == .OK else { return }
-        var list = folders
-        for url in panel.urls {
-            let item = StringListEditor.abbreviated(url)
-            if !list.contains(item) { list.append(item) }
-        }
-        write(list)
-    }
 }
 
 struct FolderRow: View {
@@ -131,7 +36,7 @@ struct FolderRow: View {
     let status: FolderStatus
     /// Opens the folder's .esclopignore; nil while L'Esclop cannot watch it.
     var ignoreRules: (() -> Void)?
-    let remove: () -> Void
+    let remove: (() -> Void)?
 
     var body: some View {
         let problem = Self.short(status)
@@ -174,8 +79,10 @@ struct FolderRow: View {
                 }
                 .disabled(status == .missing)
                 .accessibilityLabel(Strings.format("Show %@ in Finder", folder))
-                RoundIconButton(symbol: "minus.circle", help: Strings.text("Stop Watching"), action: remove)
-                    .accessibilityLabel(Strings.format("Stop watching %@", folder))
+                if let remove {
+                    RoundIconButton(symbol: "minus.circle", help: Strings.text("Stop Watching"), action: remove)
+                        .accessibilityLabel(Strings.format("Stop watching %@", folder))
+                }
             }
             // The last circle's centre on the reset arrows' axis.
             .padding(.trailing, -2)

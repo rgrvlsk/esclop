@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // One pane: its registry sections as a grouped form, then the rows that are not registry
-// settings (hotkeys in General, maintenance in Advanced). Scrolls to the row a deep link or a
+// settings (including shortcuts and maintenance). Scrolls to the row a deep link or a
 // search result names and marks it for a moment.
 
 import AppKit
@@ -19,52 +19,26 @@ struct SettingsPaneView: View {
     let actions: SettingsActions
 
     @State private var confirmingReset = false
-    /// The pane's content and the scroll view's heights: a legacy scroller shows at the right
-    /// while the content is taller.
-    @State private var contentHeight: CGFloat = 0
-    @State private var viewHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.s) {
-                    PaneHeading(pane: pane)
-                    PanelIndex(groups: model.groups(in: pane), extras: Self.indexExtras(pane, agents: agents != nil, store: actions.settingsStore != nil), extrasFirst: pane == .agents, model: model) { id in
-                        // A chip opens its panel too, so the click always shows something.
-                        if let panel = pane.panels.first(where: { $0.id == id }), panel.collapsible, !model.isOpen(panel) {
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { model.toggle(panel) }
-                        }
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) }
-                        // The panel takes the search's mark for a moment, so the click shows where;
-                        // a click on the same chip again starts the mark afresh.
-                        model.markInView = nil
-                        model.highlighted = id
+                    if pane == .folders, let path = model.folderDetail {
+                        FolderDetail(path: path, model: model, actions: actions)
+                    } else {
+                        contents
                     }
-                    if pane == .agents, let agents {
-                        Text(Strings.text("Agents such as Claude, Codex and Cursor use L’Esclop through its MCP server. Connect one here, then restart it."))
-                            .foregroundStyle(Ink.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, Spacing.xs)
-                            .padding(.bottom, Spacing.xs)
-                        AgentsConnectSection(agents: agents, model: model, actions: actions)
-                        AgentsTestSection(agents: agents)
-                    }
-                    ForEach(model.groups(in: pane)) { group in
-                        panel(group)
-                    }
-                    extras
                 }
-                .padding(.leading, Spacing.xl - 4)
-                .padding(.trailing, Gutter.trailing(Spacing.xl - 4, overflows: contentHeight > viewHeight + 1))
+                .id(pane == .folders ? model.folderDetail : nil)
+                .padding(.horizontal, Spacing.xl - 4)
                 .padding(.top, Spacing.s)
                 .padding(.bottom, Spacing.xl)
                 .labeledContentStyle(PanelRowStyle())
                 // Every button on a panel is a white pill (owner's grammar); a few keep their own.
                 .buttonStyle(PillButtonStyle(compact: true))
-                .readsHeight($contentHeight)
             }
-            .readsHeight($viewHeight)
             // The rows mark themselves and say when the mark is in view (`markable`).
             .environment(model)
             .task(id: model.highlighted) {
@@ -85,50 +59,59 @@ struct SettingsPaneView: View {
         }
     }
 
-    /// A panel is a cream tile: its heading (with its switch and chevron when it opens and
-    /// closes), then its rows while it is open. A panel that does not open names itself in small
-    /// caps at its top.
+    @ViewBuilder private var contents: some View {
+        @Bindable var model = model
+        PaneHeading(pane: pane)
+        if pane == .compression || pane == .saving {
+            MediaPicker(kind: $model.mediaKind)
+        }
+        if pane == .agents, let agents {
+            AgentsConnectSection(agents: agents, model: model, actions: actions)
+            AgentsTestSection(agents: agents)
+        }
+        if pane == .folders || pane == .clipboard {
+            if model.paused || model.highlighted == EsclopSettings.pauseAutomaticOptimisations.key {
+                Label(model.paused ? Strings.text("Clipboard and folders paused") : Strings.text("Clipboard and folders active"),
+                      systemImage: model.paused ? "pause.circle" : "play.circle")
+                    .foregroundStyle(Ink.secondary)
+                    .markable(EsclopSettings.pauseAutomaticOptimisations.key)
+            }
+        }
+        ForEach(model.visibleGroups(in: pane)) { group in
+            if group.id == "folders.list" {
+                FolderOverview(model: model, actions: actions)
+                    .markable(EsclopSettings.imageDirs.key)
+                    .markable(EsclopSettings.videoDirs.key)
+                    .markable(EsclopSettings.pdfDirs.key)
+                    .markable(EsclopSettings.audioDirs.key)
+            } else {
+                panel(group)
+            }
+        }
+        extras
+    }
+
     @ViewBuilder private func panel(_ group: SettingsViewModel.Group) -> some View {
         let panel = group.panel
         let open = model.isOpen(panel)
-        // A panel of one switch and no name (Pause) is a feature of its own: a switch, as a
-        // panel's heading has.
-        let lone = panel.title == nil && group.settings.count == 1 && {
-            if case .toggle = SettingPresentation.control(for: group.settings[0]) { return true }
-            return false
-        }()
-        // While Pause is on, the clipboard and the folders under it wait: their panels dim.
-        let waiting = panel.id.hasPrefix("automatic.") && !lone && model.value(EsclopSettings.pauseAutomaticOptimisations.key)?.boolValue == true
         VStack(alignment: .leading, spacing: Spacing.s) {
             VStack(alignment: .leading, spacing: 0) {
-                if lone, let setting = group.settings.first {
-                    LoneSwitchHeading(setting: setting, model: model, actions: actions)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                } else if panel.collapsible {
+                if panel.collapsible {
                     PanelHeading(group: group, model: model, actions: actions, status: PanelStatus.text(for: panel, model: model))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
                 }
-                if open, !lone {
+                if open {
                     if panel.collapsible {
                         Rectangle().fill(Ink.secondary.opacity(0.16)).frame(height: 0.5).padding(.horizontal, Spacing.l)
                     }
                     VStack(alignment: .leading, spacing: 14) {
                         if !panel.collapsible, let heading = panel.title {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(alignment: .firstTextBaseline) {
-                                    Text(heading).warmLabel().accessibilityAddTraits(.isHeader)
-                                    Spacer()
-                                    if let changed = PanelStatus.changed(group, model: model) {
-                                        Text(changed).font(.system(size: 11.5)).foregroundStyle(Ink.secondary)
-                                    }
-                                }
-                                if let note = PanelStatus.note(for: panel) {
-                                    Text(note)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Ink.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(heading).warmLabel().accessibilityAddTraits(.isHeader)
+                                Spacer()
+                                if let changed = PanelStatus.changed(group, model: model) {
+                                    Text(changed).font(.system(size: 11.5)).foregroundStyle(Ink.secondary)
                                 }
                             }
                         }
@@ -142,12 +125,27 @@ struct SettingsPaneView: View {
                                     .markable(Hotkeys.rowID(hotkey.name))
                             }
                         }
+                        if panel.id == "folders.limits" {
+                            @Bindable var model = model
+                            MediaPicker(kind: $model.mediaKind)
+                        }
                         let kinds = KindChecks.keys(in: panel)
                         if !kinds.isEmpty, panel.id == "automatic.clipboard" {
                             KindChecks(keys: kinds, label: KindChecks.label(in: panel), model: model, actions: actions)
                         }
-                        ForEach(group.settings.filter { !kinds.contains($0.key) && SettingsViewModel.editedIn[$0.key] == nil }, id: \.key) { setting in
+                        ForEach(group.settings.filter { !kinds.contains($0.key) && (panel.id != "folders.limits" || model.limitKind($0.key) == model.mediaKind) }, id: \.key) { setting in
                             SettingRow(descriptor: setting, model: model, actions: actions, shortTitle: Self.shortTitle(setting.key))
+                        }
+                        if panel.id == "saving.paths" {
+                            DestinationPreview(model: model)
+                        } else if panel.id == "saving.backups", let show = model.showOriginals {
+                            Button(Strings.text("Show Originals…"), action: show)
+                        } else if panel.id == "general.updates", let check = model.checkForUpdates {
+                            Button(Strings.text("Check for Updates…"), action: check)
+                        } else if panel.id == "folders.limits" {
+                            PanelFooter(text: Strings.text("Size limits also apply to the clipboard. Folder workflows only use the file count limit."))
+                        } else if panel.id == "folders.types" {
+                            PanelFooter(text: Strings.text("Workflows with their own folders stay active."))
                         }
                         // The formats that are always squeezed hard, after the sliders.
                         if !kinds.isEmpty, panel.id != "automatic.clipboard" {
@@ -164,24 +162,28 @@ struct SettingsPaneView: View {
                 PanelFooter(text: footer)
             }
         }
-        .environment(\.panelWaiting, waiting)
         .markable(panel.id)
     }
 
     @ViewBuilder private var extras: some View {
         switch pane {
-        case .automatic:
-            if let openPipelines = actions.openPipelines {
-                TileSection {
-                    LabeledContent {
-                        Button(Strings.text("Open the Pipeline Editor…")) { openPipelines() }
-                            .buttonStyle(PillButtonStyle(compact: true))
-                    } label: {
-                        SettingLabel(title: Strings.text("Pipelines"), summary: Strings.text("Make and change pipelines: their steps, what runs them and a filter, with Try it."))
-                    }
-                }
+        case .clipboard:
+            Button(Strings.text("File size limits…")) {
+                model.open(SettingsRoute(pane: .folders, row: EsclopSettings.maxImageSizeMB.key))
             }
-        case .advanced:
+            SourceWorkflows(model: model, trigger: .clipboard)
+        case .dragDrop:
+            SourceWorkflows(model: model, trigger: .dropZone)
+        case .workflows:
+            WorkflowList(model: model)
+            if let open = actions.openPipelines { Button(Strings.text("Open in Separate Window"), action: open) }
+        case .shortcuts:
+            WorkflowShortcuts(model: model)
+        case .results:
+            if let show = model.showResults { Button(Strings.text("All Results…"), action: show) }
+        case .compression:
+            PanelFooter(text: Strings.text("Workflows keep metadata unless they include a step to remove it."))
+        case .general:
             if let store = actions.settingsStore {
                 TileSection(Strings.text("Settings file"), id: Self.settingsFileTile) {
                     LabeledContent {
@@ -237,33 +239,24 @@ struct SettingsPaneView: View {
         }
     }
 
-    /// A row named by what its tile leaves to say: the kind alone under "Normally" and "When
-    /// aggressive", "Folders" in a kind's panel, a size limit as the phrase it reads as. The
-    /// registry's title stays for search, the CLI and VoiceOver's hint.
+    /// The media picker already identifies the kind. Keep full titles in search and the registry.
     static func shortTitle(_ key: String) -> String? {
         typealias S = EsclopSettings
         switch key {
-        case S.imageCompression.key, S.imageAggressiveCompression.key: return Strings.text("Images")
-        case S.videoCompression.key, S.videoAggressiveCompression.key: return Strings.text("Video")
-        case S.audioCompression.key, S.audioAggressiveCompression.key: return Strings.text("Audio")
-        case S.imageDirs.key, S.videoDirs.key, S.pdfDirs.key, S.audioDirs.key: return Strings.text("Folders")
+        case S.imageCompression.key, S.videoCompression.key, S.audioCompression.key: return Strings.text("Normal compression")
+        case S.imageAggressiveCompression.key, S.videoAggressiveCompression.key, S.audioAggressiveCompression.key: return Strings.text("Aggressive")
+        case S.optimisedImageBehaviour.key, S.optimisedVideoBehaviour.key, S.optimisedPDFBehaviour.key, S.optimisedAudioBehaviour.key:
+            return Strings.text("Same format")
+        case S.convertedImageBehaviour.key, S.convertedVideoBehaviour.key, S.convertedAudioBehaviour.key: return Strings.text("When converting")
+        case S.enableAutomaticImageOptimisations.key: return Strings.text("Images")
+        case S.enableAutomaticVideoOptimisations.key: return Strings.text("Video")
+        case S.enableAutomaticPDFOptimisations.key: return Strings.text("PDF")
+        case S.enableAutomaticAudioOptimisations.key: return Strings.text("Audio")
         case S.maxImageSizeMB.key: return Strings.text("Skip images larger than")
         case S.maxVideoSizeMB.key: return Strings.text("Skip videos larger than")
         case S.maxPDFSizeMB.key: return Strings.text("Skip PDFs larger than")
         case S.maxAudioSizeMB.key: return Strings.text("Skip audio files larger than")
         default: return nil
-        }
-    }
-
-    /// The tiles of a pane that are not registry panels, for its index.
-    static func indexExtras(_ pane: SettingsPane, agents: Bool, store: Bool) -> [(id: String, title: String)] {
-        switch pane {
-        case .advanced:
-            return (store ? [(settingsFileTile, Strings.text("Settings file"))] : []) + [(maintenanceTile, Strings.text("Maintenance"))]
-        case .agents where agents:
-            return [(AgentsConnectSection.tileID, Strings.text("Connect")), (AgentsTestSection.rowID, Strings.text("Test")), (AgentsManualSection.tileID, Strings.text("By hand"))]
-        default:
-            return []
         }
     }
 
@@ -279,7 +272,7 @@ struct SettingsPaneView: View {
         Hotkeys.all.map { hotkey in
             SettingsViewModel.ExtraRow(
                 id: Hotkeys.rowID(hotkey.name), title: hotkey.title, summary: Strings.text("Keyboard shortcut"),
-                pane: .general, keywords: ["hotkey", "shortcut", "keyboard", "keyboard shortcut"]
+                pane: .shortcuts, keywords: ["hotkey", "shortcut", "keyboard", "keyboard shortcut"]
             )
         } + AgentCatalog.all.map { agent in
             SettingsViewModel.ExtraRow(
@@ -287,6 +280,10 @@ struct SettingsPaneView: View {
                 pane: .agents, keywords: ["mcp", "install", "agent", "ai", "connect", agent.id]
             )
         } + [
+            SettingsViewModel.ExtraRow(
+                id: "workflows.list", title: Strings.text("Workflows"), summary: Strings.text("Steps and triggers"),
+                pane: .workflows, keywords: ["pipeline", "pipelines", "flux", "fluxos", "presets", "templates"]
+            ),
             SettingsViewModel.ExtraRow(
                 id: openAtLoginRow, title: Strings.text("Open at login"),
                 summary: Strings.text("Keep L’Esclop in the menu bar after a restart, so copies are optimised from the start."),
@@ -298,17 +295,17 @@ struct SettingsPaneView: View {
             ),
             SettingsViewModel.ExtraRow(
                 id: settingsFileRow, title: Strings.text("Settings on another Mac"), summary: Strings.text("Export and import the settings you changed."),
-                pane: .advanced, keywords: ["export", "import", "backup", "sync", "transfer", "json"]
+                pane: .general, keywords: ["export", "import", "backup", "sync", "transfer", "json"]
             ),
             SettingsViewModel.ExtraRow(
                 id: resetAllRow, title: Strings.text("Reset every setting"), summary: Strings.text("Puts every setting back to its default."),
-                pane: .advanced, keywords: ["defaults", "restore", "factory", "reset every setting"]
+                pane: .general, keywords: ["defaults", "restore", "factory", "reset every setting"]
             ),
         ]
     }
 }
 
-/// The pane's one heading, in New York, and what the pane is for.
+/// The pane's one heading, in New York.
 struct PaneHeading: View {
     let pane: SettingsPane
 
@@ -318,9 +315,6 @@ struct PaneHeading: View {
                 .font(.warmHeading(30))
                 .foregroundStyle(Ink.text)
                 .accessibilityAddTraits(.isHeader)
-            Text(pane.subtitle)
-                .font(.system(size: 14))
-                .foregroundStyle(Ink.secondary)
         }
         .padding(.horizontal, Spacing.xs)
         .padding(.bottom, Spacing.xs)
@@ -336,7 +330,6 @@ struct PanelHeading: View {
     let actions: SettingsActions
     let status: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.panelWaiting) private var waiting
     @State private var hovering = false
 
     var body: some View {
@@ -346,8 +339,7 @@ struct PanelHeading: View {
             Button(action: toggle) {
                 HStack(spacing: 14) {
                     if let symbol = panel.symbol {
-                        // Waiting under Pause: the sign and the switch quieten; the words stay.
-                        IconBadge(symbol: symbol).opacity(waiting ? 0.5 : 1)
+                        IconBadge(symbol: symbol)
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(panel.title ?? "")
@@ -396,7 +388,6 @@ struct PanelHeading: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .tint(WarmInk.switchOn)
-                .opacity(waiting ? 0.6 : 1)
                 .help(setting.summary)
                 .markable(setting.key)
                 .settingMenu(setting, model: model, actions: actions)
@@ -421,50 +412,6 @@ struct PanelHeading: View {
     }
 }
 
-extension EnvironmentValues {
-    /// The panel waits under Pause.
-    @Entry var panelWaiting = false
-}
-
-/// A feature that is one switch (Pause): a panel heading of its own, its switch in the panels'
-/// column.
-struct LoneSwitchHeading: View {
-    let setting: SettingDescriptor
-    let model: SettingsViewModel
-    let actions: SettingsActions
-
-    var body: some View {
-        HStack(spacing: Spacing.m) {
-            HStack(spacing: 14) {
-                IconBadge(symbol: setting.key == EsclopSettings.pauseAutomaticOptimisations.key ? "pause" : "switch.2")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(setting.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Ink.text)
-                    Text(Typeset.smart(setting.summary.hasSuffix(".") ? String(setting.summary.dropLast()) : setting.summary))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Ink.secondary)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 0)
-            }
-            .accessibilityHidden(true)
-            Toggle(isOn: Binding(get: { setting.value?.boolValue ?? false }, set: { model.set(setting.key, to: .bool($0)) })) {
-                Text(setting.title)
-            }
-            .switchLabel(title: setting.title, hint: setting.summary)
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .tint(WarmInk.switchOn)
-            .help(setting.summary)
-            .markable(setting.key)
-            .settingMenu(setting, model: model, actions: actions)
-            // Where a panel has its chevron.
-            Color.clear.frame(width: Spacing.hit, height: 1)
-        }
-    }
-}
-
 /// What a panel or tile says under it, on the page.
 struct PanelFooter: View {
     let text: String
@@ -480,10 +427,10 @@ struct PanelFooter: View {
 }
 
 /// A cream tile of rows with a small-caps name, and what it says under it: the panes' sections
-/// that are not registry panels (Agents, Advanced).
+/// that are not registry panels (Agents, General).
 struct TileSection<Content: View, Footer: View>: View {
     let title: String?
-    /// Where the pane's index scrolls to.
+    /// An optional target for navigation.
     var id: String?
     let content: Content
     let footer: Footer
@@ -526,26 +473,7 @@ enum PanelStatus {
     @MainActor static func text(for panel: SettingsPanel, model: SettingsViewModel) -> String? {
         typealias S = EsclopSettings
         if let key = panel.switchKey, model.value(key)?.boolValue == false { return Strings.text("Off") }
-        // Pause stops the clipboard and every folder: the panels under it say so.
-        if panel.id.hasPrefix("automatic."), panel.id != "automatic.pause", model.value(S.pauseAutomaticOptimisations.key)?.boolValue == true {
-            return Strings.text("Paused")
-        }
         switch panel.id {
-        case "automatic.clipboard":
-            let kinds = KindChecks.keys(in: panel).filter { model.value($0)?.boolValue == true }.map(KindChecks.name)
-            return kinds.isEmpty ? Strings.text("Off") : list(kinds)
-        case "automatic.images", "automatic.video", "automatic.pdf", "automatic.audio":
-            let count = folders(in: panel, model: model).count
-            let attention = attention(in: panel, model: model)
-            let watching = count - attention
-            guard count > 0 else { return Strings.text("No folders yet") }
-            // A folder that needs a decision is not counted as watched, closed or open; the
-            // heading's amber sign says one does.
-            if attention > 0 { return Strings.format("%d of %d folders watched", watching, count) }
-            return count == 1 ? Strings.text("1 folder watched") : Strings.format("%d folders watched", count)
-        case "general.output":
-            let shown = panel.keys.compactMap { model.descriptor($0) }.map { SettingPresentation.display($0.value ?? $0.defaultValue, for: $0) }
-            return Set(shown).count == 1 ? shown.first : Strings.text("Different for each kind")
         case "results.floating":
             return model.descriptor(S.floatingResultsCorner.key).map { SettingPresentation.display($0.value ?? $0.defaultValue, for: $0) }
         case "results.dropZone":
@@ -556,32 +484,12 @@ enum PanelStatus {
         }
     }
 
-    /// One line under a tile's label for what its rows, named by kind alone, leave out.
-    static func note(for panel: SettingsPanel) -> String? {
-        switch panel.id {
-        // The scale, once for the three sliders.
-        case "compression.normally": return Strings.text("0 to 100. Images look lossless at 30; higher is smaller, with visible loss.")
-        // What starts an aggressive pass, which the sliders alone do not say.
-        case "compression.aggressive": return Strings.text("Used when you hold ⌘ as you drop, or choose Optimise harder on a result.")
-        default: return nil
-        }
-    }
-
-    /// A folder in the panel needs a decision, and the panel is on: a feature that is off needs none.
     @MainActor static func needsAttention(_ panel: SettingsPanel, model: SettingsViewModel) -> Bool {
-        if let key = panel.switchKey, model.value(key)?.boolValue == false { return false }
-        return attention(in: panel, model: model) > 0
-    }
-
-    @MainActor static func folders(in panel: SettingsPanel, model: SettingsViewModel) -> [String] {
-        guard panel.id.hasPrefix("automatic."), let key = panel.keys.first else { return [] }
-        return model.value(key)?.arrayValue?.compactMap(\.stringValue) ?? []
-    }
-
-    /// How many of a folder panel's folders need a decision (missing, unreadable, not watched),
-    /// found without reading inside them, so opening Settings makes macOS ask nothing.
-    @MainActor static func attention(in panel: SettingsPanel, model: SettingsViewModel) -> Int {
-        folders(in: panel, model: model).filter { FolderListEditor.quietStatus(of: $0, model: model) != .watching }.count
+        guard panel.id == "folders.list" else { return false }
+        return model.folderTargets.contains { target in
+            (!target.kinds.isEmpty || target.pipeline != nil) &&
+                FolderListEditor.quietStatus(of: target.folder.path, model: model) != .watching
+        }
     }
 
     /// "2 changed": how many of the panel's settings differ from their defaults, so a person
@@ -594,16 +502,6 @@ enum PanelStatus {
         case 1: return Strings.text("1 setting changed")
         default: return Strings.format("%d settings changed", count)
         }
-    }
-
-    /// "Images, videos and PDFs": names after the first in lower case, unless they are an
-    /// abbreviation ("PDFs").
-    static func list(_ items: [String]) -> String {
-        let words = items.enumerated().map { index, item in
-            index == 0 || item.filter(\.isUppercase).count > 1 ? item : item.lowercased()
-        }
-        guard words.count > 1 else { return words.first ?? "" }
-        return Strings.format("%@ and %@", words.dropLast().joined(separator: ", "), words.last!)
     }
 }
 
@@ -622,8 +520,8 @@ struct KindChecks: View {
         switch panel.id {
         case "automatic.clipboard":
             return [S.enableClipboardOptimiser.key, S.optimiseVideoClipboard.key, S.optimisePDFClipboard.key, S.optimiseAudioClipboard.key]
-        case "compression.aggressive":
-            return [S.useAggressiveOptimisationJPEG.key, S.useAggressiveOptimisationPNG.key, S.useAggressiveOptimisationGIF.key, S.useAggressiveOptimisationMP4.key, S.useAggressiveOptimisationPDF.key]
+        case "compression.images":
+            return [S.useAggressiveOptimisationJPEG.key, S.useAggressiveOptimisationPNG.key, S.useAggressiveOptimisationGIF.key]
         default:
             return []
         }
@@ -631,7 +529,7 @@ struct KindChecks: View {
 
     /// The label over the checks.
     static func label(in panel: SettingsPanel) -> String {
-        panel.id == "compression.aggressive" ? Strings.text("Always aggressive for") : Strings.text("What to optimise")
+        panel.id == "compression.images" ? Strings.text("Always aggressive for") : Strings.text("What to optimise")
     }
 
     static func name(_ key: String) -> String {
@@ -885,103 +783,5 @@ enum SettingsFilePanels {
         alert.messageText = title
         alert.informativeText = detail
         alert.runModal()
-    }
-}
-
-/// The pane's panels as small chips under its heading: a click scrolls to one. With 100
-/// settings in seven panes, it shows at a glance what a pane holds and where a change was made.
-struct PanelIndex: View {
-    let groups: [SettingsViewModel.Group]
-    /// The pane's tiles that are not registry panels, by id and name.
-    var extras: [(id: String, title: String)] = []
-    /// The extras come first, as they do on the page (Agents).
-    var extrasFirst = false
-    let model: SettingsViewModel
-    let go: (String) -> Void
-
-    var body: some View {
-        let named = groups.filter { $0.panel.title != nil }
-        if named.count + extras.count >= 3 {
-            FlowLayout(spacing: 6) {
-                // The page's order: tiles drawn before the panels come first.
-                if extrasFirst { extraChips(extras.filter { $0.id != AgentsManualSection.tileID }) }
-                ForEach(named) { group in
-                    Button { go(group.panel.id) } label: {
-                        HStack(spacing: 5) {
-                            Text(Self.short(group.panel))
-                            if PanelStatus.needsAttention(group.panel, model: model) {
-                                // A folder inside needs a decision: the amber sign of its row.
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(Ink.warm)
-                            } else if PanelStatus.changed(group, model: model) != nil {
-                                // A changed setting inside: a small dot, named for VoiceOver.
-                                Circle().fill(Ink.text.opacity(0.55)).frame(width: 5, height: 5)
-                            }
-                        }
-                    }
-                    .buttonStyle(IndexChipStyle())
-                    .accessibilityLabel([group.panel.title, PanelStatus.needsAttention(group.panel, model: model) ? Strings.text("Needs attention") : nil, PanelStatus.changed(group, model: model)].compactMap { $0 }.joined(separator: ", "))
-                    .help(Strings.format("Go to %@", group.panel.title ?? ""))
-                }
-                if extrasFirst { extraChips(extras.filter { $0.id == AgentsManualSection.tileID }) } else { extraChips(extras) }
-            }
-            .padding(.horizontal, Spacing.xs)
-            .padding(.bottom, Spacing.s)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(Strings.text("Panels in this pane"))
-        }
-    }
-}
-
-extension PanelIndex {
-    @ViewBuilder func extraChips(_ list: [(id: String, title: String)]) -> some View {
-        ForEach(list, id: \.id) { extra in
-            Button(extra.title) { go(extra.id) }
-                .buttonStyle(IndexChipStyle())
-                .help(Strings.format("Go to %@", extra.title))
-        }
-    }
-
-    /// A panel's name on its chip, short enough for one line: the kinds in folders by kind.
-    static func short(_ panel: SettingsPanel) -> String {
-        switch panel.id {
-        case "agents.permissions": return Strings.text("Permissions")
-        case "automatic.images": return Strings.text("Images")
-        case "automatic.video": return Strings.text("Videos")
-        case "automatic.pdf": return Strings.text("PDFs")
-        case "automatic.audio": return Strings.text("Audio")
-        default: return panel.title ?? ""
-        }
-    }
-}
-
-/// A chip of the pane's index: quiet, on the page, a wash under the pointer.
-struct IndexChipStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        IndexChip(label: configuration.label, pressed: configuration.isPressed)
-    }
-}
-
-private struct IndexChip<Label: View>: View {
-    let label: Label
-    let pressed: Bool
-    @State private var hovering = false
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        label
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(Ink.text)
-            .padding(.horizontal, 10)
-            .frame(height: 24)
-            .background {
-                // A hairline edge so a chip reads as pressable, quieter than the white pills.
-                Capsule().fill(Color.primary.opacity(pressed ? 0.1 : hovering ? 0.07 : 0.045))
-                    .overlay(Capsule().strokeBorder(contrast == .increased ? AnyShapeStyle(Color(nsColor: .labelColor)) : AnyShapeStyle(Ink.secondary.opacity(0.6)), lineWidth: contrast == .increased ? 1 : 0.75))
-            }
-            .contentShape(Capsule())
-            .contentShape(.focusEffect, Capsule())
-            .onHover { hovering = $0 }
     }
 }

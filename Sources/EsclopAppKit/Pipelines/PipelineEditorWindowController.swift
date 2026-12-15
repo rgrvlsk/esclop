@@ -21,6 +21,7 @@ public final class PipelineEditorWindowController {
 
     /// Shows the window on `name` (a saved pipeline or a template), or as it was.
     public func show(_ name: String? = nil) {
+        model.settingsOrigin = nil
         model.reload()
         model.open(name: name)
         let window = window ?? makeWindow()
@@ -48,7 +49,7 @@ public final class PipelineEditorWindowController {
         let host = NSHostingController(rootView: PipelineEditorView(model: model).designTint())
         host.sceneBridgingOptions = [.toolbars]
         let window = NSWindow(contentViewController: host)
-        window.title = Strings.text("Pipelines")
+        window.title = Strings.text("Workflows")
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.toolbarStyle = .unified
         window.titleVisibility = .hidden

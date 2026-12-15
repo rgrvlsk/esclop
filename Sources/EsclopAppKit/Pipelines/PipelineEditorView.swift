@@ -44,23 +44,8 @@ public struct PipelineEditorView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .warmPage()
-        .navigationTitle(Strings.text("Pipelines"))
-        .confirmationDialog(
-            Strings.format("Save the changes to “%@”?", model.draft.name), isPresented: $model.isAskingToSave, titleVisibility: .visible
-        ) {
-            Button(Strings.text("Save")) {
-                let next = model.pendingSelection
-                model.save()
-                if model.failure == nil { model.select(next) }
-            }
-            Button(Strings.text("Discard Changes"), role: .destructive) { model.select(model.pendingSelection) }
-            Button(Strings.text("Cancel"), role: .cancel) { model.pendingSelection = nil }
-        }
-        .confirmationDialog(Strings.format("Delete “%@”?", model.draft.name), isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button(Strings.text("Move to Trash"), role: .destructive) { model.delete() }
-        } message: {
-            Text(Strings.text("The pipeline file goes to the Trash, so you can put it back from there."))
-        }
+        .navigationTitle(Strings.text("Workflows"))
+        .modifier(EditorQuestions(model: model, confirmingDelete: $confirmingDelete))
     }
 
     /// Yours and the examples, as warm rows; the one open is cream and raised. ↑ and ↓ move
@@ -101,14 +86,14 @@ public struct PipelineEditorView: View {
             }
             }
             Button { model.newPipeline() } label: {
-                Label(Strings.text("New Pipeline"), systemImage: "plus")
+                Label(Strings.text("New workflow"), systemImage: "plus")
             }
             .buttonStyle(DashedAddButtonStyle(radius: 14))
             .keyboardShortcut("n", modifiers: .command)
             .padding(Spacing.m)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Strings.text("Pipelines"))
+        .accessibilityLabel(Strings.text("Workflows"))
         .focusable()
         .focused($listFocused)
         .focusEffectDisabled()
@@ -190,4 +175,31 @@ public struct PipelineEditorView: View {
 
     private var isSaved: Bool { if case .saved = model.selection { return true } else { return false } }
 
+}
+
+
+struct EditorQuestions: ViewModifier {
+    @Bindable var model: PipelineEditorModel
+    @Binding var confirmingDelete: Bool
+    var embedded = false
+
+    func body(content: Content) -> some View {
+        content
+        .confirmationDialog(
+            Strings.format("Save the changes to “%@”?", model.draft.name), isPresented: Binding(get: { (model.settingsOrigin != nil) == embedded && model.isAskingToSave }, set: { model.isAskingToSave = $0 }), titleVisibility: .visible
+        ) {
+            Button(Strings.text("Save")) {
+                let next = model.pendingSelection
+                model.save()
+                if model.failure == nil { model.select(next) }
+            }
+            Button(Strings.text("Discard Changes"), role: .destructive) { model.select(model.pendingSelection) }
+            Button(Strings.text("Cancel"), role: .cancel) { model.pendingSelection = nil }
+        }
+        .confirmationDialog(Strings.format("Delete “%@”?", model.draft.name), isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button(Strings.text("Move to Trash"), role: .destructive) { model.delete() }
+        } message: {
+            Text(Strings.text("The pipeline file goes to the Trash, so you can put it back from there."))
+        }
+    }
 }

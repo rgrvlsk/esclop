@@ -16250,6 +16250,796 @@
           }
         }
       }
+    },
+    "%@ also uses “%@”. The first compatible workflow in name order runs.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ també fa servir «%@». S’executa el primer flux compatible per ordre de nom."
+          }
+        }
+      }
+    },
+    "Active types in folders": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tipus actius a les carpetes"
+          }
+        }
+      }
+    },
+    "Add workflow": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afegeix un flux"
+          }
+        }
+      }
+    },
+    "Attach “%@” to %@": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vincula «%@» a %@"
+          }
+        }
+      }
+    },
+    "Change automatic workflows?": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vols canviar els fluxos automàtics?"
+          }
+        }
+      }
+    },
+    "Clipboard and folders": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Porta-retalls i carpetes"
+          }
+        }
+      }
+    },
+    "Destination": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destinació"
+          }
+        }
+      }
+    },
+    "Detach workflow": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desvincula el flux"
+          }
+        }
+      }
+    },
+    "Detach “%@”": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desvincula «%@»"
+          }
+        }
+      }
+    },
+    "Detach “%@” from %@": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desvincula «%@» de %@"
+          }
+        }
+      }
+    },
+    "Dimensions": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dimensions"
+          }
+        }
+      }
+    },
+    "Drag & Drop": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrossegar"
+          }
+        }
+      }
+    },
+    "Example": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exemple"
+          }
+        }
+      }
+    },
+    "Exceptions": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Excepcions"
+          }
+        }
+      }
+    },
+    "Excluded": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exclòs"
+          }
+        }
+      }
+    },
+    "File size and count": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mida i nombre de fitxers"
+          }
+        }
+      }
+    },
+    "File size limits…": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Límits de mida…"
+          }
+        }
+      }
+    },
+    "File type": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tipus de fitxer"
+          }
+        }
+      }
+    },
+    "Global shortcuts": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dreceres globals"
+          }
+        }
+      }
+    },
+    "Inactive": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sense activitat"
+          }
+        }
+      }
+    },
+    "Manually": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manualment"
+          }
+        }
+      }
+    },
+    "My workflows": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Els meus fluxos"
+          }
+        }
+      }
+    },
+    "New files": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fitxers nous"
+          }
+        }
+      }
+    },
+    "New workflow": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nou flux"
+          }
+        }
+      }
+    },
+    "No compatible zones": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cap zona compatible"
+          }
+        }
+      }
+    },
+    "No metadata removal step": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sense pas d’eliminació de metadades"
+          }
+        }
+      }
+    },
+    "No shortcut": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sense drecera"
+          }
+        }
+      }
+    },
+    "Off for all folders": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inactiu a tot arreu"
+          }
+        }
+      }
+    },
+    "Outside size limits": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fora dels límits de mida"
+          }
+        }
+      }
+    },
+    "Pause automatic tasks": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Posa en pausa"
+          }
+        }
+      }
+    },
+    "Playback": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reproducció"
+          }
+        }
+      }
+    },
+    "Result": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resultat"
+          }
+        }
+      }
+    },
+    "Resume automatic tasks": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reprèn l’activitat"
+          }
+        }
+      }
+    },
+    "Resume editing…": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continua editant…"
+          }
+        }
+      }
+    },
+    "Same format": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mateix format"
+          }
+        }
+      }
+    },
+    "Sample": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exemple"
+          }
+        }
+      }
+    },
+    "Save or discard the workflow changes first.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Primer desa o descarta els canvis del flux."
+          }
+        }
+      }
+    },
+    "Saving": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desament"
+          }
+        }
+      }
+    },
+    "Several workflows watch %@. Only “%@” runs there.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hi ha més d’un flux a %@. Només s’hi executa «%@»."
+          }
+        }
+      }
+    },
+    "Shared settings": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustos compartits"
+          }
+        }
+      }
+    },
+    "Show Originals…": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra els originals…"
+          }
+        }
+      }
+    },
+    "Size limits also apply to the clipboard. Folder workflows only use the file count limit.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La mida també s’aplica al porta-retalls. Els fluxos de carpeta només comparteixen el límit de quantitat."
+          }
+        }
+      }
+    },
+    "Some types are off for all folders. Enable them under Active types in folders.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hi ha tipus desactivats per a totes les carpetes. Els pots activar a «Tipus actius a les carpetes»."
+          }
+        }
+      }
+    },
+    "Sound and artwork": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "So i caràtula"
+          }
+        }
+      }
+    },
+    "Sources and shortcuts": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entrades i dreceres"
+          }
+        }
+      }
+    },
+    "Steps and triggers": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Passos i activadors"
+          }
+        }
+      }
+    },
+    "Stop watching %@?": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vols deixar de vigilar %@?"
+          }
+        }
+      }
+    },
+    "Temporary folder": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Carpeta temporal"
+          }
+        }
+      }
+    },
+    "The first compatible workflow in name order runs.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S’executa el primer flux compatible per ordre de nom."
+          }
+        }
+      }
+    },
+    "The original is kept in Originals.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En trobaràs una còpia a Originals."
+          }
+        }
+      }
+    },
+    "The workflow takes priority. The checkboxes apply when it has no steps for that type.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El flux té prioritat. Les caselles s’apliquen als tipus per als quals el flux no té passos."
+          }
+        }
+      }
+    },
+    "Try a sample file": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prova amb un fitxer d’exemple"
+          }
+        }
+      }
+    },
+    "Unsaved changes": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Canvis sense desar"
+          }
+        }
+      }
+    },
+    "When converting": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En convertir"
+          }
+        }
+      }
+    },
+    "When copying": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En copiar"
+          }
+        }
+      }
+    },
+    "When finished": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En acabar"
+          }
+        }
+      }
+    },
+    "When it runs": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quan s’executa"
+          }
+        }
+      }
+    },
+    "When they run": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On s’executen"
+          }
+        }
+      }
+    },
+    "Without a matching workflow": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sense un flux aplicable"
+          }
+        }
+      }
+    },
+    "Workflows": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fluxos"
+          }
+        }
+      }
+    },
+    "Workflows keep metadata unless they include a step to remove it.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Els fluxos conserven les metadades si no hi ha cap pas per eliminar-les."
+          }
+        }
+      }
+    },
+    "Workflows with their own folders stay active.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Els fluxos que tenen una carpeta pròpia continuen actius."
+          }
+        }
+      }
+    },
+    "Normal compression": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Normal"
+          }
+        }
+      }
+    },
+    "Shortcuts": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dreceres"
+          }
+        }
+      }
+    },
+    "Workflows…": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fluxos…"
+          }
+        }
+      }
+    },
+    "Edit Workflows…": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edita els fluxos…"
+          }
+        }
+      }
+    },
+    "Open in Separate Window": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Obre en una finestra independent"
+          }
+        }
+      }
+    },
+    "Saved workflow": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flux desat"
+          }
+        }
+      }
+    },
+    "Try on a Copy…": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prova amb una còpia…"
+          }
+        }
+      }
+    },
+    "Customise…": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personalitza…"
+          }
+        }
+      }
+    },
+    "Workflow text": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text del flux"
+          }
+        }
+      }
+    },
+    "Show the workflow as steps or as text": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra el flux com a passos o com a text"
+          }
+        }
+      }
+    },
+    "Clipboard and folders active": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Porta-retalls i carpetes actius"
+          }
+        }
+      }
+    },
+    "Clipboard and folders paused": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Porta-retalls i carpetes en pausa"
+          }
+        }
+      }
+    },
+    "Discard this workflow?": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vols descartar aquest flux?"
+          }
+        }
+      }
+    },
+    "Invalid shortcut. Use a modifier and a key, e.g. cmd+shift+b.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drecera no vàlida. Combina una tecla amb un modificador, com ara cmd+shift+b."
+          }
+        }
+      }
+    },
+    "Other options": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Altres opcions"
+          }
+        }
+      }
+    },
+    "Symbol": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Símbol"
+          }
+        }
+      }
+    },
+    "Workflow storage is unavailable.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No es pot accedir als fluxos desats."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

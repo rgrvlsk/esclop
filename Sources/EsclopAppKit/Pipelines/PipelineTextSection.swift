@@ -32,7 +32,7 @@ struct PipelineTextSection: View {
                 // Down to the window's foot, the lines and the notes under it; small enough at
                 // its least that the window keeps its own smallest size.
                 .frame(minHeight: 240, idealHeight: 400, maxHeight: .infinity)
-                .accessibilityLabel(Strings.text("Pipeline text"))
+                .accessibilityLabel(Strings.text("Workflow text"))
                 .padding(Spacing.s)
                 .warmTile(fill: Surface.tile)
                 .padding(.top, Spacing.s)
@@ -79,7 +79,7 @@ struct PipelineTextView: NSViewRepresentable {
         view.drawsBackground = false
         view.textContainerInset = NSSize(width: 4, height: 6)
         view.delegate = context.coordinator
-        view.setAccessibilityLabel(Strings.text("Pipeline text"))
+        view.setAccessibilityLabel(Strings.text("Workflow text"))
         return scroll
     }
 

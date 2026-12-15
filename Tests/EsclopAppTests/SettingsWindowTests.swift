@@ -7,6 +7,7 @@
 import EsclopCore
 import EsclopIPC
 import EsclopMCP
+import EsclopPipelines
 @testable import EsclopAppKit
 import Foundation
 import Testing
@@ -43,7 +44,8 @@ import Testing
 
     @Test func panesTheBriefNames() {
         #expect(SettingsPane.allCases.map(\.title) == [
-            "General", "Automatic", "Compression", "Results", "Uploads", "Agents", "Advanced",
+            "Clipboard", "Folders", "Drag & Drop", "Workflows", "Compression", "Saving",
+            "Results", "Shortcuts", "Uploads", "Agents", "General",
         ])
         #expect(model().groups(in: .agents).flatMap(\.settings).map(\.key) == AgentPermission.allCases.map(\.rawValue))
     }
@@ -107,17 +109,17 @@ import Testing
     @Test func deepLinks() {
         #expect(route("esclop://settings") == SettingsRoute())
         #expect(route("esclop://settings/compression") == SettingsRoute(pane: .compression))
-        #expect(route("esclop://settings/images") == SettingsRoute(pane: .compression), "a pane before 0.2 still opens")
+        #expect(route("esclop://settings/images") == SettingsRoute(pane: .compression, kind: .image), "a pane before 0.2 still opens")
         #expect(route("esclop://settings/Floating%20results") == SettingsRoute(pane: .results))
-        #expect(route("esclop://settings/clipboard") == SettingsRoute(pane: .automatic))
+        #expect(route("esclop://settings/clipboard") == SettingsRoute(pane: .clipboard))
         #expect(route("esclop://settings/mcp") == SettingsRoute(pane: .agents))
         #expect(route("esclop://settings/interface") == SettingsRoute(pane: .results), "a registry section names its pane")
         #expect(route("esclop://settings/imageCompression") == SettingsRoute(pane: .compression, row: "imageCompression"))
         #expect(route("esclop://settings/images/imageCompression") == SettingsRoute(pane: .compression, row: "imageCompression"))
-        #expect(route("esclop://settings/video/imageDirs") == SettingsRoute(pane: .automatic, row: "imageDirs"), "the row's own pane wins over a stale one")
+        #expect(route("esclop://settings/video/imageDirs") == SettingsRoute(pane: .folders, row: "imageDirs"), "the row's own pane wins over a stale one")
         #expect(route("esclop://settings/agents?highlight=allowRunScripts") == SettingsRoute(pane: .agents, row: "allowRunScripts"))
-        #expect(route("esclop://settings/hotkey.optimiseClipboard") == SettingsRoute(pane: .general, row: "hotkey.optimiseClipboard"))
-        #expect(route("esclop://settings/sameFolderNameTemplate") == SettingsRoute(pane: .advanced, row: "sameFolderNameTemplate"))
+        #expect(route("esclop://settings/hotkey.optimiseClipboard") == SettingsRoute(pane: .shortcuts, row: "hotkey.optimiseClipboard"))
+        #expect(route("esclop://settings/sameFolderNameTemplate") == SettingsRoute(pane: .saving, row: "sameFolderNameTemplate"))
         #expect(route("esclop://results/recent") == nil)
         #expect(route("https://settings/images") == nil)
     }
@@ -145,14 +147,121 @@ import Testing
         model.open(SettingsRoute(pane: .compression, row: "pdfDPI"))
         #expect(model.pane == .compression)
         #expect(model.highlighted == "pdfDPI")
-        #expect(model.expanded == ["compression.pdf"], "the closed panel that holds the row opens")
+        #expect(model.mediaKind == .pdf)
         model.open(SettingsRoute(pane: nil, row: nil))
         #expect(model.pane == .compression, "a bare link keeps the pane")
-        model.open(SettingsRoute(pane: .automatic, row: "enableAutomaticVideoOptimisations"))
-        #expect(model.expanded == ["compression.pdf"], "a panel's own switch is in its heading: nothing to open")
-        model.open(SettingsRoute(pane: .automatic, row: "watchedFolderRules"))
-        #expect(model.expanded.contains("automatic.images"), "the rules are edited under the image folders")
+        model.open(SettingsRoute(pane: .folders, row: "enableAutomaticVideoOptimisations"))
+        #expect(model.expanded.contains("folders.types"))
+        model.open(SettingsRoute(pane: .folders, row: "watchedFolderRules"))
+        #expect(model.pane == .folders)
         #expect(model.highlighted == "imageDirs", "and marked where they are edited")
+    }
+
+    @Test func oldLinksReachTheVisibleMediaTypeAndPanel() throws {
+        let model = model()
+        for (old, key, destination, kind) in [
+            ("general", "convertedVideoBehaviour", SettingsPane.saving, MediaKind.video),
+            ("advanced", "audioCompression", .compression, .audio),
+            ("automatic", "maxPDFFileCount", .folders, .pdf),
+            ("results", "imageCompression", .compression, .image),
+        ] {
+            let url = try #require(URL(string: "esclop://settings/\(old)/\(key)"))
+            model.open(try #require(SettingsRoute(url: url, paneOf: model.pane(of:))))
+            #expect(model.pane == destination)
+            #expect(model.mediaKind == kind)
+            #expect(model.visibleGroups(in: destination).contains { $0.panel.keys.contains(key) && model.isOpen($0.panel) })
+        }
+        model.open(try #require(route("esclop://settings/audio")))
+        #expect(model.mediaKind == .audio)
+        #expect(route("esclop://settings/automatic")?.pane == .folders)
+        #expect(route("esclop://settings/advanced")?.pane == .general)
+        model.query = "pipelines"
+        #expect(model.hits.contains { $0.pane == .workflows })
+    }
+
+    @Test func oneFolderCombinesInactiveMembershipsAndWorkflowOnlyPaths() throws {
+        let temp = TempDir()
+        let store = PipelineStore(directory: temp.url, useTrash: false)
+        let model = model()
+        let folder = temp.url.path
+        let other = temp.url.appendingPathComponent("Second").path
+        let editor = PipelineEditorModel(store: store)
+        model.editor = editor
+        model.openWorkflow(.new, source: .folder(folder))
+        editor.draft.name = "A"
+        editor.draft.triggers.append(.folder(other))
+        editor.save()
+        #expect(editor.failure == nil)
+        model.set("imageDirs", to: .array([.string(folder + "/.")]))
+        model.set("videoDirs", to: .array([.string(folder)]))
+        model.set("enableAutomaticImageOptimisations", to: .bool(false))
+        model.set("enableAutomaticVideoOptimisations", to: .bool(true))
+        let targets = model.folderTargets
+        let matched = targets.filter { $0.folder == WatchPlan.canonical(folder) }
+        #expect(matched.count == 1)
+        let target = try #require(matched.first)
+        #expect(target.kinds == [.video])
+        #expect(targets.contains { $0.folder == WatchPlan.canonical(other) && $0.kinds.isEmpty && $0.pipeline == "A" })
+        let limits: (MediaKind) -> (min: Int, max: Int) = { _ in (0, 10) }
+        #expect(WatchPlan.sample(.image, target: target, patterns: [], limits: limits) == .pipeline("A", .image))
+        #expect(WatchPlan.sample(.image, target: target, patterns: ["*.jpg"], limits: limits) == .skip(.ignored))
+        var plain = target
+        plain.pipeline = nil
+        plain.pipelineKinds = []
+        #expect(WatchPlan.sample(.video, target: plain, patterns: [], limits: limits) == .skip(.tooLarge))
+        #expect(WatchPlan.sample(.image, target: plain, patterns: [], limits: limits) == .skip(.notWatched))
+        plain.rules = FolderRules(folder: folder, maxPixels: 1200)
+        #expect(WatchPlan.sample(.video, target: plain, patterns: [], limits: { _ in (0, .max) }) == .skip(.tooManyPixels))
+    }
+
+    @Test func sourceEditsRefreshCleanWorkflowsAndProtectDrafts() throws {
+        let temp = TempDir()
+        let store = PipelineStore(directory: temp.url, useTrash: false)
+        let model = model()
+        let editor = PipelineEditorModel(store: store)
+        model.editor = editor
+        model.openWorkflow(.new, source: .clipboard)
+        editor.draft.name = "Web"
+        editor.draft.hotkey = "ctrl+alt+cmd+b"
+        editor.draft.icon = "globe"
+        editor.save()
+        #expect(try store.load("Web").hotkey == "ctrl+alt+cmd+b")
+        #expect(try store.load("Web").icon == "globe")
+        model.query = "Web"
+        let found = try #require(model.hits.first { $0.id == "workflow.Web" })
+        model.open(SettingsRoute(pane: .shortcuts))
+        model.open(found)
+        #expect(editor.settingsOrigin == .shortcuts)
+        #expect(editor.selection == .saved("Web"))
+        try model.setTrigger(.dropZone, on: "Web", enabled: true)
+        #expect(editor.draft.has(.dropZone))
+        #expect(!editor.hasChanges)
+        editor.draft.name = "Draft"
+        #expect(throws: (any Error).self) { try model.setTrigger(.clipboard, on: "Web", enabled: false) }
+        #expect(try store.load("Web").triggers.contains(.clipboard))
+        model.openWorkflow(.template(try #require(editor.templates.first).name))
+        #expect(editor.pendingSelection != nil)
+        #expect(editor.draft.name == "Draft")
+    }
+
+    @Test func folderCollisionUsesTheSameWinnerInPreviewAndEditor() throws {
+        let temp = TempDir()
+        let editor = PipelineEditorModel(store: PipelineStore(directory: temp.url, useTrash: false))
+        let model = model()
+        model.editor = editor
+        let path = temp.url.path
+        for name in ["Flow 10", "Flow 2"] {
+            model.openWorkflow(.new, source: .folder(path))
+            editor.draft.name = name
+            editor.save()
+            #expect(editor.failure == nil)
+        }
+        let target = try #require(model.folderTargets.first { $0.folder == WatchPlan.canonical(path) })
+        #expect(target.pipeline == "Flow 2")
+        #expect(editor.triggerConflict?.contains("Flow 2") == true)
+        try model.setTrigger(.folder(path), on: "Flow 2", enabled: false)
+        #expect(editor.triggerConflict == nil)
+        #expect(model.folderTargets.first { $0.folder == target.folder }?.pipeline == "Flow 10")
     }
 
     // MARK: Search
@@ -161,7 +270,7 @@ import Testing
         let model = model()
         model.query = "video"
         let panes = Set(model.hits.map(\.pane))
-        #expect(panes.isSuperset(of: [.compression, .automatic]), "the video folders and the video settings")
+        #expect(panes.isSuperset(of: [.compression, .folders]), "the video folders and the video settings")
         model.query = "shortcut"
         #expect(model.hits.map(\.id).contains("hotkey.optimiseClipboard"))
         model.query = "agents overwrite"

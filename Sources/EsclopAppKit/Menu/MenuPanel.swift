@@ -184,7 +184,7 @@ public struct MenuPanel: View {
                     .globalKeyboardShortcut(.togglePause)
                 Divider()
                 Button(Strings.text("Settings…"), action: run(actions.settings)).keyboardShortcut(",")
-                Button(Strings.text("Pipelines…"), action: run(actions.pipelines))
+                Button(Strings.text("Workflows…"), action: run(actions.pipelines))
                 if let allResults = actions.allResults {
                     Button(Strings.text("All Results…"), action: run(allResults))
                 }

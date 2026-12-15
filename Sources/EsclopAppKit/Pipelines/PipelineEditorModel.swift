@@ -83,6 +83,8 @@ public final class PipelineEditorModel {
 
     /// A selection waiting for the person to save or discard changes first.
     public var pendingSelection: Selection?
+    /// The two presentations share a draft. Only its active window presents a save question.
+    var settingsOrigin: SettingsPane?
     /// Shown when saving, deleting or loading fails.
     public var failure: String?
 
@@ -113,8 +115,13 @@ public final class PipelineEditorModel {
     public func reload() {
         saved = (try? store.entries()) ?? []
         recheck()
-        if case let .saved(name) = selection, !saved.contains(where: { $0.name == name }), !hasChanges {
-            select(saved.first.map { .saved($0.name) })
+        if case let .saved(name) = selection, !hasChanges {
+            if let entry = saved.first(where: { $0.name == name }) {
+                // A trigger may have changed in Settings, the CLI or another editor.
+                if entry.pipeline != original { select(.saved(name)) }
+            } else {
+                select(saved.first.map { .saved($0.name) })
+            }
         }
     }
 
@@ -210,7 +217,7 @@ public final class PipelineEditorModel {
         case let .template(name):
             if let template = templates.first(where: { $0.name == name }) { load(template, original: template) }
         case .new:
-            load(PipelineDraft(name: uniqueName(Strings.text("New Pipeline")), steps: [StepDraft(name: "optimise")]), original: nil)
+            load(PipelineDraft(name: uniqueName(Strings.text("New workflow")), steps: [StepDraft(name: "optimise")]), original: nil)
         case nil:
             load(PipelineDraft(name: ""), original: nil)
         }

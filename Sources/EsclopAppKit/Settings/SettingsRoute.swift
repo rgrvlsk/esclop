@@ -7,15 +7,18 @@
 //   esclop://settings/images/imageCompression
 //   esclop://settings/images?highlight=imageCompression
 
+import EsclopCore
 import Foundation
 
 public struct SettingsRoute: Equatable, Sendable {
     public var pane: SettingsPane?
     /// The row to scroll to and highlight: a registry key or a row id such as `hotkey.optimiseClipboard`.
     public var row: String?
+    var kind: MediaKind?
 
-    public init(pane: SettingsPane? = nil, row: String? = nil) {
+    public init(pane: SettingsPane? = nil, row: String? = nil, kind: MediaKind? = nil) {
         self.pane = pane
+        self.kind = kind
         self.row = row
     }
 
@@ -33,6 +36,15 @@ public struct SettingsRoute: Equatable, Sendable {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "highlight" || $0.name == "key" }?.value
         let row = (pathRow ?? query).flatMap { $0.isEmpty ? nil : $0 }
         self.row = row
+        if row == nil, let first = parts.first {
+            switch first.lowercased() {
+            case "images", "image": kind = .image
+            case "videos", "video": kind = .video
+            case "pdf": kind = .pdf
+            case "audio": kind = .audio
+            default: break
+            }
+        }
         pane = row.flatMap(paneOf) ?? named
     }
 
