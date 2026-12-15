@@ -7,6 +7,8 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-15
+
 - Find clipboard, folder and drop settings by source. Preview which workflow handles a new file in a watched folder.
 - Edit pipelines under Workflows, try them on a copy and see when more than one workflow matches.
 - Set compression and saving by file type, preview the destination and open Originals from Saving. Existing settings and pipeline files keep working.
