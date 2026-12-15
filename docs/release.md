@@ -1,7 +1,9 @@
 # Releasing
 
 1. Move the `## [Unreleased]` entries of `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD` and set
-   `EsclopVersion.string` (`Sources/EsclopIPC/Protocol.swift`) to `X.Y.Z`. Merge to main.
+   `EsclopVersion.string` (`Sources/EsclopIPC/Protocol.swift`) to `X.Y.Z`. Leave `Nothing yet.` under
+   `## [Unreleased]` so CI can render that section with `Scripts/release-notes.sh --unreleased 0.0.0`.
+   Merge to main.
 2. `make release-dry-run` locally, or run the `release` workflow by hand (workflow_dispatch):
    the same artefacts, no release.
 3. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`. `release.yml` builds everything

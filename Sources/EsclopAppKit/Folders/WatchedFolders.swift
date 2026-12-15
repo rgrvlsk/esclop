@@ -126,9 +126,18 @@ public final class WatchedFolders {
         // macOS may first ask the person for access (`FolderWatcher.maker`).
         isWatching = true
         watcher.start(folders) { [weak self] started in
-            guard let self, !started else { return }
-            isWatching = false
-            for (folder, status) in statuses where status == .watching { statuses[folder] = .notWatching }
+            guard let self else { return }
+            if started {
+                // A root can move or appear before FSEvents starts watching it. Recheck
+                // presence without restarting the stream and losing its pending file events.
+                for folder in folders {
+                    let presence = FolderStatus.presence(folder)
+                    if statuses[folder] != presence { statuses[folder] = presence }
+                }
+            } else {
+                isWatching = false
+                for (folder, status) in statuses where status == .watching { statuses[folder] = .notWatching }
+            }
             model.watchedFolderCount = watchedCount
         }
     }
