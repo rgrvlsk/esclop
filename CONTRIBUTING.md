@@ -24,6 +24,8 @@ writes each of its visible windows to `<label>-<n>-<kind>.png` and their frames 
 ## Rules for every change
 1. GPL-3.0-or-later. New source files include an SPDX header in the language's comment syntax,
    for example `// SPDX-License-Identifier: GPL-3.0-or-later` in Swift.
+   The standalone PDF crate and its fuzz targets under `engine/crates/esclop-pdf/` use
+   `SPDX-License-Identifier: MPL-2.0`. The app and engine adapter remain GPL-3.0-or-later.
 2. Code derived from Clop keeps its copyright and gets a header naming the source file and the
    changes, and an entry in `docs/ATTRIBUTION.md`. Clop's name, bundle id, icon, images,
    website text and keys are never copied.
