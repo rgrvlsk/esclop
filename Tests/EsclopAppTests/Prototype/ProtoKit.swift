@@ -135,7 +135,7 @@ struct ProtoSurface: ViewModifier {
             content
                 .background { if let glow { shape.fill(glow.opacity(0.06)) } }
                 .background(shape.fill((scheme == .dark ? Color(white: 0.13) : Color(white: 0.97)).opacity(small ? 0.94 : 0.88)))
-                .background { Color.clear.glassEffect(.regular, in: shape) }
+                .background { Color.clear.glassSurface(shape) }
         } else {
             content.glassSurface(shape)
         }
