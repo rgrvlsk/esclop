@@ -97,15 +97,19 @@ jobs:
       - name: fuzz targets, 20 s each
         working-directory: engine/crates/esclop-pdf
         run: |
-          cargo +nightly fuzz build --sanitizer none --debug-assertions
+          # A prebuilt cargo-fuzz can default to Intel on an Apple silicon runner.
+          target=$(rustc +nightly --print host-tuple)
+          cargo +nightly fuzz build --target "$target" --sanitizer none --debug-assertions
+          pids=()
           for t in optimise load cff font inline; do
             mkdir -p "fuzz/corpus/$t"
             seeds=regressions/$t; [ -d "$seeds" ] || seeds=
-            RAYON_NUM_THREADS=1 cargo +nightly fuzz run --sanitizer none --debug-assertions "$t" "fuzz/corpus/$t" $seeds -- \
+            RAYON_NUM_THREADS=1 cargo +nightly fuzz run --target "$target" --sanitizer none --debug-assertions "$t" "fuzz/corpus/$t" $seeds -- \
               -max_total_time=20 -timeout=30 -rss_limit_mb=1024 -max_len=1048576 &
+            pids+=("$!")
           done
           wait_all=0
-          for job in $(jobs -p); do wait "$job" || wait_all=1; done
+          for pid in "${pids[@]}"; do wait "$pid" || wait_all=1; done
           exit $wait_all
 
   engine:
