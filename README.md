@@ -2,6 +2,8 @@
 
 L'Esclop optimises images, videos, PDFs and audio on macOS. It provides a command line,
 media pipelines and an MCP server for AI agents. It is free software under GPL-3.0-or-later.
+The standalone [PDF engine](engine/crates/esclop-pdf) is licensed under
+[MPL-2.0](engine/crates/esclop-pdf/LICENSE).
 
 L'Esclop is inspired by [Clop](https://lowtechguys.com/clop) and reuses some of its GPL code
 with [attribution](docs/ATTRIBUTION.md). It is not affiliated with Clop's authors.

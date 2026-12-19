@@ -7,6 +7,8 @@
 //! which here unwinds (mozjpeg-sys builds the C code with unwinding support); every entry point
 //! catches that and turns it into an engine error.
 
+// ponytail: Check the standalone esclop-pdf/src/jpeg.rs wrapper too when changing mozjpeg
+// callbacks or unwinding until both crates can use the same implementation.
 use crate::error::{EngineError, Result};
 use mozjpeg_sys::*;
 use std::os::raw::{c_int, c_long, c_uint, c_ulong};
