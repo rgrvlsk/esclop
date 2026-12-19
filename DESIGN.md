@@ -11,8 +11,8 @@ file operations and approximates glass with CSS; the rules below win where they 
 
 ## Floating result
 One object at the bottom-right corner of the screen, with the geometry and gesture of the
-system screenshot thumbnail. The look follows [docs/design/targets](docs/design/targets) on the
-`design/ui-overhaul` branch. It has two levels; the person moves between them on purpose.
+system screenshot thumbnail. The [visual targets](docs/design/targets) illustrate
+the design. It has two levels. The person moves between them on purpose.
 
 1. **Card (default).** A 208 pt cream card: the picture at its own aspect ratio over a footer.
    Work in progress tints it aqua with a straight bar and the time left for long jobs; a saving
