@@ -7,19 +7,27 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>New versions of L'Esclop, written by Scripts/appcast.sh.</description>
     <language>en</language>
     <item>
-      <title>L'Esclop 0.2.2</title>
-      <pubDate>Tue, 15 Dec 2026 03:19:52 GMT</pubDate>
-      <sparkle:version>21</sparkle:version>
-      <sparkle:shortVersionString>0.2.2</sparkle:shortVersionString>
+      <title>L'Esclop 0.2.3</title>
+      <pubDate>Sun, 20 Dec 2026 02:03:32 GMT</pubDate>
+      <sparkle:version>24</sparkle:version>
+      <sparkle:shortVersionString>0.2.3</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <description sparkle:format="markdown"><![CDATA[- Find clipboard, folder and drop settings by source. Preview which workflow handles a new file in a watched folder.
-- Edit pipelines under Workflows, try them on a copy and see when more than one workflow matches.
-- Set compression and saving by file type, preview the destination and open Originals from Saving. Existing settings and pipeline files keep working.
-- Keep the watched folder count up to date if a folder appears or moves while macOS asks for access.]]></description>
-      <enclosure url="https://github.com/rgrvlsk/esclop/releases/download/v0.2.2/LEsclop-0.2.2.dmg" length="50345246" type="application/x-apple-diskimage" sparkle:edSignature="NNBvVrKjViNKmpMgFuW5ggWzhhr00zzw8WxHpdq78kry9zYSDpjpy9Q1qtuS40+e8fhoXkvMyaua0HJH5Qf9AQ=="></enclosure>
+      <description sparkle:format="markdown"><![CDATA[### Changed
+
+- The PDF compressor now lives in a separate MPL-2.0 library, `esclop-pdf`. It keeps
+  malformed fonts whole when the font subsetter cannot process them.
+
+### Fixed
+
+- Hold ⌥ when dropping files to protect the originals from built-in workflow steps, even when a step targets one by name.
+- Undo no longer replaces an original with a backup of an intermediate file.
+- Changing format, compression, crop or size in a batch applies the choice without replaying the workflow.
+- Try It ignores a second drop while a trial is running and discards late results after switching workflows.
+- Optimise Clipboard Harder reprocesses each recognised result in order and leaves unrelated items and newer copies alone.]]></description>
+      <enclosure url="https://github.com/rgrvlsk/esclop/releases/download/v0.2.3/LEsclop-0.2.3.dmg" length="49518526" type="application/x-apple-diskimage" sparkle:edSignature="4XyJ+ePa8IRyCsdqfo7WKxwmdlTZpBVU7nes732WnrzKgF/L/lJWpYiK9vm0urh2DbtrH8FnChMrSppcH8FIDQ=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: vlikQ57ewPfUYUl+19GYykuDBehS+uQweDYf5IsfydzWEySICFFgL+lE8yjxtwD2z15Zdfs3sX46mx6k+WsRDQ==
-length: 1720
+edSignature: ERX4QzexeLeHZUKFXyKsiUg7lYCREYqUabI7dZjw5bQabEC7tYMZlHGwdh2F+VB0h094Vs5unuDBCr9X5exzAg==
+length: 1973
 -->
