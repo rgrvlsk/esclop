@@ -22,15 +22,15 @@ struct PipelineTryItSection: View {
                 Spacer()
                 Button(Strings.text("Choose a File…")) { choose() }
                     .accessibilityLabel(Strings.text("Choose a file to try the pipeline on"))
-                    .disabled(!model.check.isValid || isRunning)
+                    .disabled(!model.check.isValid || model.isTrying)
             }
             .padding(6)
             .background(RoundedRectangle(cornerRadius: 8).strokeBorder(isTargeted ? Ink.charcoal : .clear, lineWidth: 2))
             .dropDestination(for: URL.self) { urls, _ in
-                guard let url = urls.first(where: \.isFileURL), model.check.isValid else { return false }
+                guard !model.isTrying, model.check.isValid, let url = urls.first(where: \.isFileURL) else { return false }
                 Task { await model.tryIt(on: url) }
                 return true
-            } isTargeted: { isTargeted = $0 }
+            } isTargeted: { isTargeted = $0 && !model.isTrying }
             switch model.tryState {
             case .idle:
                 EmptyView()
@@ -46,8 +46,6 @@ struct PipelineTryItSection: View {
             Text(Strings.text("Try It"))
         }
     }
-
-    private var isRunning: Bool { if case .running = model.tryState { return true } else { return false } }
 
     private func choose() {
         let panel = NSOpenPanel()

@@ -105,7 +105,7 @@ public struct EsclopService: Sendable {
             store: context.pipelines,
             allowRunScripts: policy.allowed(.allowRunScripts),
             allowDelete: policy.allowed(.allowOverwriteOriginals),
-            temporaryDirectory: Paths.temporary
+            temporaryDirectory: Paths.temporary, backups: BackupStore(root: context.locations.backups)
         )
     }
 

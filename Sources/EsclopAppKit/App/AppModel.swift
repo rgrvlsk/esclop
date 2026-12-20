@@ -508,7 +508,7 @@ public final class AppModel {
         let runner = StorePipelineRunner(
             store: context.pipelines, allowRunScripts: policy.allowed(.allowRunScripts),
             allowDelete: policy.allowed(.allowOverwriteOriginals), temporaryDirectory: Paths.temporary, host: host,
-            sourceApp: sourceApp
+            sourceApp: sourceApp, backups: BackupStore(root: context.locations.backups)
         )
         return JobExecutor(engine: context.engine, pipelineRunner: runner, uploader: uploader, backups: context.locations.backups)
     }
@@ -554,7 +554,10 @@ public final class AppModel {
                     }
                 }
                 result.origin = job.request.origin
-                if let dropOriginal { result = Self.dropCopySettled(result, workingCopy: source, of: dropOriginal) }
+                if let dropOriginal {
+                    result = Self.dropCopySettled(result, workingCopy: source, of: dropOriginal)
+                    row?.source = result.source
+                }
                 outcome = .success(result)
             } catch let failed as PipelineStepFailure {
                 // Earlier steps changed the file: keep that in Recent, where its backup restores.

@@ -143,6 +143,21 @@ final class FakeDrag: NSObject, NSDraggingInfo {
 
     /// ⌥ at the drop: the results go beside the originals, which stay byte for byte, on the plain
     /// tile and on a preset zone (its pipeline optimises in place, so it runs on a copy).
+    @Test func optionProtectsOriginalsFromPipelineDestinations() async throws {
+        let harness = Harness()
+        let file = harness.temp.png("photo.png")
+        let original = try Data(contentsOf: file)
+        let steps = #"crop(width: 32, height: 32, location: sameFolder) -> rename(to: "photo.png")"#
+        try harness.model.service.context.pipelines.save(PresetZonesTests.pipeline("Crop", steps))
+        harness.model.runPresetZone("Crop", on: [file], keepOriginals: true)
+        try #require(await eventually { harness.model.cards.first?.isWorking == false })
+        #expect(try Data(contentsOf: file) == original)
+        guard case .failed = harness.model.cards.first?.phase else {
+            Issue.record("The conflicting rename must fail visibly")
+            return
+        }
+    }
+
     @Test func optionKeepsTheOriginalsByteForByte() async throws {
         let harness = Harness()
         let file = harness.temp.png("keep.png")

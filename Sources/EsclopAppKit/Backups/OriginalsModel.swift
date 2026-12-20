@@ -77,7 +77,7 @@ final class OriginalsModel {
         // ponytail: the whole log, once per load; it keeps eight days of results.
         let logged = Dictionary(log.recent(limit: .max).compactMap { result in result.backup.map { ($0.standardizedFileURL.path, result) } }, uniquingKeysWith: { newest, _ in newest })
         return entries.map { entry in
-            if let result = logged[entry.backup.standardizedFileURL.path] {
+            if let result = logged[entry.backup.standardizedFileURL.path], entry.matches(result) {
                 return OriginalItem(entry: entry, result: result, inPlace: isInPlace(entry))
             }
             let output = entry.output ?? entry.original

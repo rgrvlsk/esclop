@@ -217,10 +217,12 @@ enum ResultWriter {
             temporaryRoot: Paths.temporary
         )
         if case .path = location { try OutputLocation.checkExtension(of: destination, matches: ext) }
+        try request.protectedOriginals?.checkWrite(to: destination)
         let sourcePath = source.standardizedFileURL.path
         let replacesSource = destination.standardizedFileURL.path == sourcePath
         // A template can resolve to the source itself; that is an in-place write too.
         let inPlace = location == .inPlace || replacesSource
+        if inPlace, !replacesSource { try request.protectedOriginals?.checkWrite(to: source) }
         if inPlace, request.origin == .mcp, !env.value(EsclopSettings.allowOverwriteOriginals) {
             throw EsclopError.notPermitted(Self.agentOverwriteMessage)
         }

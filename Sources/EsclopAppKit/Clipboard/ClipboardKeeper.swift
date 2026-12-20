@@ -48,6 +48,13 @@ final class ClipboardKeeper: @unchecked Sendable {
         if let run = ownRun, run.to == before { ownRun = (run.from, now) } else { ownRun = (before, now) }
     }
 
+    /// A later explicit Copy ends the run even when it copies the same file again.
+    private func isCurrent(_ count: Int?, at current: Int) -> Bool {
+        guard let count, count != current else { return true }
+        guard let run = ownRun else { return false }
+        return run.to == current && run.from <= count && count < current
+    }
+
     init(pasteboard: NSPasteboard) {
         self.pasteboard = pasteboard
     }
@@ -97,9 +104,7 @@ final class ClipboardKeeper: @unchecked Sendable {
     @discardableResult
     func write(text: String, link: Bool = false, since count: Int? = nil, automatic: Bool = false) -> Bool {
         let before = pasteboard.changeCount
-        if let count, before != count {
-            guard let run = ownRun, run.to == before, run.from <= count else { return false }
-        }
+        guard isCurrent(count, at: before) else { return false }
         pasteboard.clearContents()
         pasteboard.declareTypes(link ? [.string, .URL, Clipboard.optimisedType] : [.string, Clipboard.optimisedType], owner: nil)
         pasteboard.setString(text, forType: .string)
@@ -126,8 +131,8 @@ final class ClipboardKeeper: @unchecked Sendable {
     /// Puts each new file in the place of the old one, the other files kept in order, while the
     /// clipboard still holds what L'Esclop last saw there. False when nothing was written.
     @discardableResult
-    func swap(_ replacements: [(old: URL, new: URL)]) -> Bool {
-        guard let held, held.count == pasteboard.changeCount else { return false }
+    func swap(_ replacements: [(old: URL, new: URL)], since count: Int? = nil) -> Bool {
+        guard let held, held.count == pasteboard.changeCount, isCurrent(count, at: held.count) else { return false }
         let new = Dictionary(replacements.map { ($0.old.standardizedFileURL.path, $0.new) }, uniquingKeysWith: { first, _ in first })
         guard held.files.contains(where: { new[$0.standardizedFileURL.path] != nil }) else { return false }
         write(held.files.map { new[$0.standardizedFileURL.path] ?? $0 }, automatic: true)
@@ -188,8 +193,8 @@ extension AppModel {
     }
 
     /// Results back in the places of the files they came from, if the clipboard still holds those.
-    func putBackOnClipboard(_ replacements: [(old: URL, new: URL)]) async {
-        _ = await clipboard.run { $0.swap(replacements) }
+    func putBackOnClipboard(_ replacements: [(old: URL, new: URL)], since: Int? = nil) async {
+        _ = await clipboard.run { $0.swap(replacements, since: since) }
     }
 
     /// Remembers what a copy put on the clipboard, so its results can go back in place, beside

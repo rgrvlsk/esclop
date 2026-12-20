@@ -11,6 +11,25 @@ import Testing
 import UniformTypeIdentifiers
 
 @Suite struct OutputSettingsTests {
+    @Test(.enabled(if: Harness.hasRealEngine))
+    func explicitOutputCannotReplaceAnotherProtectedFileThroughAnAlias() async throws {
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        let copy = world.file("working.png"), other = world.file("other.png"), alias = world.file("target.png")
+        try Fixture.png(copy)
+        try Fixture.png(other, width: 128, height: 128)
+        try FileManager.default.linkItem(at: other, to: alias)
+        let original = try Data(contentsOf: other)
+        var request = world.request(copy, origin: .dropZone, location: .path(alias.path))
+        request.protectedOriginals = ProtectedOriginals([other])
+        do {
+            _ = try await world.engine.downscale(copy, factor: 0.5, request: request, progress: { _ in })
+            Issue.record("The destination is another original in this drop")
+        } catch EsclopError.notPermitted {}
+        #expect(try Data(contentsOf: alias) == original)
+        #expect(world.backups.entries().isEmpty)
+    }
+
     @Test(.enabled(if: Harness.hasRealEngine), arguments: [false, true])
     func finderDetailsSurviveImageReplacementAndRestore(convert: Bool) async throws {
         let world = try await TestWorld(realEngine: true)

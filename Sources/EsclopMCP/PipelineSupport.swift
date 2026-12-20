@@ -147,10 +147,11 @@ public struct StorePipelineRunner: PipelineRunning {
     public let host: (any PipelineHost)?
     /// The app a copy came from, for `if(copiedBy:)`; nil outside a clipboard run.
     public let sourceApp: String?
+    private let backups: BackupStore
 
     public init(
         store: PipelineStore, allowRunScripts: Bool, allowDelete: Bool, temporaryDirectory: URL = Paths.temporary,
-        host: (any PipelineHost)? = nil, sourceApp: String? = nil
+        host: (any PipelineHost)? = nil, sourceApp: String? = nil, backups: BackupStore = .shared
     ) {
         self.store = store
         self.allowRunScripts = allowRunScripts
@@ -158,6 +159,7 @@ public struct StorePipelineRunner: PipelineRunning {
         self.temporaryDirectory = temporaryDirectory
         self.host = host
         self.sourceApp = sourceApp
+        self.backups = backups
     }
 
     /// A saved name, a built-in preset, or inline steps.
@@ -181,10 +183,12 @@ public struct StorePipelineRunner: PipelineRunning {
         let started = Date()
         let before = Self.size(source)
         let host: any PipelineHost = self.host ?? (request.origin == .cli ? CommandLinePipelineHost() : NoopPipelineHost())
-        let options = PipelineRunOptions(
+        var options = PipelineRunOptions(
             origin: request.origin, allowRunScripts: allowRunScripts, allowDelete: allowDelete, sourceApp: sourceApp,
             quality: request.quality, temporaryDirectory: temporaryDirectory
         )
+        options.protectedOriginals = request.protectedOriginals
+        options.backups = backups
         let requestID = request.id
         let report = await PipelineRunner(engine: engine, host: host).run(resolved, on: [source], options: options) { step in
             progress(OptimisationProgress(requestID: requestID, source: source, fraction: step.overallFraction, message: step.step))
@@ -194,14 +198,14 @@ public struct StorePipelineRunner: PipelineRunning {
             "\(entry.step): \(entry.outcome.rawValue)\(entry.message.map { " (\($0))" } ?? "")"
         }
         // Whether any step other than a filter did something (an engine step, a file operation, a
-        // script); the result's backup is the first step's that kept one.
+        // script).
         let untouched = !file.log.contains { entry in
             entry.outcome == .done && (try? PipelineParser.parseSteps(entry.step))?.first?.isFilter != true
         }
         func result(_ prefix: [String] = []) -> OptimisationResult {
             let last = file.results.last
             return OptimisationResult(
-                source: source, output: file.finalFile ?? source, backup: file.results.lazy.compactMap(\.backup).first,
+                source: source, output: file.finalFile ?? source, backup: file.originalBackup,
                 kind: file.kind ?? MediaKind.of(source) ?? .image,
                 bytesBefore: before, bytesAfter: file.finalFile.map(Self.size) ?? 0,
                 width: last?.width, height: last?.height, duration: last?.duration,

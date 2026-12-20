@@ -320,6 +320,27 @@ final class LockedArray: @unchecked Sendable {
 }
 
 @Suite struct BackupTests {
+    @Test(arguments: ["photo.webp", "photo.png"])
+    func anOldResultCannotRestoreADifferentFilesBackup(intermediateName: String) throws {
+        let folder = try scratchFolder()
+        var store = BackupStore(root: folder.appendingPathComponent("backups"))
+        let source = folder.appendingPathComponent("photo.png")
+        let output = folder.appendingPathComponent(intermediateName)
+        try Data("PNG".utf8).write(to: source)
+        try Data((output == source ? "crop1" : "img").utf8).write(to: output)
+        let intermediate = try store.backUp(output)
+        try Data("crop".utf8).write(to: output)
+        let old = OptimisationResult(source: source, output: output, backup: intermediate.backup, kind: .image,
+                                     bytesBefore: 3, bytesAfter: 4, startedAt: Date(), finishedAt: Date())
+        store.trash = { _ in
+            Issue.record("A mismatched backup must be refused before touching either file")
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        #expect(throws: EsclopError.self) { try store.restore(old) }
+        if source != output { #expect(try Data(contentsOf: source) == Data("PNG".utf8)) }
+        #expect(try Data(contentsOf: output) == Data("crop".utf8))
+    }
+
     @Test func backUpRestoreAndPrune() throws {
         let folder = try scratchFolder()
         var store = BackupStore(root: folder.appendingPathComponent("backups"))
@@ -386,7 +407,8 @@ final class LockedArray: @unchecked Sendable {
 
     /// Y1: an original already back (here by an earlier restore, as `esclop restore` would from
     /// another process) is not put back again: that sent the original itself to the Trash.
-    @Test func anOriginalBackInPlaceIsNotPutBackAgain() throws {
+    @Test(arguments: ["photo.png", "PHOTO.png"])
+    func anOriginalBackInPlaceIsNotPutBackAgain(outputName: String) throws {
         let folder = try scratchFolder()
         var store = BackupStore(root: folder.appendingPathComponent("backups"))
         let trash = try scratchFolder()
@@ -399,7 +421,11 @@ final class LockedArray: @unchecked Sendable {
         try Data("original".utf8).write(to: file)
         let entry = try store.backUp(file)
         try Data("small".utf8).write(to: file)
-        let result = OptimisationResult(source: file, output: file, backup: entry.backup, kind: .image, bytesBefore: 8, bytesAfter: 5, startedAt: Date(), finishedAt: Date())
+        let output = folder.appendingPathComponent(outputName)
+        if !FileManager.default.fileExists(atPath: output.path) { // case-sensitive volume
+            try FileManager.default.createSymbolicLink(at: output, withDestinationURL: file)
+        }
+        let result = OptimisationResult(source: file, output: output, backup: entry.backup, kind: .image, bytesBefore: 8, bytesAfter: 5, startedAt: Date(), finishedAt: Date())
         #expect(try store.restore(result) == RestoreReport())
         #expect(try store.restore(result) == RestoreReport(alreadyRestored: true))
         #expect(try String(contentsOf: file, encoding: .utf8) == "original")
