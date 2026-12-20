@@ -199,7 +199,6 @@ public final class PipelineEditorModel {
         pendingSelection = nil
         selection = next
         failure = nil
-        tryState = .idle
         filterMatches = nil
         switch next {
         case let .saved(name):
@@ -424,23 +423,32 @@ public final class PipelineEditorModel {
     // MARK: Try it and the filter check
 
     public func setSample(_ file: URL?) {
+        discardTry()
         sampleFile = file
-        tryState = .idle
         Task { await checkFilter() }
+    }
+
+    var isTrying: Bool {
+        if case .running = tryState { return true }
+        return false
     }
 
     /// Runs the form's pipeline on a copy of `file` in a folder of its own. The original is only read.
     public func tryIt(on file: URL) async {
+        guard !isTrying else { return }
         guard let pipeline = check.pipeline else {
             failure = Strings.text("Fix the marked steps first.")
             return
         }
-        sampleFile = file
-        await checkFilter()
-        tryState = .running(file.lastPathComponent)
+        // Claim the trial before the filter can suspend. Switching pipelines or closing
+        // the editor releases this folder, so a late report cannot replace another trial.
         discardTry()
+        sampleFile = file
+        tryState = .running(file.lastPathComponent)
         let folder = tryRoot.appendingPathComponent("\(Self.tryPrefix)\(UUID().uuidString)", isDirectory: true)
         tryFolder = folder
+        await checkFilter()
+        guard tryFolder == folder else { return }
         let copy = folder.appendingPathComponent(file.lastPathComponent)
         let before = AppModel.size(of: file)
         do {
@@ -451,6 +459,10 @@ public final class PipelineEditorModel {
             return
         }
         let report = await tryRunner(pipeline, copy)
+        guard tryFolder == folder else {
+            try? FileManager.default.removeItem(at: folder)
+            return
+        }
         guard let fileReport = report?.files.first else {
             tryState = .done(TryResult(file: file.lastPathComponent, status: .unsupported, steps: [], bytesBefore: before))
             return
@@ -467,10 +479,10 @@ public final class PipelineEditorModel {
 
     /// Removes the last try's copy and what the pipeline made of it.
     public func discardTry() {
-        guard let folder = tryFolder else { return }
-        try? FileManager.default.removeItem(at: folder)
+        // A running trial removes its own files after the engine lets go of them.
+        if let folder = tryFolder, !isTrying { try? FileManager.default.removeItem(at: folder) }
         tryFolder = nil
-        if case .done = tryState { tryState = .idle }
+        tryState = .idle
     }
 
     /// Removes "Try it" folders an earlier run left behind (it quit or crashed with one open).
@@ -487,6 +499,8 @@ public final class PipelineEditorModel {
             filterMatches = nil
             return
         }
-        filterMatches = await condition.evaluate(file, inspector: inspector).matches
+        let matches = await condition.evaluate(file, inspector: inspector).matches
+        guard sampleFile == file, draft.filter == filter else { return }
+        filterMatches = matches
     }
 }

@@ -206,6 +206,8 @@ public struct OptimisationRequest: Codable, Identifiable, Sendable {
     /// a result in another format then goes where the "Converted … go" setting for its kind says.
     /// nil or false keeps `location`.
     public var locationFromSettings: Bool?
+    /// Originals protected across every step and retry of an Option-drop.
+    package var protectedOriginals: ProtectedOriginals?
     /// Also try a PNG without transparency as JPEG and keep the JPEG when it is much smaller.
     /// nil follows the "adaptive image format" setting.
     public var adaptiveImageFormat: Bool?

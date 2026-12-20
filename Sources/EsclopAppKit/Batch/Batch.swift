@@ -35,7 +35,8 @@ public final class BatchRow: Identifiable {
     }
 
     public let id = UUID()
-    public let source: URL
+    // An ⌥-drop can discard its working copy once the result points to the original.
+    public internal(set) var source: URL
     public let bytesBefore: Int
     public var state: State = .waiting
     /// Why the last Restore failed; the row keeps its result.

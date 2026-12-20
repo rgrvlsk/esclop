@@ -71,6 +71,64 @@ import Testing
         #expect(clipboardPaths(harness) == expected, "all of them, in the order copied")
     }
 
+    @Test(arguments: [2, 31])
+    func harderReplacesEveryOptimisedFileAndKeepsTheRestInOrder(count: Int) async throws {
+        let harness = Harness()
+        let media = (0 ..< count).map { harness.temp.png("photo-\($0).png") }
+        let notes = harness.temp.file("notes.txt")
+        let ignored = harness.temp.png("ignored.png")
+        let copied = [media[0], notes, ignored] + media.dropFirst()
+        harness.model.handleClipboard(harness.copy(files: copied, optimise: media))
+        try #require(await eventually { Clipboard.isOwnWrite(harness.pasteboard) })
+        await harness.clipboardSettles()
+        let first = try #require(clipboardPaths(harness))
+        let change = harness.pasteboard.changeCount
+        await harness.model.optimiseClipboard(aggressive: true)
+        try #require(await eventually { harness.pasteboard.changeCount != change })
+        await harness.clipboardSettles()
+        let harder = harness.requests.requests.dropFirst(count)
+        #expect(harder.count == count)
+        #expect(Set(harder.flatMap(\.sources)) == Set(media))
+        #expect(harder.allSatisfy { $0.quality == .aggressive })
+        let next = try #require(clipboardPaths(harness))
+        #expect(next.map { URL(fileURLWithPath: $0).lastPathComponent } == copied.map(\.lastPathComponent))
+        #expect(zip(first, next).filter { $0 == $1 }.map(\.0) == [notes, ignored].map(\.standardizedFileURL.path))
+    }
+
+    @Test(arguments: [false, true])
+    func harderLeavesANewerCopyOfTheSameResultAlone(replacedOriginal: Bool) async throws {
+        let gate = WorkGate(limit: 1)
+        let harness = Harness(gate: gate)
+        let source = harness.temp.png("photo.png")
+        let original = try Data(contentsOf: source)
+        var job = harness.job(source, location: .temporary)
+        if replacedOriginal { job.operation = .pipeline(#"optimise -> rename(to: "photo.webp")"#) }
+        let report = await harness.model.run(job)
+        let first = try #require(report.results.first)
+        let copied = try Data(contentsOf: first.output)
+        // Keep a regression out of the real Trash.
+        harness.model.restoreBackup = { service, result in
+            try FileManager.default.moveItem(at: result.output, to: result.output.appendingPathExtension("trashed"))
+            return try await service.restoreBackup(of: result, deleteBackup: false)
+        }
+        harness.model.writeClipboard(files: [first.output])
+        await harness.clipboardSettles()
+        await gate.acquire()
+        await harness.model.optimiseClipboard(aggressive: true)
+        harness.model.writeClipboard(files: [first.output])
+        await harness.clipboardSettles()
+        let count = harness.pasteboard.changeCount
+        await gate.release()
+        try #require(await eventually { harness.model.recent.first.map { $0.id != first.id } == true })
+        await harness.clipboardSettles()
+        #expect(harness.pasteboard.changeCount == count)
+        #expect(clipboardPaths(harness) == [first.output.standardizedFileURL.path])
+        #expect(try Data(contentsOf: first.output) == copied)
+        #expect(FileManager.default.fileExists(atPath: source.path) != replacedOriginal)
+        let harder = try #require(harness.model.recent.first)
+        #expect(try Data(contentsOf: harder.source) == original)
+    }
+
     @Test func aCopiedFileIsOptimisedAsACopy() async throws {
         let harness = Harness()
         let original = harness.temp.png("photo.png")

@@ -27,6 +27,8 @@ public struct PipelineRunOptions: Sendable {
     /// A "Try it" run: every file the run writes stays in this folder (a destination outside it
     /// moves inside, under its full path), and scripts and Shortcuts are skipped.
     public var trialFolder: URL?
+    package var protectedOriginals: ProtectedOriginals?
+    package var backups: BackupStore?
 
     public init(
         origin: RequestOrigin = .cli, allowRunScripts: Bool = false, allowDelete: Bool = true, sourceApp: String? = nil,
@@ -105,6 +107,8 @@ public struct PipelineFileReport: Codable, Sendable {
     public var extraOutputs: [URL]
     /// Engine results, one per processing step that ran.
     public var results: [OptimisationResult]
+    /// Only a backup made while the input file still occupied its original path.
+    package var originalBackup: URL?
     public var log: [PipelineLogEntry]
     public var error: String?
     /// The error that stopped the file, when it failed: `error` keeps its text.
@@ -173,6 +177,7 @@ struct FileRun {
     let runner: PipelineRunner
     let pipeline: Pipeline
     let source: URL
+    let inputIdentity: FileIdentity?
     let index: Int
     let count: Int
     let options: PipelineRunOptions
@@ -188,6 +193,7 @@ struct FileRun {
         self.runner = runner
         self.pipeline = pipeline
         self.source = source.standardizedFileURL
+        inputIdentity = FileIdentity(self.source)
         self.index = index
         self.count = count
         self.options = options
@@ -386,6 +392,7 @@ struct FileRun {
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: target.path, isDirectory: &isDir) else { return (.unchanged, "nothing at \(target.path)") }
             if isDir.boolValue { throw EsclopError.notPermitted("pipelines never delete folders (\(target.path))") }
+            try options.protectedOriginals?.checkWrite(to: target)
             try fm.trashItem(at: target, resultingItemURL: nil)
             return (.done, "moved \(target.path) to the Trash")
 
@@ -461,7 +468,9 @@ struct FileRun {
     // MARK: Engine steps and locations
 
     func baseRequest(location: OutputLocation) -> OptimisationRequest {
-        OptimisationRequest(sources: [current], origin: options.origin, quality: options.quality, stripMetadata: false, location: location, showResultUI: false)
+        var request = OptimisationRequest(sources: [current], origin: options.origin, quality: options.quality, stripMetadata: false, location: location, showResultUI: false)
+        request.protectedOriginals = options.protectedOriginals
+        return request
     }
 
     /// Runs an engine call with the step's location resolved, and makes its output the current file.
@@ -472,7 +481,9 @@ struct FileRun {
     ) async throws -> StepOutcome {
         var request = baseRequest(location: try resolve(location, newExtension: newExtension))
         adjust(&request)
+        let processingInput = isOriginalInput(current)
         let result = try await call(current, request)
+        if processingInput { report.originalBackup = result.backup }
         report.results.append(result)
         current = result.output
         let saved = result.bytesBefore > 0 ? " (\(Int((result.savedFraction * 100).rounded()))% smaller)" : ""
@@ -541,13 +552,15 @@ struct FileRun {
     /// Copies or moves the current file to `dest`. An existing file there is replaced like Clop
     /// does, but only once the new one is complete beside it: a copy that fails half way (a full
     /// disk, no permission) leaves the old file as it was.
-    func place(at dest: URL, move: Bool) throws {
+    mutating func place(at dest: URL, move: Bool) throws {
+        try options.protectedOriginals?.checkWrite(to: dest)
+        if move { try options.protectedOriginals?.checkWrite(to: current) }
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: dest.path, isDirectory: &isDir) else {
             return move ? try fm.moveItem(at: current, to: dest) : try fm.copyItem(at: current, to: dest)
         }
         if isDir.boolValue { throw EsclopError.notPermitted("pipelines never replace folders (\(dest.path))") }
-        if isSameFile(dest, current) {
+        if let file = FileIdentity(dest), file == FileIdentity(current) {
             // Only the case of the name differs (`a.PNG` to `a.png`): rename, never replace.
             // ponytail: a hard link to the same file also lands here and its move fails with
             // "file exists"; nothing is lost. Compare the names too if that case ever matters.
@@ -559,21 +572,25 @@ struct FileRun {
             throw EsclopError.notPermitted("\(dest.path) already exists and replacing files is not allowed here")
         }
         let staging = dest.deletingLastPathComponent().appendingPathComponent(".\(dest.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        // A copy, move or rename can bring an intermediate back onto the input's name.
+        // The next engine step would back up that intermediate, too late for Undo.
+        var original: BackupEntry?
         do {
             try fm.copyItem(at: current, to: staging)
+            if isOriginalInput(dest) { original = try options.backups?.backUp(source, output: source) }
             _ = try fm.replaceItemAt(dest, withItemAt: staging)
+            if let original { report.originalBackup = original.backup }
         } catch {
+            if let original { try? options.backups?.delete(original) }
             try? fm.removeItem(at: staging)
             throw error
         }
         if move { try fm.removeItem(at: current) }
     }
 
-    func isSameFile(_ a: URL, _ b: URL) -> Bool {
-        let key: Set<URLResourceKey> = [.fileResourceIdentifierKey]
-        guard let x = try? a.resourceValues(forKeys: key).fileResourceIdentifier,
-              let y = try? b.resourceValues(forKeys: key).fileResourceIdentifier else { return false }
-        return x.isEqual(y)
+    func isOriginalInput(_ url: URL) -> Bool {
+        guard let inputIdentity, report.originalBackup == nil, url.standardizedFileURL == source else { return false }
+        return FileIdentity(url) == inputIdentity
     }
 
     /// In a "Try it" run, a path outside the trial folder moves inside it, under its full path,
@@ -667,6 +684,9 @@ struct FileRun {
     }
 
     // MARK: Scripts and Shortcuts
+
+    // ponytail: scripts and Shortcuts have their own filesystem access. Extend ⌥-drop
+    // protection to their writes if these steps gain filesystem isolation.
 
     mutating func runScript(path: String?, code: String?, kind: MediaKind) async throws -> StepOutcome {
         if options.trialFolder != nil { return (.skipped, "scripts do not run in a trial") }

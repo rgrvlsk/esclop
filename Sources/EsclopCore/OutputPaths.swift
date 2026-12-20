@@ -13,6 +13,36 @@ import CoreGraphics
 import Foundation
 import UniformTypeIdentifiers
 
+package struct FileIdentity: Hashable, Codable, Sendable {
+    let volume: dev_t
+    let inode: ino_t
+
+    package init?(_ url: URL) {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        volume = info.st_dev
+        inode = info.st_ino
+    }
+}
+
+/// All originals in one ⌥-drop, shared by its jobs. Protect both the names and the files
+/// behind them, including aliases on case-insensitive volumes and hard links.
+package struct ProtectedOriginals: Sendable, Codable {
+    private let paths: Set<String>
+    private let files: Set<FileIdentity>
+
+    package init(_ originals: [URL]) {
+        paths = Set(originals.map { $0.standardizedFileURL.path })
+        files = Set(originals.compactMap(FileIdentity.init))
+    }
+
+    package func checkWrite(to url: URL) throws {
+        if paths.contains(url.standardizedFileURL.path) || FileIdentity(url).map(files.contains) == true {
+            throw EsclopError.notPermitted("This step would replace an original you chose to keep. Choose a different destination.")
+        }
+    }
+}
+
 public extension OutputLocation {
     /// Where the result of processing `source` into a file with extension `ext` goes.
     /// `.sameFolder` never overwrites an existing file; `.path` does (the person named it).

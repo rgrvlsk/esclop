@@ -164,24 +164,21 @@ extension AppModel {
     /// each job (Finder's Convert to WebP).
     func optimise(
         _ urls: [URL], origin: RequestOrigin, aggressive: Bool = false, copy: ClipboardCopy?, copied: [URL]? = nil,
-        adjust: @escaping (inout OptimisationJob) -> Void = { _ in }, pipeline: (URL) -> Pipeline? = { _ in nil }
+        originals: [URL: URL] = [:], adjust: @escaping (inout OptimisationJob) -> Void = { _ in }, pipeline: (URL) -> Pipeline? = { _ in nil }
     ) {
         let copyBack = origin == .clipboard && EsclopSettings.autoCopyToClipboard.value(in: settings)
         if copyBack, let copy { holdOnClipboard(copied ?? urls, at: copy.changeCount) }
         // Results of dropped files go on the clipboard, once all are done, when the person asked.
         let copyDropped = origin == .dropZone && EsclopSettings.copyDroppedResults.value(in: settings)
         let putBack = PutBack()
-        // Copied files the pipeline runs on a copy of, by the copy's path.
-        var originals: [String: URL] = [:]
         let jobs = zip(urls, urls.map(pipeline)).map { url, triggered -> (url: URL, triggered: Pipeline?, job: OptimisationJob) in
-            var job = factory.job(for: url, origin: origin, aggressive: aggressive)
+            var job = factory.job(for: originals[url] ?? url, origin: origin, aggressive: aggressive)
             guard let triggered else { return (url, nil, job) }
             if origin == .clipboard {
                 // Copying is not a request to change the original: the pipeline runs on a copy, which
                 // goes back on the clipboard. Without one, the plain optimisation (a copy too) runs.
                 guard let copy = try? Self.workingCopy(of: url) else { return (url, nil, job) }
                 job.request.sources = [copy]
-                originals[copy.path] = url
             }
             Self.use(triggered, in: &job)
             return (url, triggered, job)
@@ -191,18 +188,24 @@ extension AppModel {
         // Too many for floating results: one batch window for all of them.
         let batch = shown.count >= batchThreshold ? openBatch(origin: origin) : nil
         // Every file shows in the window at once, waiting, before its job starts.
-        for item in shown { batch?.add(item.job.request.sources[0], bytes: Self.size(of: item.url)) }
-        // Every result, a retried file's too; one retried after the rest went back goes on its own.
-        let onResult: ((OptimisationResult) -> Void)? = copyBack || copyDropped ? { [originals] result in
-            let replacement = (originals[result.source.path] ?? result.source, result.output)
-            putBack.results.append(replacement)
-            guard putBack.done else { return }
-            // ponytail: a dropped file retried after the rest replaces the clipboard with its own
-            // result alone; gather them as `appendClipboardResults` does if someone minds.
-            if copyBack { Task { await self.putBackOnClipboard([replacement]) } } else { self.writeClipboard(files: [result.output]) }
-        } : nil
+        for item in shown {
+            let source = item.job.request.sources[0]
+            batch?.add(source, bytes: Self.size(of: source))
+        }
         var runs: [Task<Void, Never>] = []
-        for (url, triggered, base) in jobs {
+        for (item, triggered, base) in jobs {
+            // Replace the item that was copied, even when two outputs share an original.
+            let onResult: ((OptimisationResult) -> Void)? = copyBack || copyDropped ? { result in
+                let replacement = (item, result.output)
+                putBack.results.append(replacement)
+                guard putBack.done else { return }
+                // ponytail: a dropped file retried after the rest replaces the clipboard with its own
+                // result alone; gather them as `appendClipboardResults` does if someone minds.
+                if copyBack {
+                    Task { await self.putBackOnClipboard([replacement], since: copy?.changeCount) }
+                } else { self.writeClipboard(files: [result.output]) }
+            } : nil
+            let url = originals[item] ?? item
             runs.append(Task {
                 var job = base
                 adjust(&job)
@@ -211,7 +214,10 @@ extension AppModel {
                     context = await clipboardContext(for: url, copy: copy ?? ClipboardCopy(changeCount: 0), aggressive: aggressive, pipeline: triggered)
                     if let context, context.rule != nil { context.choice.apply(to: &job.request) }
                 }
-                let report = await run(job, context: context, batch: job.request.showResultUI ? batch : nil, copy: copy, onResult: onResult)
+                let pixels = originals[item] != nil && Self.isCopiedImage(url)
+                if pixels { job.request.location = .inPlace }
+                let report = await run(job, displayName: pixels ? Strings.text("Copied image") : nil, context: context,
+                                       batch: job.request.showResultUI ? batch : nil, copy: copy, onResult: onResult)
                 // A dropped file already optimised goes on the clipboard as it is, so a paste
                 // gives everything dropped.
                 if copyDropped, report.failures.first?.error.isUnchanged == true {
@@ -224,19 +230,21 @@ extension AppModel {
             for run in runs { await run.value }
             putBack.done = true
             if copyBack {
-                await putBackOnClipboard(putBack.results)
+                await putBackOnClipboard(putBack.results, since: copy?.changeCount)
             } else if !putBack.results.isEmpty {
                 writeClipboard(files: putBack.results.map(\.new))
             }
         }
     }
 
-    /// A copied file's copy for its clipboard pipeline, where the plain optimisation puts its
-    /// results (`OutputLocation.temporary`), swept at launch with them.
-    // ponytail: copied on the main actor; APFS clones it at once on the same volume. Copy off the
-    // main actor if a large file copied from another volume shows as a hang.
-    nonisolated static func workingCopy(of file: URL) throws -> URL {
-        let copy = OutputLocation.temporary.destination(for: file, extension: file.pathExtension)
+    /// One folder per copy so the temporary sweep expires them independently. A copied
+    /// image keeps its display name and in-place behaviour on subsequent runs.
+    // ponytail: the pipeline caller copies on the main actor. Move that copy off the
+    // main actor if a large file from another volume shows as a hang.
+    nonisolated static func workingCopy(of file: URL, copiedImage: Bool = false) throws -> URL {
+        let copy = copiedImage
+            ? Clipboard.folder.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent(file.lastPathComponent)
+            : OutputLocation.temporary.destination(for: file, extension: file.pathExtension)
         try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: file, to: copy)
         return copy
@@ -272,13 +280,13 @@ extension AppModel {
             if context.rule != nil { context.choice.apply(to: &job.request) }
             await run(job, displayName: Strings.text("Copied image"), context: context, copy: copy, onResult: { result in
                 guard copyBack else { return }
-                Task { await self.putBackOnClipboard([(result.source, result.output)]) }
+                Task { await self.putBackOnClipboard([(result.source, result.output)], since: copy.changeCount) }
             })
         }
     }
 
     /// The hotkey and menu command: whatever is on the clipboard now, whatever the automatic
-    /// rules say. Harder re-runs the last optimised copy from its original, as Clop does.
+    /// rules say. Harder re-runs each optimised item from its original.
     public func optimiseClipboardNow(aggressive: Bool) {
         Task { await optimiseClipboard(aggressive: aggressive) }
     }
@@ -292,22 +300,6 @@ extension AppModel {
     func optimiseClipboard(aggressive: Bool, pipeline: Pipeline? = nil) async {
         let now = await clipboard.run { $0.snapshot() }
         let content = now.content
-        if pipeline == nil, aggressive, now.marked, case let .files(urls) = content,
-           let result = recent.first(where: { r in urls.contains { $0.standardizedFileURL == r.output.standardizedFileURL } }),
-           result.backup != nil || result.output != result.source
-        {
-            // The result may be on the clipboard from before a relaunch, or from `esclop --copy`.
-            holdOnClipboard(urls, at: now.count)
-            // In place, the original comes back first; a copy elsewhere left it untouched.
-            if result.backup != nil { guard await restore(result) else { return } }
-            // Its own card, done or restored: a sibling from the same job keeps its card.
-            if let card = cards.first(where: { card in
-                if case let .restored(restored) = card.phase { return restored.id == result.id }
-                return card.result?.id == result.id
-            }) { dismiss(card) }
-            optimiseAgain(result)
-            return
-        }
         // The clipboard already holds one of L'Esclop's results: show that result again instead
         // of optimising it a second time (which made a twin card with no saving).
         if pipeline == nil, !aggressive, now.own {
@@ -322,7 +314,11 @@ extension AppModel {
             let files = urls.map(PathInput.resolvingLink)
             let media = files.filter { MediaKind.of($0) != nil }
             guard !media.isEmpty else { return notice(Strings.text("Nothing to optimise"), Strings.text("The copied files are not images, videos, PDFs or audio.")) }
-            optimise(media, origin: .clipboard, aggressive: aggressive, copy: copy, copied: files, pipeline: { _ in pipeline })
+            if pipeline == nil, aggressive, now.marked {
+                await optimiseAgain(media, copied: files, copy: copy)
+            } else {
+                optimise(media, origin: .clipboard, aggressive: aggressive, copy: copy, copied: files, pipeline: { _ in pipeline })
+            }
         case let .path(url):
             optimise([url], origin: .clipboard, aggressive: aggressive, copy: copy, pipeline: { _ in pipeline })
         case let .image(data, type), let .base64Image(data, type):
@@ -352,18 +348,44 @@ extension AppModel {
         }
     }
 
-    /// Harder, from the original of `previous`; the new result takes its place on the clipboard.
-    private func optimiseAgain(_ previous: OptimisationResult) {
-        let wasClipboardImage = Self.isCopiedImage(previous.source)
-        let location: OutputLocation? = wasClipboardImage ? .inPlace : nil
-        let job = factory.job(for: previous.source, origin: .clipboard, aggressive: true, location: location)
-        let copyBack = EsclopSettings.autoCopyToClipboard.value(in: settings)
-        Task {
-            await run(job, displayName: wasClipboardImage ? Strings.text("Copied image") : nil, onResult: { result in
-                guard copyBack else { return }
-                Task { await self.putBackOnClipboard([(previous.output, result.output), (previous.source, result.output)]) }
-            })
+    /// Harder starts from the original without undoing a conversion on disk. A later
+    /// copy of the same output must still point to a usable file.
+    private func optimiseAgain(_ media: [URL], copied: [URL], copy: ClipboardCopy) async {
+        // A batch can be larger than the 30 entries kept in the menu.
+        var results = Dictionary(recent.map { ($0.output.standardizedFileURL, $0) }, uniquingKeysWith: { newest, _ in newest })
+        if media.contains(where: { results[$0.standardizedFileURL] == nil }) {
+            for result in await service.recentResults(limit: .max) where results[result.output.standardizedFileURL] == nil {
+                results[result.output.standardizedFileURL] = result
+            }
         }
+        let matches = media.compactMap { results[$0.standardizedFileURL] }.filter { $0.backup != nil || $0.output != $0.source }
+        guard !matches.isEmpty else {
+            return optimise(media, origin: .clipboard, aggressive: true, copy: copy, copied: copied)
+        }
+        let backups = BackupStore(root: service.context.locations.backups)
+        var items: [URL] = []
+        var originals: [URL: URL] = [:]
+        for result in matches where originals[result.output] == nil {
+            do {
+                let pixels = Self.isCopiedImage(result.source)
+                if result.backup != nil || pixels {
+                    // A job and its card may later change their input. Never hand them the managed backup.
+                    originals[result.output] = try await Task.detached {
+                        let input = result.backup == nil ? result.source : try backups.validatedBackup(for: result)
+                        return try Self.workingCopy(of: input, copiedImage: pixels)
+                    }.value
+                } else {
+                    originals[result.output] = result.source
+                }
+            } catch {
+                notice(Strings.format("Could not optimise %@", result.source.lastPathComponent), CardPresentation.message(for: error))
+                continue
+            }
+            if let card = cards.first(where: { $0.result?.id == result.id }) { dismiss(card) }
+            items.append(result.output)
+        }
+        guard !items.isEmpty else { return }
+        optimise(items, origin: .clipboard, aggressive: true, copy: copy, copied: copied, originals: originals)
     }
 
     /// A file L'Esclop saved from copied pixels (it is optimised in place; the backup is the copy).
@@ -458,6 +480,7 @@ extension AppModel {
             return optimise(files, origin: .dropZone, aggressive: aggressive, copy: nil, adjust: { choice?.apply(to: &$0.request) }, pipeline: pipeline)
         }
         Task {
+            let protected = await Task.detached { ProtectedOriginals(files) }.value
             var sources: [URL] = []
             for file in files {
                 guard pipeline(file) != nil else {
@@ -481,18 +504,19 @@ extension AppModel {
                 choice?.apply(to: &$0.request)
                 $0.request.location = .sameFolder
                 $0.request.locationFromSettings = false
+                $0.request.protectedOriginals = protected
             }, pipeline: pipeline)
         }
     }
 
-    /// The result of a pipeline that ran on `copy`, an ⌥-drop's copy of `original`. When no step
-    /// changed the copy and it is none of the outputs (the pipeline wrote elsewhere), the copy goes
-    /// and the result names the original, which it equals: compare and another choice start there.
+    /// Once the pipeline has written elsewhere, compare and new choices use the retained
+    /// original. A move or rename may already have consumed the working copy.
     /// A failed or cancelled run keeps the copy: what it holds may be what the earlier steps made.
     nonisolated static func dropCopySettled(_ result: OptimisationResult, workingCopy copy: URL, of original: URL) -> OptimisationResult {
         guard result.backup == nil, result.output.standardizedFileURL != copy.standardizedFileURL,
-              !result.steps.contains(ResultSummary.alsoWroteStep(copy)), (try? FileManager.default.removeItem(at: copy)) != nil
+              !result.steps.contains(ResultSummary.alsoWroteStep(copy))
         else { return result }
+        try? FileManager.default.removeItem(at: copy)
         var settled = result
         settled.source = original
         return settled

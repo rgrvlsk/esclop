@@ -38,6 +38,14 @@ public struct BackupEntry: Codable, Hashable, Sendable, Identifiable {
         self.createdAt = createdAt
         self.bytes = bytes
     }
+
+    // Older runs sometimes attached an intermediate's backup to the whole pipeline.
+    // ponytail: old logs cannot distinguish a same-name, same-size intermediate.
+    // New runs capture the input's backup before replacement. Drop this fallback when old logs expire.
+    package func matches(_ result: OptimisationResult) -> Bool {
+        original.standardizedFileURL == result.source.standardizedFileURL && backup.standardizedFileURL == result.backup?.standardizedFileURL
+            && (result.bytesBefore == 0 || bytes == result.bytesBefore)
+    }
 }
 
 /// What a restore set aside on the way.
@@ -127,6 +135,18 @@ public struct BackupStore: Sendable {
         return entries().first { $0.original.path == path || $0.output?.path == path }
     }
 
+    /// Undo and Optimise Clipboard Harder must start with the same original.
+    package func validatedBackup(for result: OptimisationResult) throws -> URL {
+        guard let backup = result.backup, FileManager.default.fileExists(atPath: backup.path) else {
+            throw EsclopError.fileNotFound(result.backup?.path ?? result.source.path)
+        }
+        // A loose backup predating manifests still works.
+        if let entry = entry(forBackup: backup), !entry.matches(result) {
+            throw EsclopError.notPermitted("This backup belongs to a different file. Restore it from Originals.")
+        }
+        return backup
+    }
+
     /// Puts a result's original back at its source path, the one restore path for the app, the
     /// CLI and the MCP server. Nothing is deleted: a file at the source path that is no longer the
     /// result's output (edited, or optimised again since) and a converted output with another name
@@ -134,9 +154,7 @@ public struct BackupStore: Sendable {
     @discardableResult
     public func restore(_ result: OptimisationResult) throws -> RestoreReport {
         let fm = FileManager.default
-        guard let backup = result.backup, fm.fileExists(atPath: backup.path) else {
-            throw EsclopError.fileNotFound(result.backup?.path ?? result.source.path)
-        }
+        let backup = try validatedBackup(for: result)
         let original = result.source
         // Put back already, by whichever process (the CLI, an agent, another window): again would
         // send the original itself to the Trash as an edit.
@@ -169,10 +187,10 @@ public struct BackupStore: Sendable {
         }
         OptimisedMark.clear(original)
         RestoredMark.set(original)
-        // Only once the original is back: a converted output with another name goes to the Trash,
-        // or stays where it is when the Trash refuses it. Never a permanent removal.
+        // Check after replacement. Another spelling of the path can now name the restored file.
         let output = result.output
-        if output.standardizedFileURL.path != original.standardizedFileURL.path, fm.fileExists(atPath: output.path) {
+        if output.standardizedFileURL != original.standardizedFileURL,
+           let restored = FileIdentity(original), let other = FileIdentity(output), other != restored {
             do { report.trashed.append(try trash(output)) } catch { report.leftInPlace = output }
         }
         Log.backups.info("Restored \(original.lastPathComponent, privacy: .private)")
@@ -182,13 +200,13 @@ public struct BackupStore: Sendable {
     /// One sentence for people, translated by the app (no file name: the card names it).
     public static let untrashableEdit = "The file changed after it was optimised and could not go to the Trash, so it was left as it is."
 
-    /// Whether the file at the source path is still the output `result` wrote: same path, same
+    /// Whether the file at the source path is still the output `result` wrote: same file, same
     /// size, and not modified after the result finished.
     // ponytail: size and date, no hash; an edit that keeps the exact size and backdates the file
     // passes. Store a hash in the result if that ever matters.
     static func holdsOutput(of result: OptimisationResult) -> Bool {
         // Attributes, not URL resource values: those are cached on a URL the app keeps.
-        guard result.output.standardizedFileURL.path == result.source.standardizedFileURL.path,
+        guard let output = FileIdentity(result.output), output == FileIdentity(result.source),
               let attributes = try? FileManager.default.attributesOfItem(atPath: result.source.path),
               (attributes[.size] as? NSNumber)?.intValue == result.bytesAfter,
               let modified = attributes[.modificationDate] as? Date

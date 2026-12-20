@@ -93,6 +93,36 @@ import UniformTypeIdentifiers
         #expect(steps.contains { $0.hasPrefix("copyToClipboard") && $0.contains("done") }, "\(steps)")
     }
 
+    @Test func aBackupOfAnIntermediateIsNotTheOriginalsUndo() async throws {
+        let harness = Harness()
+        let source = harness.temp.png("photo.png")
+        let bytes = try Data(contentsOf: source)
+        try save("convert(to: webp) -> crop(width: 32, height: 32)", name: "Thumbnail", in: harness)
+        var job = harness.job(source)
+        job.operation = .pipeline("Thumbnail")
+        let report = await harness.model.run(job)
+        let result = try #require(report.results.first)
+        #expect(result.source == source && result.output != source)
+        #expect(try Data(contentsOf: source) == bytes)
+        #expect(result.backup == nil)
+        let store = BackupStore(root: harness.model.service.context.locations.backups)
+        #expect(store.entries().map(\.original) == [result.output.standardizedFileURL])
+    }
+
+    @Test func undoRestoresTheInputAfterMovingACropBackOntoItsName() async throws {
+        let harness = Harness()
+        let source = harness.temp.png("photo.png")
+        let original = try Data(contentsOf: source)
+        try save(#"crop(width: 32, height: 32, location: sameFolder) -> move(to: "photo.png") -> crop(width: 16, height: 16)"#, name: "Replace", in: harness)
+        var job = harness.job(source)
+        job.operation = .pipeline("Replace")
+        let report = await harness.model.run(job)
+        let result = try #require(report.results.first)
+        try #require(result.output == source && report.failures.isEmpty)
+        #expect(await harness.model.restore(result))
+        #expect(try Data(contentsOf: source) == original)
+    }
+
     @Test func aLateFailureKeepsItsResultAndStepInTheAppsReport() async throws {
         let harness = Harness()
         try save("optimise -> openWith(app: NoSuchApp123)", name: "Late", in: harness)

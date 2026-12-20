@@ -11241,6 +11241,26 @@
         }
       }
     },
+    "This backup belongs to a different file. Restore it from Originals.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aquesta còpia de seguretat correspon a un altre fitxer. Restaura-la des d’Originals."
+          }
+        }
+      }
+    },
+    "This step would replace an original you chose to keep. Choose a different destination.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aquest pas substituiria un original que has triat conservar. Tria una altra destinació."
+          }
+        }
+      }
+    },
     "This file isn’t a PDF L’Esclop can read. It may be damaged.": {
       "localizations": {
         "ca": {

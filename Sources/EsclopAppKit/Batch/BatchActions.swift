@@ -79,6 +79,9 @@ extension AppModel {
                 unchanged += 1
                 continue
             }
+            let besideOriginal = row.result.map {
+                $0.backup == nil && $0.output.standardizedFileURL != $0.source.standardizedFileURL
+            } ?? false
             if case let .done(result) = row.state {
                 if result.backup != nil {
                     await restore(row)
@@ -90,7 +93,18 @@ extension AppModel {
                     service.results.append([], withdrawing: [result], wait: false)
                 }
             }
-            row.runAgain?(change)
+            row.runAgain? { job in
+                // A selection is a new operation, like reprocessing a card. Only Retry
+                // should replay a workflow (including scripts and uploads).
+                if case .pipeline = job.operation {
+                    job.operation = .optimise
+                    if besideOriginal, job.request.location == .inPlace {
+                        job.request.location = .sameFolder
+                        job.request.locationFromSettings = false
+                    }
+                }
+                change(&job)
+            }
         }
         return unchanged
     }

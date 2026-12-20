@@ -239,6 +239,38 @@ import Testing
         #expect(!model.hasChanges)
     }
 
+    @Test func aRunningTryOwnsItsCopyAndCannotPublishAfterSwitching() async throws {
+        for name in ["a", "b"] { try store.save(Pipeline(name: name, steps: [.optimise()])) }
+        let model = editor()
+        model.request(.saved("a"))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let run = model.tryRunner
+        model.tryRunner = { pipeline, copy in
+            let report = await run(pipeline, copy)
+            if copy.lastPathComponent == "slow.png" { for await _ in gate {} }
+            return report
+        }
+        let slow = temp.file("slow.png"), quick = temp.file("quick.png")
+        let first = Task { await model.tryIt(on: slow) }
+        defer { release.finish() }
+        try #require(await eventually { model.tryFolder != nil })
+        let folder = try #require(model.tryFolder)
+        await model.tryIt(on: quick)
+        #expect(model.sampleFile == slow && model.tryFolder == folder)
+        #expect(FileManager.default.fileExists(atPath: folder.path))
+        model.request(.saved("b"))
+        await model.tryIt(on: quick)
+        release.finish()
+        await first.value
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        guard case let .done(result) = model.tryState else {
+            Issue.record("Missing trial result")
+            return
+        }
+        #expect(result.file == quick.lastPathComponent)
+        #expect(result.status == .completed)
+    }
+
     @Test func eachTryReplacesTheLastAndANewSelectionRemovesIt() async throws {
         _ = try store.save(Pipeline(name: "a", steps: [.optimise()]))
         _ = try store.save(Pipeline(name: "b", steps: [.stripExif]))

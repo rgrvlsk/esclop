@@ -301,6 +301,32 @@ import Testing
         #expect(await eventually { originals.items.isEmpty })
     }
 
+    @Test(arguments: [("optimise(location: sameFolder)", false), ("optimise(location: sameFolder)", true), (#"rename(to: "renamed-%f")"#, true)])
+    func batchChoicesReplaceThePipelineAndKeepTheSource(steps: String, keepOriginals: Bool) async throws {
+        let harness = Harness()
+        let model = harness.model
+        let files = (0 ..< max(4, model.batchThreshold)).map { harness.temp.png("image-\($0).png") }
+        let original = try Data(contentsOf: files[0])
+        try model.service.context.pipelines.save(PresetZonesTests.pipeline("Beside", steps))
+        model.runPresetZone("Beside", on: files, keepOriginals: keepOriginals)
+        try #require(await eventually { model.batch?.optimised == files.count })
+        let batch = try #require(model.batch)
+        let before = harness.requests.requests.count
+        await model.rerun([batch.rows[0]], as: .webp)
+        await model.crop([batch.rows[1]], to: .ratio(16, 9))
+        await model.downscale([batch.rows[2]], longSide: nil)
+        await model.rerun([batch.rows[3]], compression: .aggressive)
+        try #require(await eventually { !batch.isRunning })
+        let requests = harness.requests.requests.dropFirst(before)
+        #expect(batch.optimised == files.count)
+        #expect(requests.count == 4)
+        #expect(requests.contains { $0.sources == [files[0]] && $0.format == .webp })
+        #expect(requests.contains { $0.sources == [files[1]] && $0.crop?.aspectRatio == "16:9" })
+        #expect(requests.contains { $0.sources == [files[2]] && $0.downscale == 0.5 })
+        #expect(requests.contains { $0.sources == [files[3]] && $0.quality == .aggressive })
+        for file in files { #expect(try Data(contentsOf: file) == original) }
+    }
+
     /// B5: Optimise Again With on the selected rows runs each again from its original, in the
     /// chosen format; the others stay as they are.
     @Test func theSelectionRunsAgainFromItsOriginals() async throws {

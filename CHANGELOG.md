@@ -12,6 +12,14 @@ into the body of its GitHub release.
 - The PDF compressor now lives in a separate MPL-2.0 library, `esclop-pdf`. It keeps
   malformed fonts whole when the font subsetter cannot process them.
 
+### Fixed
+
+- Hold ⌥ when dropping files to protect the originals from built-in workflow steps, even when a step targets one by name.
+- Undo no longer replaces an original with a backup of an intermediate file.
+- Changing format, compression, crop or size in a batch applies the choice without replaying the workflow.
+- Try It ignores a second drop while a trial is running and discards late results after switching workflows.
+- Optimise Clipboard Harder reprocesses each recognised result in order and leaves unrelated items and newer copies alone.
+
 ## [0.2.2] - 2026-12-15
 
 - Find clipboard, folder and drop settings by source. Preview which workflow handles a new file in a watched folder.
