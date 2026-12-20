@@ -7,6 +7,10 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.2.3] - 2026-12-20
+
 ### Changed
 
 - The PDF compressor now lives in a separate MPL-2.0 library, `esclop-pdf`. It keeps
