@@ -277,7 +277,7 @@ pub fn recompress(
         let quick = deflate::zlib(&filtered(), 4);
         // A probe of half `quick` or more, and no smaller than the original, is not used.
         let useful = original_len.max(quick.len().div_ceil(2));
-        let probe = encode_jpeg(&px, nw, nh, layout(comps), plan.jpeg_quality, false, useful)?;
+        let probe = encode_jpeg(&px, nw, nh, layout(comps), plan.jpeg_quality, false, useful, true)?;
         let probe_len = probe.as_ref().map_or(usize::MAX, |p| p.len());
         let strong = if probe_len < quick.len().div_ceil(2) { quick } else { best(filtered()) };
         let limit = original_len.min(strong.len() * 3 / 4);
@@ -593,7 +593,9 @@ fn with_jpeg(d: &Dictionary, data: Vec<u8>, w: u32, h: u32) -> Stream {
     Stream::new(nd, data)
 }
 
-/// `None` when the JPEG is not under `limit` bytes.
+/// `None` when the JPEG is not under `limit` bytes. Without `trellis`, a draft: larger, close in
+/// fidelity, in about a quarter of the time.
+#[allow(clippy::too_many_arguments)]
 fn encode_jpeg(
     px: &[u8],
     w: u32,
@@ -602,13 +604,14 @@ fn encode_jpeg(
     quality: u8,
     chroma_full: bool,
     limit: usize,
+    trellis: bool,
 ) -> Result<Option<Vec<u8>>> {
     jpeg::codec().encode(
         px,
         w,
         h,
         layout,
-        &EncodeOptions { quality, progressive: true, fast_scans: true, chroma_full, markers: &[], limit },
+        &EncodeOptions { quality, progressive: trellis, fast_scans: true, trellis, chroma_full, markers: &[], limit },
     )
 }
 
@@ -663,6 +666,11 @@ impl ViewRef<'_> {
     }
 }
 
+/// How many times the loss the gate allows a draft must lose before it rules its rung out. The
+/// real encode can score better than the draft, as trellis quantisation smooths noise like the
+/// view does: a draft lost up to 1.23 times as much over 1,100 encodes of varied content.
+const FAR: f64 = 1.4;
+
 /// The smallest JPEG of `px` under `limit` bytes that keeps the plan's SSIM against the source
 /// `r`: the ceiling quality, then without chroma subsampling, then 10, 20 and 40 points higher
 /// (at most 92). `None` when none does: the caller keeps a lossless form. `first` is the encode at
@@ -680,25 +688,37 @@ fn encode_checked(
 ) -> Result<Option<Vec<u8>>> {
     let q = plan.jpeg_quality;
     let up = |n: u8| q.saturating_add(n).min(92).max(q);
-    let mut tried = None;
+    let score = |jpg: &[u8]| -> Result<Option<f64>> {
+        let back = jpeg::decode_samples(jpg, u64::from(w) * u64::from(h))?;
+        if back.pixels.len() != px.len() { Ok(None) } else { r.score(&back.pixels, w, h).map(Some) }
+    };
+    let is_far = |score: f64| 1.0 - score > FAR * (1.0 - plan.min_ssim);
+    let (mut tried, mut far) = (None, false);
     for (quality, full) in [(q, false), (q, true), (up(10), true), (up(20), true), (up(40), true)] {
         // Gray has no chroma, and the qualities meet at 92: the same encode again.
         let rung = (quality, full && layout != Layout::Gray);
         if tried.replace(rung) == Some(rung) {
             continue;
         }
+        // Trellis quantisation is most of an encode's time. After a rung that missed the gate by
+        // far, a draft without it shows whether this one would too. A draft not under `limit`
+        // settles nothing: the real encode may end the search.
+        if far
+            && let Some(draft) = encode_jpeg(px, w, h, layout, quality, full, limit, false)?
+            && score(&draft)?.is_some_and(is_far)
+        {
+            continue;
+        }
         let enc = match first.take() {
             Some(enc) => Some(enc),
-            None => encode_jpeg(px, w, h, layout, quality, full, limit)?,
+            None => encode_jpeg(px, w, h, layout, quality, full, limit, true)?,
         };
         let Some(enc) = enc.filter(|e| e.len() < limit) else { return Ok(None) };
-        let back = jpeg::decode_samples(&enc, u64::from(w) * u64::from(h))?;
-        if back.pixels.len() != px.len() {
-            return Ok(None);
-        }
-        if r.score(&back.pixels, w, h)? >= plan.min_ssim {
+        let Some(score) = score(&enc)? else { return Ok(None) };
+        if score >= plan.min_ssim {
             return Ok(Some(enc));
         }
+        far = is_far(score);
     }
     Ok(None)
 }
@@ -921,6 +941,71 @@ fn checked_scale(px: &[u8], w: u32, h: u32, comps: usize, scale: f64, plan: &Ima
         }
     }
     Ok(view)
+}
+
+#[cfg(test)]
+mod ladder_tests {
+    use super::*;
+
+    /// Text-like strokes on noisy paper, `comps` channels.
+    fn scan(w: u32, h: u32, comps: usize, noise: i32) -> Vec<u8> {
+        let mut seed = 7u32;
+        (0..w * h)
+            .flat_map(|i| {
+                let ink = (i / w / 4).is_multiple_of(3) && (i % w / 3 + i / w / 12).is_multiple_of(4);
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let n = ((seed >> 24) as i32 - 128) * noise / 128;
+                (0..comps).map(move |c| (if ink { 40 } else { 235 - 5 * c as i32 } + n).clamp(0, 255) as u8)
+            })
+            .collect()
+    }
+
+    fn plan(min_ssim: f64, dpi: Option<f64>, drawn: f64) -> ImagePlan {
+        ImagePlan { jpeg_quality: 50, dpi, drawn_dpi: Some(drawn), is_mask: false, reencode_jpeg: true, min_ssim }
+    }
+
+    /// The ladder with every rung encoded in full.
+    fn every_rung(
+        px: &[u8],
+        w: u32,
+        h: u32,
+        layout: Layout,
+        plan: &ImagePlan,
+        r: &ViewRef,
+        limit: usize,
+    ) -> Option<Vec<u8>> {
+        for (quality, full) in [(50, false), (50, true), (60, true), (70, true), (90, true)] {
+            let enc = encode_jpeg(px, w, h, layout, quality, full, usize::MAX, true).unwrap().unwrap();
+            if enc.len() >= limit {
+                return None;
+            }
+            let back = jpeg::decode_samples(&enc, 1 << 30).unwrap();
+            if r.score(&back.pixels, w, h).unwrap() >= plan.min_ssim {
+                return Some(enc);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_skipped_rung_never_changes_the_choice() {
+        let (w, h) = (240, 200);
+        let mut chosen = std::collections::HashSet::new();
+        for (comps, noise, drawn) in [(1, 12, 150.0), (3, 12, 150.0), (3, 40, 150.0), (3, 40, 300.0), (4, 25, 200.0)] {
+            let px = scan(w, h, comps, noise);
+            for min_ssim in [0.85, 0.9, 0.95, 0.98, 0.99] {
+                let plan = plan(min_ssim, None, drawn);
+                let r = view_ref(&px, w, h, comps, &plan).unwrap();
+                for limit in [usize::MAX, 30_000, 15_000] {
+                    let want = every_rung(&px, w, h, layout(comps), &plan, &r, limit);
+                    let got = encode_checked(&px, w, h, layout(comps), &plan, &r, limit, None).unwrap();
+                    assert!(got == want, "{comps} channels, noise {noise}, gate {min_ssim}, limit {limit}");
+                    chosen.insert(got.map(|g| g.len()));
+                }
+            }
+        }
+        assert!(chosen.len() > 5 && chosen.contains(&None), "the cases reach different rungs: {chosen:?}");
+    }
 }
 
 #[cfg(test)]

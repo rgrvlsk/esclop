@@ -57,6 +57,8 @@ pub struct EncodeOptions<'a> {
     /// Progressive with the standard scan script instead of mozjpeg's scan search: within a few
     /// percent of the final size at a fraction of the memory (used by `fit`'s probes).
     pub fast_scans: bool,
+    /// Trellis quantisation: smaller files, most of the encoding time.
+    pub trellis: bool,
     /// No chroma subsampling (4:4:4): colour edges between saturated areas stay sharp.
     pub chroma_full: bool,
     /// APPn/COM markers written after the JFIF header: (marker code, payload).
@@ -386,6 +388,11 @@ unsafe fn encode_unchecked(
             }
         }
         c.set_scans(opts.progressive, !opts.fast_scans);
+        if !opts.trellis {
+            jpeg_c_set_bool_param(&mut c.cinfo, J_BOOLEAN_PARAM::JBOOLEAN_TRELLIS_QUANT, 0);
+            jpeg_c_set_bool_param(&mut c.cinfo, J_BOOLEAN_PARAM::JBOOLEAN_TRELLIS_QUANT_DC, 0);
+            c.cinfo.optimize_coding = opts.progressive as boolean;
+        }
         jpeg_start_compress(&mut c.cinfo, 1);
         c.write_markers(opts.markers);
         let stride = width as usize * comps;
@@ -633,6 +640,7 @@ mod tests {
                         quality: q,
                         progressive: true,
                         fast_scans: false,
+                        trellis: true,
                         chroma_full: false,
                         markers: &[],
                         limit: usize::MAX,
@@ -655,6 +663,7 @@ mod tests {
                 quality: 80,
                 progressive: false,
                 fast_scans: true,
+                trellis: true,
                 chroma_full,
                 markers: &[],
                 limit: usize::MAX,
@@ -678,6 +687,7 @@ mod tests {
                     quality: 90,
                     progressive,
                     fast_scans: true,
+                    trellis: true,
                     chroma_full: true,
                     markers: &[],
                     limit,
@@ -730,6 +740,7 @@ mod tests {
                     quality: 90,
                     progressive: false,
                     fast_scans: false,
+                    trellis: true,
                     chroma_full: false,
                     markers: &[],
                     limit: usize::MAX,

@@ -9,6 +9,7 @@ All notable changes to esclop-pdf are listed here. The format follows
 ### Changed
 - Images reserve the most their own path allocates instead of five decoded copies, so more
   scanned pages are recompressed at once. The output is the same.
+- A draft encode rules out JPEG qualities that miss the fidelity gate by far.
 
 ### Fixed
 - The 16 GB limit on decoded data counts each image and stream once, by its decoded size: long
