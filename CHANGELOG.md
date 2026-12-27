@@ -7,7 +7,9 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- Optimising a folder no longer takes its TypeScript files (`.ts`, `.mts`) for videos, or `go.mod` for audio: each one failed with an error. Watched folders leave them alone too. Real `.ts` and `.mts` videos are still picked up, and a file named by hand is always tried.
 
 ## [0.2.3] - 2026-12-20
 

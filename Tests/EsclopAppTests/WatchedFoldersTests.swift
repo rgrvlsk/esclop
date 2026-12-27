@@ -373,6 +373,27 @@ final class Flag: @unchecked Sendable {
         rig.folders.stop()
     }
 
+    /// TypeScript shares `.ts` with video: a watched folder leaves it alone and says nothing,
+    /// however many land together, and still takes a transport stream.
+    @Test func aNewTypeScriptFileIsNotTakenForAVideo() async throws {
+        let rig = try Rig()
+        try EsclopSettings.enableAutomaticVideoOptimisations.set(true, in: rig.harness.settings.store)
+        try EsclopSettings.videoDirs.set([rig.folder.path], in: rig.harness.settings.store)
+        rig.folders.refresh()
+        // Over the smallest size for a video, so only what they hold keeps them out.
+        rig.folders.received((1 ... 30).map { rig.land("module \($0).ts", bytes: 300_000) })
+        #expect(rig.folders.inFlight.isEmpty)
+        let video = rig.folder.appendingPathComponent("clip.ts")
+        let packet = Data([0x47, 0x40, 0x00, 0x10, 0x00] + [UInt8](repeating: 0xFF, count: 183))
+        try Data((0 ..< 1600).flatMap { _ in packet }).write(to: video, options: .atomic)
+        rig.folders.received([video])
+        #expect(rig.folders.inFlight.count == 1)
+        #expect(await eventually { !rig.harness.requests.requests.isEmpty })
+        #expect(rig.harness.requests.requests.map { $0.sources.first?.lastPathComponent } == ["clip.ts"])
+        #expect(!rig.harness.model.cards.contains { $0.source.lastPathComponent.hasPrefix("module") })
+        rig.folders.stop()
+    }
+
     @Test func aMarkedFileIsLeftAlone() async throws {
         let rig = try Rig()
         let file = rig.folder.appendingPathComponent("done.png")

@@ -180,7 +180,7 @@ public final class WatchedFolders {
             }
             let decision = WatchPlan.decide(
                 file, targets: targets, size: size, isMarked: OptimisedMark.isMarked(file), restored: RestoredMark.holds(file),
-                justWritten: model.wasJustWritten(file), ignored: Self.isIgnored(file),
+                justWritten: model.wasJustWritten(file), ignored: Self.isIgnored(file), isSourceText: MediaKind.isSourceText(file),
                 limits: { self.model.factory.sizeLimits(for: $0) }
             )
             guard let kind = decision.kind else { continue }
@@ -273,7 +273,7 @@ public final class WatchedFolders {
         guard settled == .steady else { return }
         var decision = WatchPlan.decide(
             file, targets: targets, size: Self.size(of: file), isMarked: OptimisedMark.isMarked(file), restored: RestoredMark.holds(file),
-            justWritten: model.wasJustWritten(file), ignored: Self.isIgnored(file),
+            justWritten: model.wasJustWritten(file), ignored: Self.isIgnored(file), isSourceText: MediaKind.isSourceText(file),
             limits: { self.model.factory.sizeLimits(for: $0) }
         )
         // Pixels are read once the file is whole, and only for a folder with pixel limits.
