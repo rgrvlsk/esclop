@@ -151,7 +151,7 @@ pub fn crop(req: &Request, ctx: &Ctx) -> Result<OpResult> {
         Some((nw, nh)) => resize_content(content, nw, nh, Filter::Lanczos3, ctx)?,
         None => content,
     };
-    let c = carry(&decoded.meta, &p.out, true);
+    let c = carry(&decoded.meta.without_previews(), &p.out, true);
     let e = encode_content(&content, fmt, &p.encode, &c, &ctx.sub(0.4, 0.98))?;
     finish(&target, bytes.len() as u64, e, p.out.allow_larger.unwrap_or(true), ignored, ctx)
 }

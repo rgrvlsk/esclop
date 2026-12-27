@@ -85,6 +85,16 @@ pub struct SourceMeta {
     pub density: Option<(f64, f64)>,
 }
 
+impl SourceMeta {
+    /// The same metadata without any small copy of the picture, for a result that does not show
+    /// all of it.
+    pub fn without_previews(mut self) -> Self {
+        self.exif = self.exif.and_then(|e| meta::exif_without_previews(&e));
+        self.xmp = self.xmp.and_then(|x| meta::xmp_without_previews(&x));
+        self
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Decoded {
     pub format: Format,

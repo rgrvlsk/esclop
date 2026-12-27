@@ -471,7 +471,8 @@ enum ImageIOCodec {
 
     /// Crops and scales an HDR photo and writes it with a gain map rebuilt from the HDR pixels.
     /// Core Image writes the source's metadata as it comes: GPS, EXIF and camera tags go unless
-    /// `strip` says otherwise; the pixels are upright, so the orientation is 1.
+    /// `strip` says otherwise, and the maker note goes from a crop; the pixels are upright, so the
+    /// orientation is 1.
     @available(macOS 15, *)
     static func renderHDR(_ url: URL, crop: CGRect?, width: Int, height: Int, to output: URL, type: UTType, quality: Double, strip: Bool) throws {
         guard var hdr = CIImage(contentsOf: url, options: [.expandToHDR: true, .applyOrientationProperty: true]) else {
@@ -484,6 +485,8 @@ enum ImageIOCodec {
             properties[kCGImagePropertyTIFFDictionary as String] = tiff
         }
         if let crop {
+            // A maker note can hold a preview of the uncropped picture.
+            for key in makerDictionaries { properties[key as String] = nil }
             // Core Image's origin is bottom-left.
             let flipped = CGRect(x: crop.minX, y: hdr.extent.height - crop.maxY, width: crop.width, height: crop.height)
             hdr = hdr.cropped(to: flipped).transformed(by: CGAffineTransform(translationX: -flipped.minX, y: -flipped.minY))
