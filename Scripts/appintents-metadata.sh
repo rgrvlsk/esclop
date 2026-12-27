@@ -66,7 +66,9 @@ process() { # module, output folder, [static metadata list]
     # On a machine that never compiled the SDK's modules (CI), the check would spend over a minute
     # compiling them. The build above already did: its map says where each one is. Without the map,
     # or when these modules do not load, the check compiles its own.
-    map="$(find "$RELEASE/$module"-*.build/Objects-normal/arm64 -name "$module-dependencies-*.json" 2>/dev/null | head -1 || true)"
+    # The newest one: an incremental build leaves the earlier maps. Swift 6.3 names the folder
+    # <module>.build, Swift 6.4 <module>-t.build.
+    map="$(ls -t "$RELEASE/$module"*.build/Objects-normal/arm64/"$module"-dependencies-*.json 2>/dev/null | head -1 || true)"
     { [ -n "$map" ] && typecheck -disable-implicit-swift-modules -explicit-swift-module-map-file "$map" \
         -clang-target "$CLANG_TARGET" -Xcc -fno-implicit-modules -Xcc -fno-implicit-module-maps; } ||
       { echo "appintents-metadata: compiling the SDK's modules for $(basename "$file")" >&2; typecheck; } ||
