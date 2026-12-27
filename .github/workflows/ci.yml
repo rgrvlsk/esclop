@@ -187,17 +187,17 @@ jobs:
         run: |
           tar -xf tools.tar -C Binaries
           tar -xf engine.tar -C Binaries
-      - name: Swift version
-        id: swift
-        run: echo "version=$(swift --version 2>/dev/null | sed -n 's/.*(\(swiftlang-[^ ]*\).*/\1/p')" >> "$GITHUB_OUTPUT"
+      - name: Xcode version
+        id: xcode
+        run: echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
       # The release build of main's last run: packages and modules that did not change are not
       # compiled again. A release builds from nothing (release.yml).
       - id: build-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: bundle-macos-26-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
-          restore-keys: bundle-macos-26-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+          key: bundle-macos-26-xcode-${{ steps.xcode.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
+          restore-keys: bundle-macos-26-xcode-${{ steps.xcode.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
       - name: Date the sources by content, so the restored build is reused
         run: Scripts/ci-mtimes.py
       - name: Bundle the app
