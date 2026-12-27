@@ -11,6 +11,7 @@ import Testing
         var environment = ProcessInfo.processInfo.environment
         environment["ESCLOP_NO_APP"] = "1"
         environment["ESCLOP_SUPPORT_DIR"] = FileManager.default.temporaryDirectory.appendingPathComponent("esclop-probe-\(UUID().uuidString)").path
+        noteSuite(environment)
         return environment
     }
 

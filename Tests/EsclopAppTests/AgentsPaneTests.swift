@@ -8,6 +8,7 @@ import EsclopCore
 import EsclopIPC
 import EsclopMCP
 @testable import EsclopAppKit
+import EsclopTestSupport
 import Foundation
 import Testing
 
@@ -169,6 +170,7 @@ struct AgentsFixture {
         var environment = ProcessInfo.processInfo.environment
         environment["ESCLOP_NO_APP"] = "1"
         environment["ESCLOP_SUPPORT_DIR"] = AgentsFixture().temp.url.path
+        TestSuites.note(Paths.defaultsSuite(environment: environment))
         let agents = AgentsModel(installer: AgentsFixture().installer, command: ServerCommand(command: path), probeEnvironment: environment)
         await agents.test()
         guard case let .passed(report) = agents.probe else { Issue.record("probe: \(agents.probe)"); return }

@@ -43,7 +43,7 @@ let appTargets: [Target] = buildApp ? [
         // Sparkle.framework sits in Contents/Frameworks of the bundle (Scripts/bundle-app.sh).
         linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
     ),
-    .testTarget(name: "EsclopAppTests", dependencies: ["EsclopAppKit"]),
+    .testTarget(name: "EsclopAppTests", dependencies: ["EsclopAppKit", "EsclopTestSupport"]),
 ] : []
 
 let package = Package(
@@ -93,16 +93,18 @@ let package = Package(
             ]
         ),
 
-        .testTarget(name: "EsclopCoreTests", dependencies: ["EsclopCore"]),
-        .testTarget(name: "EsclopOptimisersTests", dependencies: ["EsclopCore", "EsclopOptimisers", "EsclopPipelines"]),
+        // What several test targets share.
+        .target(name: "EsclopTestSupport", path: "Tests/EsclopTestSupport"),
+        .testTarget(name: "EsclopCoreTests", dependencies: ["EsclopCore", "EsclopTestSupport"]),
+        .testTarget(name: "EsclopOptimisersTests", dependencies: ["EsclopCore", "EsclopOptimisers", "EsclopPipelines", "EsclopTestSupport"]),
         .testTarget(name: "EsclopPipelinesTests", dependencies: ["EsclopPipelines"]),
-        .testTarget(name: "EsclopIPCTests", dependencies: ["EsclopIPC"]),
+        .testTarget(name: "EsclopIPCTests", dependencies: ["EsclopIPC", "EsclopTestSupport"]),
         .testTarget(
             name: "EsclopMCPTests",
             dependencies: ["EsclopMCP", "EsclopIPC", "EsclopPipelines", .product(name: "MCP", package: "swift-sdk")]
         ),
         // CLI parsing and the end-to-end MCP conformance test against the built `esclop` binary.
-        .testTarget(name: "esclopTests", dependencies: ["esclop", "EsclopIPC", "EsclopMCP"]),
+        .testTarget(name: "esclopTests", dependencies: ["esclop", "EsclopIPC", "EsclopMCP", "EsclopTestSupport"]),
     ] + appTargets
 )
 

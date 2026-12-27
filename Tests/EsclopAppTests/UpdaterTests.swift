@@ -5,16 +5,16 @@ import Foundation
 import Sparkle
 import Testing
 @testable import EsclopAppKit
+import EsclopTestSupport
 
 /// A bundle Sparkle accepts as a host: an Info.plist with a version, a feed and a public key,
 /// and an identifier of its own, whose defaults domain is removed afterwards.
 final class UpdaterHost: @unchecked Sendable {
     let temp = TempDir()
-    let identifier = "\(TestSettings.prefix)updater-\(UUID().uuidString)"
+    let identifier = TestSuites.name(prefix: "\(TestSettings.prefix)updater-")
     let bundle: Bundle
 
     init() {
-        _ = TestSettings.sweptEarlierRuns
         let contents = temp.url.appendingPathComponent("Host.app/Contents", isDirectory: true)
         try? FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
         let info: [String: Any] = [
@@ -29,13 +29,8 @@ final class UpdaterHost: @unchecked Sendable {
         bundle = Bundle(url: contents.deletingLastPathComponent())!
     }
 
-    /// Sparkle keeps its defaults under the host's identifier in ~/Library/Preferences, and
-    /// cfprefsd writes a removed domain's file back about ten seconds later, when a full run is
-    /// still going; a later run's sweep (`TestSettings`) removes it.
-    deinit {
-        UserDefaults.standard.removePersistentDomain(forName: identifier)
-        try? FileManager.default.removeItem(at: SettingsStore.preferences.appendingPathComponent("\(identifier).plist"))
-    }
+    /// Sparkle keeps its defaults under the host's identifier.
+    deinit { UserDefaults.standard.removePersistentDomain(forName: identifier) }
 }
 
 @MainActor
