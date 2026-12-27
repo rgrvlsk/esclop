@@ -451,6 +451,143 @@ struct SilentServer {
         #expect(harness.pasteboard.string(forType: .string) == "mine")
     }
 
+    // MARK: The upload gate
+
+    /// A two-slot machine with every upload turn taken: a card's upload, the command line's, and
+    /// more waiting. A file is optimised meanwhile, and no more uploads go than there are turns.
+    @Test func aFileIsOptimisedWhileUploadsHoldEveryTurn() async throws {
+        let uploads = WorkGate(limit: 2)
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 2), uploadGate: uploads)
+        await harness.model.run(harness.job(harness.temp.png("card.png")))
+        let card = try #require(harness.model.cards.first)
+        harness.model.upload(card)
+        let job = Task { await harness.model.run(uploadJob(harness, (1 ... 5).map { "cli-\($0).png" })) }
+        #expect(await eventually { uploader.active == 2 })
+        #expect(await queued(4, at: uploads))
+        let next = Task { await harness.model.run(harness.job(harness.temp.png("next.png"), showUI: false)) }
+        #expect(await eventually(.seconds(20)) { harness.model.recent.count == 2 }, "optimised beside them")
+        #expect(uploader.active == 2, "the uploads are still going")
+        uploader.answer()
+        #expect(await next.value.results.count == 1)
+        #expect(await job.value.results.count == 5)
+        #expect(await eventually { if case .uploaded = card.upload { true } else { false } })
+        #expect(uploader.peak == 2, "never more uploads at once than turns")
+        #expect(await uploads.inUse == 0)
+    }
+
+    /// The other way round: files being optimised do not hold up an upload.
+    @Test func anUploadGoesWhileFilesHoldEveryTurn() async throws {
+        let gate = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: gate, uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        await gate.acquire()
+        let upload = Task { await harness.model.run(uploadJob(harness, ["a.png"])) }
+        #expect(await eventually(.seconds(20)) { harness.model.recent.count == 1 })
+        await gate.release()
+        #expect(await upload.value.results.count == 1)
+        #expect(await gate.inUse == 0, "the upload gave back its own turn, not a file's")
+    }
+
+    /// A dropped connection and a stop each give the turn back, so the next upload goes; an
+    /// upload stopped while it waits never starts.
+    @Test func aFailedOrStoppedUploadGivesItsTurnBack() async throws {
+        let uploads = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: uploads)
+        let dropped = Task { await harness.model.run(uploadJob(harness, ["dropped.png"])) }
+        #expect(await eventually { uploader.active == 1 })
+        uploader.answer(failing: true)
+        #expect(await dropped.value.failures.count == 1)
+        #expect(await uploads.inUse == 0)
+
+        uploader.hold()
+        let going = Task { await harness.model.run(uploadJob(harness, ["going.png"])) }
+        #expect(await eventually { uploader.active == 1 })
+        let waiting = Task { await harness.model.run(uploadJob(harness, ["waiting.png"])) }
+        #expect(await queued(1, at: uploads))
+        waiting.cancel()
+        going.cancel()
+        #expect(await going.value.failures.first?.error == .cancelled)
+        #expect(await waiting.value.failures.first?.error == .cancelled)
+        #expect(!uploader.started.contains("waiting.png"))
+        #expect(await uploads.inUse == 0)
+
+        // A card's upload, stopped.
+        await harness.model.run(harness.job(harness.temp.png("card.png")))
+        let card = try #require(harness.model.cards.first)
+        harness.model.upload(card)
+        #expect(await eventually { uploader.active == 1 })
+        harness.model.perform(.cancelUpload, on: card)
+        #expect(await eventually { card.upload == nil })
+        #expect(await uploads.inUse == 0)
+        uploader.answer()
+        #expect(await harness.model.run(uploadJob(harness, ["after.png"])).results.count == 1)
+    }
+
+    /// Pausing a batch of uploads holds the ones that wait for a turn.
+    @Test func aPausedBatchHoldsItsUploads() async throws {
+        let uploads = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: uploads)
+        try EsclopSettings.batchWindowFrom.set(2, in: harness.settings.store)
+        let job = Task { await harness.model.run(uploadJob(harness, ["1.png", "2.png", "3.png"], showUI: true)) }
+        #expect(await eventually { uploader.active == 1 })
+        #expect(await queued(2, at: uploads))
+        let batch = try #require(harness.model.batch)
+        batch.pause()
+        uploader.answer()
+        #expect(await eventually { batch.finished == 1 })
+        #expect(await queued(0, at: uploads))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(uploader.started.count == 1, "the others wait")
+        batch.resume()
+        #expect(await job.value.results.count == 3)
+        #expect(await uploads.inUse == 0)
+    }
+
+    func heldUploads(gate: WorkGate, uploadGate: WorkGate) throws -> (Harness, HeldUploader) {
+        let harness = Harness(gate: gate, uploadGate: uploadGate)
+        let uploader = HeldUploader()
+        try EsclopSettings.uploadTargets.set(UploadTarget.encode([UploadTarget(name: "Fake", endpoint: "https://s3.example.invalid", bucket: "b")]), in: harness.settings.store)
+        harness.model.uploader = uploader
+        return (harness, uploader)
+    }
+
+    func uploadJob(_ harness: Harness, _ names: [String], showUI: Bool = false) -> OptimisationJob {
+        OptimisationJob(request: OptimisationRequest(sources: names.map(harness.temp.png), origin: .cli, showResultUI: showUI), operation: .upload(target: nil))
+    }
+
+    func queued(_ count: Int, at gate: WorkGate) async -> Bool {
+        for _ in 0 ..< 6000 {
+            if await gate.queued == count { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    /// A server that answers only when told to, and counts the uploads it holds.
+    /// Sendable by hand: the state is behind `lock`.
+    final class HeldUploader: FileUploading, @unchecked Sendable {
+        private let lock = NSLock()
+        private var state = (held: true, fails: false, active: 0, peak: 0, started: [String]())
+
+        var active: Int { lock.withLock { state.active } }
+        var peak: Int { lock.withLock { state.peak } }
+        var started: [String] { lock.withLock { state.started } }
+        func hold() { lock.withLock { state.held = true } }
+        func answer(failing: Bool = false) { lock.withLock { (state.held, state.fails) = (false, failing) } }
+
+        func upload(_ file: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+            lock.withLock {
+                state.active += 1
+                state.peak = max(state.peak, state.active)
+                state.started.append(file.lastPathComponent)
+            }
+            defer { lock.withLock { state.active -= 1 } }
+            while lock.withLock({ state.held }) { try await Task.sleep(for: .milliseconds(5)) }
+            if lock.withLock({ state.fails }) { throw EsclopError.other("The network connection was lost.") }
+            return URL(string: "https://files.example.com/\(file.lastPathComponent)")!
+        }
+    }
+
     /// Uploads at once, except `last.png`, which fails after the others are done.
     struct SlowLastUploader: FileUploading {
         func upload(_ file: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
