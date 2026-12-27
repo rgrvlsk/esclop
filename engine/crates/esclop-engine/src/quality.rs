@@ -124,27 +124,6 @@ pub fn avif_quality(f: u8) -> u8 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn anchors_match_the_reference_presets() {
-        assert_eq!(jpeg_max_quality(NORMAL), 85);
-        assert_eq!(jpeg_max_quality(AGGRESSIVE), 58);
-        assert_eq!(jpeg_max_quality(100), 18);
-        assert_eq!(png_quality(NORMAL), (0, 100));
-        assert_eq!(png_quality(AGGRESSIVE), (0, 64));
-        assert_eq!(png_quality(100), (0, 25));
-        assert_eq!(png_speed(NORMAL), 4);
-        assert_eq!(png_speed(AGGRESSIVE), 2);
-        assert_eq!(png_colors(NORMAL), None);
-        assert_eq!((png_level(NORMAL), png_level(AGGRESSIVE), png_level(100)), (0, 1, 2));
-        assert_eq!(png_colors(100), Some(64));
-        assert_eq!(gif(NORMAL), GifSettings { level: 2, lossy: 30, colors: None });
-        assert_eq!(gif(AGGRESSIVE), GifSettings { level: 3, lossy: 80, colors: Some(202) });
-        assert_eq!(gif(100).lossy, 2000);
-        assert_eq!(webp_quality(NORMAL), 60);
-        assert_eq!(webp_quality(AGGRESSIVE), 43);
-        assert!(!is_aggressive(NORMAL) && is_aggressive(AGGRESSIVE));
-    }
-
     /// The table in engine/PROTOCOL.md, row by row.
     #[test]
     fn protocol_table() {
@@ -168,6 +147,11 @@ mod tests {
         assert_eq!(row(64), (58, 64, 2, 256, 3, 80, Some(202), 43, 43));
         assert_eq!(row(80), (42, 46, 2, 224, 3, 251, Some(141), 32, 32));
         assert_eq!(row(100), (18, 25, 1, 64, 3, 2000, Some(64), 15, 15));
+        assert_eq!((NORMAL, AGGRESSIVE), (30, 64), "the presets' rows");
+        assert_eq!((png_colors(NORMAL), png_colors(100)), (None, Some(64)));
+        assert_eq!([NORMAL, AGGRESSIVE, 100].map(|f| png_quality(f).0), [0, 0, 0]);
+        assert_eq!([NORMAL, AGGRESSIVE, 100].map(png_level), [0, 1, 2]);
+        assert!(!is_aggressive(NORMAL) && is_aggressive(AGGRESSIVE));
     }
 
     #[test]

@@ -99,30 +99,6 @@ func scratchFolder(_ name: String = #function) throws -> URL {
         #expect(result.stdoutString == "hello")
     }
 
-    // The child would run for a minute; the call must end long before that. The bounds are wide
-    // because the caller resumes on the cooperative pool, which a loaded CI runner keeps busy.
-    @Test(.timeLimit(.minutes(2))) func timesOut() async throws {
-        let started = Date()
-        do {
-            try await ProcessRunner.run(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["60"], options: ProcessOptions(timeout: 0.5))
-            Issue.record("should have timed out")
-        } catch let EsclopError.toolFailed(_, _, stderr) {
-            #expect(stderr.contains("timed out after 0.5 s"))
-        }
-        #expect(Date().timeIntervalSince(started) < 20)
-    }
-
-    @Test(.timeLimit(.minutes(2))) func cancellingTheTaskKillsTheChild() async throws {
-        let started = Date()
-        let task = Task {
-            try await ProcessRunner.run(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["60"])
-        }
-        try await Task.sleep(nanoseconds: 300_000_000)
-        task.cancel()
-        await #expect(throws: EsclopError.cancelled) { try await task.value }
-        #expect(Date().timeIntervalSince(started) < 20)
-    }
-
     /// Twenty timeouts, cancellations and quick runs at once, next to a long-lived child (a slow
     /// compile in CI), must all finish in bounded time: none of them may wait for another.
     @Test(.timeLimit(.minutes(1))) func concurrentTimeoutsAndCancelsDoNotWaitForEachOther() async throws {
@@ -139,7 +115,7 @@ func scratchFolder(_ name: String = #function) throws -> URL {
                         do {
                             try await ProcessRunner.run(executable: sleep, arguments: ["30"], options: ProcessOptions(timeout: 0.5))
                             return "timeout \(index): finished instead of timing out"
-                        } catch let EsclopError.toolFailed(_, _, stderr) where stderr.contains("timed out") {
+                        } catch let EsclopError.toolFailed(_, _, stderr) where stderr.contains("timed out after 0.5 s") {
                             return "ok"
                         }
                     case 1:

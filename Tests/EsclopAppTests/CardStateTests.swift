@@ -35,6 +35,10 @@ import Testing
         #expect(card.origin == .clipboard)
         #expect(card.presentation.tools.first == .copy, "Copy, not Show in Finder")
         #expect(card.presentation.fileName == "Copied image")
+        // A dropped file in the temporary folder keeps its name.
+        let dropped = Paths.temporary.appendingPathComponent("dropped/1a2b3c4d/Beach.jpg")
+        let other = OptimisationResult(source: dropped, output: dropped, kind: .image, bytesBefore: 2_000, bytesAfter: 1_000, startedAt: Date(), finishedAt: Date())
+        #expect(harness.model.show(other).presentation.fileName == "Beach.jpg")
     }
 
     @Test func anOpenDetailStaysOpenWhileItsFileRunsAgain() async throws {
@@ -68,7 +72,8 @@ import Testing
         #expect(card.presentation.secondary.first == .save, "the new result needs its own Save")
     }
 
-    @Test func aWorkingCardIsNeverHidden() async throws {
+    @Test(arguments: [false, true])
+    func aWorkingCardIsNeverHidden(fails: Bool) async throws {
         let harness = Harness()
         let working = ResultCard(jobID: UUID(), source: harness.temp.file("big.mov", bytes: 10), origin: .dropZone, bytesBefore: 10)
         harness.model.add(working)
@@ -77,23 +82,11 @@ import Testing
         }
         #expect(harness.model.visibleCards.first?.id == working.id, "it keeps its place and its Stop")
         #expect(harness.model.visibleCards.count == 3, "still three places")
-        // Its result arrives behind the newer ones: it comes to the front, never unseen.
-        working.phase = .unchanged(bytes: 10)
+        // Its result or its failure arrives behind the newer ones: it comes to the front, never unseen.
+        working.phase = fails ? .failed("x") : .unchanged(bytes: 10)
         harness.model.settle(working)
         #expect(harness.model.visibleCards.last?.id == working.id)
         #expect(harness.model.visibleCards.count == 3)
-    }
-
-    @Test func aLoneFailureBehindNewerResultsComesToTheFront() async throws {
-        let harness = Harness()
-        let working = ResultCard(jobID: UUID(), source: harness.temp.file("big.mov", bytes: 10), origin: .dropZone, bytesBefore: 10)
-        harness.model.add(working)
-        for name in ["a", "b", "c"] {
-            _ = await harness.model.run(harness.job(harness.temp.file("\(name).png", bytes: 100_000)))
-        }
-        working.phase = .failed("x")
-        harness.model.settle(working)
-        #expect(harness.model.visibleCards.last?.id == working.id, "a failure never arrives unseen")
     }
 
     @Test func neverMoreThanThreePlacesWhileFilesWork() {

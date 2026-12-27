@@ -375,6 +375,7 @@ import Testing
 
     /// A round button drawn smaller than the pointer minimum still takes the whole target.
     @Test func smallRoundButtonsTakeAWholePointerTarget() throws {
+        #expect(Spacing.hit >= 28)
         for size in [CardFace.closeSize, DetailCard.closeSize, Metrics.toolSize] {
             let image = try #require(ImageRenderer(content: PillButton(action: .dismiss, size: size) { _ in }).cgImage)
             #expect(CGFloat(image.width) >= Spacing.hit && CGFloat(image.height) >= Spacing.hit, "\(size) pt button")

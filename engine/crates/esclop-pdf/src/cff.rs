@@ -539,14 +539,11 @@ mod tests {
 
     #[test]
     fn charset_formats() {
-        // Format 2 range: CIDs 5..=7 for glyphs 1..=3, through a minimal font's charset.
-        let ranges = [2u8, 0, 5, 0, 2];
-        let mut cids = vec![0u16];
-        let (first, left) = (u16::from_be_bytes([ranges[1], ranges[2]]), u16::from_be_bytes([ranges[3], ranges[4]]));
-        for k in 0..=left {
-            cids.push(first + k);
+        // CIDs 5..=7 for glyphs 1..=3: listed one by one, then as a range with a short and a long count.
+        for charset in [&[0u8, 0, 5, 0, 6, 0, 7][..], &[1, 0, 5, 2], &[2, 0, 5, 0, 2]] {
+            assert_eq!(names_keyed_charset(charset, 0, 4), Some(vec![0, 5, 6, 7]), "format {}", charset[0]);
         }
-        assert_eq!(cids, vec![0, 5, 6, 7]);
+        assert_eq!(names_keyed_charset(&[2, 0, 5, 0], 0, 4), None, "cut short");
     }
 
     #[test]

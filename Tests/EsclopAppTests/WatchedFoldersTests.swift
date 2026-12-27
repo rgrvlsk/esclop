@@ -538,22 +538,6 @@ final class Flag: @unchecked Sendable {
         rig.folders.stop()
     }
 
-    @Test func tooManyFilesAtOnceAreSkippedWithANotice() async throws {
-        let rig = try Rig(events: false)
-        for index in 1 ... 5 { rig.folders.received([rig.land("copied \(index).png")]) }
-        #expect(await eventually {
-            rig.harness.model.cards.contains { if case .notice = $0.phase { return true } else { return false } }
-        })
-        let notice = try #require(rig.harness.model.cards.first { if case .notice = $0.phase { return true } else { return false } })
-        if case let .notice(title, detail) = notice.phase {
-            #expect(title == "More than 4 new images at once")
-            #expect(detail.contains("Shots"))
-        }
-        try await Task.sleep(for: .seconds(1))
-        #expect(rig.harness.requests.requests.isEmpty)
-        rig.folders.stop()
-    }
-
     @Test func aFileStillBeingWrittenWaitsBeforeItIsOptimised() async throws {
         let rig = try Rig()
         let file = rig.folder.appendingPathComponent("Recording.png")
@@ -820,14 +804,20 @@ final class Flag: @unchecked Sendable {
         rig.folders.stop()
     }
 
-    /// W6: the "too many" notice optimises them after all.
-    @Test func tooManyFilesCanBeOptimisedAnyway() async throws {
+    /// Too many files at once are left alone with a notice; its button optimises them after all (W6).
+    @Test func tooManyFilesWaitForTheNoticesAnswer() async throws {
         let rig = try Rig(events: false)
         for index in 1 ... 5 { rig.folders.received([rig.land("copied \(index).png")]) }
         #expect(await eventually {
             rig.harness.model.cards.contains { if case .notice = $0.phase { return true } else { return false } }
         })
         let notice = try #require(rig.harness.model.cards.first { if case .notice = $0.phase { return true } else { return false } })
+        if case let .notice(title, detail) = notice.phase {
+            #expect(title == "More than 4 new images at once")
+            #expect(detail.contains("Shots"))
+        }
+        try await Task.sleep(for: .seconds(1))
+        #expect(rig.harness.requests.requests.isEmpty)
         #expect(notice.presentation.actions == [.optimiseAnyway, .dismiss])
         rig.harness.model.perform(.optimiseAnyway, on: notice)
         #expect(!rig.harness.model.cards.contains { $0.id == notice.id }, "the notice goes")
