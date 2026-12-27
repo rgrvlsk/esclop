@@ -65,17 +65,18 @@ jobs:
         run: Scripts/test-sweep-check.sh
       - name: Release notes render from CHANGELOG.md
         run: Scripts/release-notes.sh --unreleased 0.0.0 > /dev/null
-      - name: Swift version
-        id: swift
+      # Xcode's build number names its Swift and its SDK too.
+      - name: Swift and Xcode version
+        id: xcode
         run: |
           swift --version
-          echo "version=$(swift --version 2>/dev/null | sed -n 's/.*(\(swiftlang-[^ ]*\).*/\1/p')" >> "$GITHUB_OUTPUT"
+          echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
       - id: build-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: swift-macos-15-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
-          restore-keys: swift-macos-15-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+          key: swift-macos-15-xcode-${{ steps.xcode.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
+          restore-keys: swift-macos-15-xcode-${{ steps.xcode.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
       # This Swift resolves more packages than Package.resolved pins. With the list the cached build
       # ended with, it does not look every package up again (the key holds the pins' hash).
       - name: Date the sources by content, so the restored build is reused
@@ -237,14 +238,14 @@ jobs:
       # Limit payload growth above the measured 96.7 MB with a 5 % margin.
       - name: Licence gate over Binaries/
         run: Scripts/licence-gate.sh --universal --max-mb 102 Binaries
-      - name: Swift version
-        id: swift
-        run: echo "version=$(swift --version 2>/dev/null | sed -n 's/.*(\(swiftlang-[^ ]*\).*/\1/p')" >> "$GITHUB_OUTPUT"
+      - name: Xcode version
+        id: xcode
+        run: echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: swift-macos-15-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
-          restore-keys: swift-macos-15-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+          key: swift-macos-15-xcode-${{ steps.xcode.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
+          restore-keys: swift-macos-15-xcode-${{ steps.xcode.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
       # This Swift resolves more packages than Package.resolved pins. With the list the cached build
       # ended with, it does not look every package up again (the key holds the pins' hash).
       - name: Date the sources by content, so the restored build is reused
