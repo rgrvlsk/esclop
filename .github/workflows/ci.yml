@@ -116,6 +116,10 @@ jobs:
         run: |
           swift --version
           swift --version 2>&1 | grep -Eq 'Swift version (6\.([2-9]|[1-9][0-9])|[7-9])' || { echo "The macOS 26 SDK (Swift 6.2+) is needed for Liquid Glass." >&2; exit 1; }
+      # The upload tests start a local S3 server (moto). Installing it mostly waits on the network,
+      # so it runs beside the build; the step before the tests waits for it.
+      - name: Start installing the local S3 server
+        run: nohup Scripts/s3-test-server.sh install > /dev/null 2>&1 &
       # No cache in this job, so the build compiles every target with the toolchain that ships.
       # A warning in the package's own code fails it; dependencies build with theirs suppressed.
       - name: Build with no warning in the package's code
@@ -129,7 +133,7 @@ jobs:
             echo "$warnings"
             exit 1
           fi
-      # The upload tests start a local S3 server (moto); install it before the suite starts.
+      # The script takes a lock, so this waits for the install above, or does it if that failed.
       - name: Local S3 server for the upload tests
         run: Scripts/s3-test-server.sh install
       - run: Scripts/test.sh --filter EsclopAppTests --skip RenderTests
