@@ -61,6 +61,10 @@ public final class WatchedFolders {
     @ObservationIgnored private var watcher: FolderWatcher?
     @ObservationIgnored private var bursts: [BurstKey: [URL]] = [:]
     @ObservationIgnored private var burstTasks: [BurstKey: Task<Void, Never>] = [:]
+    /// Bursts whose first file, a fresh screenshot, started early. It still counts.
+    @ObservationIgnored private var startedEarly = Set<BurstKey>()
+    /// When the last file of a burst's folder and kind came.
+    @ObservationIgnored private var lastArrival: [BurstKey: ContinuousClock.Instant] = [:]
     /// The files a "too many" notice left alone, by folder and kind: a newer notice for the same
     /// folder and kind takes the older one's place while it shows, so its action offers them all.
     @ObservationIgnored private var leftAlone: [BurstKey: [URL]] = [:]
@@ -71,6 +75,8 @@ public final class WatchedFolders {
     @ObservationIgnored private(set) var denied = Set<URL>()
     /// How long files of one kind gather into a burst.
     @ObservationIgnored var burstWindow: Duration = .seconds(1)
+    /// Where macOS saves screenshots.
+    @ObservationIgnored var screenshotFolder: () -> String = OriginSignals.screenshotFolder
     /// Files picked up that arrived whole (`FileSettle.arrivedWhole`), by path, until their job is done.
     @ObservationIgnored private var arrivedWhole = Set<String>()
     /// Waits for a file; the flag says it arrived whole, so the still checks alone settle it.
@@ -159,7 +165,7 @@ public final class WatchedFolders {
     func received(_ files: [URL], renamed: Set<URL> = []) {
         guard isWatching, !model.paused else { return }
         let firstSeen = Date()
-        let screenshots = WatchPlan.canonical(OriginSignals.screenshotFolder()).path
+        let screenshots = WatchPlan.canonical(screenshotFolder()).path
         // One spelling per file (/var or /private/var), whoever reports it.
         // ponytail: a file replaced while its job runs is not looked at again; queue one more pass
         // for files with events during their job if that is ever seen.
@@ -185,13 +191,19 @@ public final class WatchedFolders {
             )
             guard let kind = decision.kind else { continue }
             inFlight.insert(file.path)
-            if FileSettle.arrivedWhole(
-                renamed: renamed.contains(reported), isScreenshot: Self.isScreenshot(file, kind: kind, folder: folder.path, screenshots: screenshots),
-                modified: modified, firstSeen: firstSeen
-            ) {
+            let renamed = renamed.contains(reported)
+            let isScreenshot = Self.isScreenshot(file, kind: kind, folder: folder.path, screenshots: screenshots)
+            if FileSettle.arrivedWhole(renamed: renamed, isScreenshot: isScreenshot, modified: modified, firstSeen: firstSeen) {
                 arrivedWhole.insert(file.path)
             }
-            add(file, to: BurstKey(folder: folder, kind: kind))
+            let key = BurstKey(folder: folder, kind: kind)
+            let now = ContinuousClock.now
+            let isFirst = bursts[key] == nil && lastArrival[key].map { now - $0 >= burstWindow } ?? true
+            lastArrival[key] = now
+            add(file, to: key)
+            if isFirst, FileSettle.isFreshScreenshot(renamed: renamed, isScreenshot: isScreenshot, modified: modified, firstSeen: firstSeen) {
+                Task { [weak self] in await self?.startEarly(file, in: key) }
+            }
         }
     }
 
@@ -221,10 +233,32 @@ public final class WatchedFolders {
         }
     }
 
+    /// A fresh screenshot that came alone, a burst window or more after the file before it, does
+    /// not wait for its burst to close. It stays in the burst's count. Without every proof it
+    /// stays in the burst too, and takes the ordinary way. While L'Esclop works on any file it
+    /// takes that way as well: the new file may be a step's own (`rename`), not yet noted.
+    private func startEarly(_ file: URL, in key: BurstKey) async {
+        guard await FileSettle.isWholeScreenshot(file), model.activeFiles == 0, bursts[key] == [file] else { return }
+        bursts[key] = []
+        startedEarly.insert(key)
+        await process(file, batch: nil, settled: true)
+        // FSEvents repeats "renamed" with a later change of attributes, and a file left unchanged
+        // has no mark: it is held past those, as the ordinary wait did, so it does not run again.
+        inFlight.insert(file.path)
+        let done = FileSettle.snapshot(file)
+        try? await Task.sleep(for: .seconds(AppModel.writeProtection))
+        inFlight.remove(file.path)
+        // Another file took its name meanwhile, and its events were passed over.
+        if FileSettle.snapshot(file) != done { received([file]) }
+    }
+
     /// The burst is complete: too many files are left alone, with a notice that can optimise
     /// them anyway; the rest go on.
     private func close(_ key: BurstKey) {
-        let burst = Burst(kind: key.kind, files: bursts[key] ?? [], limit: WatchPlan.countLimit(key.kind, settings: model.settings))
+        let burst = Burst(
+            kind: key.kind, files: bursts[key] ?? [], limit: WatchPlan.countLimit(key.kind, settings: model.settings),
+            started: startedEarly.remove(key) == nil ? 0 : 1
+        )
         bursts[key] = nil
         burstTasks[key] = nil
         guard burst.isTooLarge else { return start(burst.files) }
@@ -259,10 +293,10 @@ public final class WatchedFolders {
     }
 
     /// Settles one file, decides it again (it may have been optimised or replaced meanwhile) and
-    /// runs its job; the file stays in flight until the job is done.
-    private func process(_ file: URL, batch: BurstBatch?) async {
+    /// runs its job; the file stays in flight until the job is done. `settled`: it was waited for.
+    private func process(_ file: URL, batch: BurstBatch?, settled: Bool = false) async {
         defer { inFlight.remove(file.path); arrivedWhole.remove(file.path) }
-        let settled = await settle(file, arrivedWhole.contains(file.path))
+        let settled = settled ? .steady : await settle(file, arrivedWhole.contains(file.path))
         guard !model.paused else { return }
         if settled == .unreadable {
             return model.notice(

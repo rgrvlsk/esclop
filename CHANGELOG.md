@@ -10,6 +10,7 @@ into the body of its GitHub release.
 ### Changed
 
 - Picking a format or quality whose size the options popover already shows applies it at once, instead of encoding the picture or PDF a second time.
+- A new PNG screenshot in a watched folder is optimised almost at once, instead of after about two seconds.
 
 ### Fixed
 
