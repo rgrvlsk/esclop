@@ -23,24 +23,24 @@ check -d "$sandbox/neighbour"
 
 suites="$(sed -n '/^sweep_suites() {/,/^}/p' Scripts/test.sh)"
 [ -n "$suites" ] || { echo "test-sweep-check: no sweep_suites in Scripts/test.sh" >&2; exit 1; }
-prefs="$sandbox/home/Library/Preferences"
+prefs="$sandbox/account/Library/Preferences"
 lists="$sandbox/esclop-test-suites"
 mkdir -p "$prefs" "$lists"
 for suite in dev.esclop.tests.done dev.esclop.app-tests.done dev.esclop.support.done dev.esclop.tests.running \
     dev.esclop.support.unlisted dev.esclop.app; do : > "$prefs/$suite.plist"; done
-: > "$sandbox/home/Library/outside.plist"
+: > "$sandbox/account/Library/outside.plist"
 sh -c : & gone=$!
 wait "$gone"
 printf '%s\n' dev.esclop.tests.done dev.esclop.app-tests.done dev.esclop.support.done dev.esclop.app \
     dev.esclop.tests.x/../../outside > "$lists/$gone"
 echo dev.esclop.tests.running > "$lists/$$"
-sweep_suites() { HOME="$sandbox/home" TMPDIR="$sandbox" sh -euc "$suites
+sweep_suites() { HOME="$sandbox/account" TMPDIR="$sandbox" sh -euc "$suites
 sweep_suites"; }
 sweep_suites
 left="$(ls "$prefs" | tr '\n' ' ')"
 expected="dev.esclop.app.plist dev.esclop.support.unlisted.plist dev.esclop.tests.running.plist "
 [ "$left" = "$expected" ] || { echo "test-sweep-check: left $left" >&2; failed=1; }
-check -f "$sandbox/home/Library/outside.plist"
+check -f "$sandbox/account/Library/outside.plist"
 check -f "$lists/$gone" # until a sweep finds nothing: a file can come back
 sweep_suites
 [ ! -e "$lists/$gone" ] || { echo "test-sweep-check: the finished list stayed" >&2; failed=1; }
