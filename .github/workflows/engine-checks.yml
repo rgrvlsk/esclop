@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Checks the engine's Rust code: format, lints, licences and tests, and the esclop-pdf crate on
+# its own. Called by ci.yml and release.yml beside binaries.yml, so nothing that only needs the
+# binaries waits for it.
+name: engine checks
+
+on:
+  workflow_call:
+    inputs:
+      pdf-crate:
+        description: Also check esclop-pdf's minimum Rust version and run its fuzz targets briefly
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.99"
+  # Pinned: a new nightly each day would change the cache key and rebuild every dependency.
+  FUZZ_TOOLCHAIN: "nightly-2026-12-26"
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  engine-checks:
+    name: engine checks (fmt, clippy, deny, test)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_TOOLCHAIN"
+      - name: cargo fmt --check
+        working-directory: engine
+        run: cargo fmt --all --check
+      - name: cmake (libaom, libavif)
+        run: command -v cmake >/dev/null || brew install cmake
+      # The AVIF encoder links libaom 3.15.3 built from its pinned tarball (tune=iq); libaom-sys's
+      # bundled 3.11 would compile too, but tests and lints must see what ships.
+      - id: aom
+        run: echo "sha256=$(Scripts/build-libaom.sh --sha256)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            Binaries/.cache/libaom
+            Binaries/.cache/dl/libaom-*.tar.gz
+          key: libaom-${{ runner.os }}-${{ runner.arch }}-${{ steps.aom.outputs.sha256 }}-${{ hashFiles('Scripts/build-libaom.sh') }}-host
+      - name: libaom from pinned source (host)
+        run: Scripts/build-libaom.sh --github-env >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-deny
+      - name: cargo deny check
+        working-directory: engine
+        run: cargo deny --locked check
+      - name: cargo clippy -D warnings
+        working-directory: engine
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo test
+        working-directory: engine
+        run: cargo test --locked
+
+  # The esclop-pdf crate on its own: the minimum Rust version it states, and its fuzz targets
+  # built and run briefly (the long campaigns run locally; see its README). Seeds are the inputs
+  # fuzzing found problems with.
+  pdf-crate:
+    name: esclop-pdf (MSRV 1.92, fuzz smoke)
+    # Not on release builds, which only package what CI already checked.
+    if: inputs.pdf-crate
+    # The crate is portable Rust. Linux runners are free of the five-job limit on macOS ones.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchains (1.92, nightly for cargo-fuzz)
+        run: |
+          rustup toolchain install 1.92 --profile minimal
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+          # rust-cache keys on the default toolchain, which moves with the runner image.
+          rustup default "$FUZZ_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            engine -> target
+            engine/crates/esclop-pdf/fuzz -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-fuzz
+      - name: cargo +1.92 check -p esclop-pdf
+        working-directory: engine
+        run: cargo +1.92 check --locked -p esclop-pdf --lib
+      - name: fuzz targets, 20 s each
+        working-directory: engine/crates/esclop-pdf
+        run: |
+          # A prebuilt cargo-fuzz can default to Intel on an Apple silicon runner.
+          target=$(rustc +"$FUZZ_TOOLCHAIN" --print host-tuple)
+          cargo +"$FUZZ_TOOLCHAIN" fuzz build --target "$target" --sanitizer none --debug-assertions
+          pids=()
+          for t in optimise load cff font inline; do
+            mkdir -p "fuzz/corpus/$t"
+            seeds=regressions/$t; [ -d "$seeds" ] || seeds=
+            RAYON_NUM_THREADS=1 cargo +"$FUZZ_TOOLCHAIN" fuzz run --target "$target" --sanitizer none --debug-assertions "$t" "fuzz/corpus/$t" $seeds -- \
+              -max_total_time=20 -timeout=30 -rss_limit_mb=1024 -max_len=1048576 &
+            pids+=("$!")
+          done
+          wait_all=0
+          for pid in "${pids[@]}"; do wait "$pid" || wait_all=1; done
+          exit $wait_all

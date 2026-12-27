@@ -92,19 +92,19 @@ jobs:
       # with the unfinished tests and their stacks (Scripts/test.sh), not at the job timeout.
       # Render suites hold the main actor for seconds per image on a runner without a GPU, so
       # they run on their own instead of beside the app's main-actor suites.
-      - run: Scripts/test.sh --skip RenderTests
+      - run: Scripts/test.sh --skip-build --skip RenderTests
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
       - name: Render tests
-        run: Scripts/test.sh --filter RenderTests
+        run: Scripts/test.sh --skip-build --filter RenderTests
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
       # The ProcessRunner stress judges run alone, so their CPU load cannot skew the
       # wall-clock assertions of the other suites.
       - name: ProcessRunner stress tests
-        run: Scripts/test.sh --filter ProcessRunnerStressTests
+        run: Scripts/test.sh --skip-build --filter ProcessRunnerStressTests
         timeout-minutes: 10
         env:
           ESCLOP_STRESS: "1"
@@ -131,6 +131,10 @@ jobs:
         run: |
           swift --version
           swift --version 2>&1 | grep -Eq 'Swift version (6\.([2-9]|[1-9][0-9])|[7-9])' || { echo "The macOS 26 SDK (Swift 6.2+) is needed for Liquid Glass." >&2; exit 1; }
+      # The upload tests start a local S3 server (moto). Installing it mostly waits on the network,
+      # so it runs beside the build; the step before the tests waits for it.
+      - name: Start installing the local S3 server
+        run: nohup Scripts/s3-test-server.sh install > /dev/null 2>&1 &
       # No cache in this job, so the build compiles every target with the toolchain that ships.
       # A warning in the package's own code fails it; dependencies build with theirs suppressed.
       - name: Build with no warning in the package's code
@@ -144,21 +148,25 @@ jobs:
             echo "$warnings"
             exit 1
           fi
-      # The upload tests start a local S3 server (moto); install it before the suite starts.
+      # The script takes a lock, so this waits for the install above, or does it if that failed.
       - name: Local S3 server for the upload tests
         run: Scripts/s3-test-server.sh install
-      - run: Scripts/test.sh --filter EsclopAppTests --skip RenderTests
+      - run: Scripts/test.sh --skip-build --filter EsclopAppTests --skip RenderTests
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
       - name: Render tests
-        run: Scripts/test.sh --filter RenderTests
+        run: Scripts/test.sh --skip-build --filter RenderTests
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
 
   binaries:
     uses: ./.github/workflows/binaries.yml
+
+  # Beside binaries, not inside it: the jobs below wait for all of binaries.
+  engine:
+    uses: ./.github/workflows/engine-checks.yml
 
   # The app as it ships: bundled, signed ad hoc, copied elsewhere and started with the build
   # directory out of the way. Tests run from the build directory and cannot see an app that
@@ -247,8 +255,10 @@ jobs:
       # The upload tests start a local S3 server (moto); install it before the suite starts.
       - name: Local S3 server for the upload tests
         run: Scripts/s3-test-server.sh install
+      # One build of everything: test.sh on its own builds the esclop product, then the tests.
+      - run: swift build --build-tests
       - name: swift test with the bundled tools
-        run: Scripts/test.sh --skip RenderTests
+        run: Scripts/test.sh --skip-build --skip RenderTests
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
