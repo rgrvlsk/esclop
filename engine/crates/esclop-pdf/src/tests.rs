@@ -298,6 +298,73 @@ fn object_streams_that_parse_past_the_budget_are_refused() {
     assert!(is_unsupported(&r), "{:?}", r.map(|r| r.0.len()));
 }
 
+/// One page drawing `n` images, each with `dict` and `data(i)`.
+fn many_images(n: usize, dict: &str, data: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
+    let names: String = (0..n).map(|i| format!("/I{i} {} 0 R ", 5 + i)).collect();
+    let draws: String = (0..n).map(|i| format!("/I{i} Do ")).collect();
+    let mut objs = one_page(&format!("<< /XObject << {names}>> >>"), draws.as_bytes());
+    objs.extend((0..n).map(|i| stream(&format!("/Type /XObject /Subtype /Image {dict}"), &data(i), false)));
+    build(&objs)
+}
+
+#[test]
+fn a_bomb_of_many_images_is_refused() {
+    // Each declares a little and the file a lot. The data is cut short, so the test inflates
+    // nothing: an image counts what it declares before it is decoded.
+    let bomb = |n: usize, side: usize| {
+        let dict =
+            format!("/Width {side} /Height {side} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode");
+        let pdf = many_images(n, &dict, |i| format!("{i:08}").into_bytes());
+        rewrite_within(pdf, None, limit(60)).expect("over 60 s").0.map(|r| r.0.len())
+    };
+    // 12 MB each: 1,400 stay under 16 GB (at five working copies they were over), 1,500 do not.
+    assert!(bomb(1_400, 2_000).is_ok());
+    for e in [bomb(1_500, 2_000), bomb(300, 5_000)] {
+        assert_eq!(e.unwrap_err().reason, Some(crate::KeptReason::MemoryBudget));
+    }
+}
+
+#[test]
+fn an_image_counts_the_channels_its_jpeg_has() {
+    // Declared gray, three channels in the JPEG: what decodes is three bytes a pixel.
+    let jpg = jpeg(40, 40, 90);
+    let doc = Document::new();
+    let budget = budget::Budget::new(0);
+    let plan = ImagePlan {
+        jpeg_quality: 66,
+        dpi: None,
+        drawn_dpi: None,
+        is_mask: false,
+        reencode_jpeg: false,
+        min_ssim: 0.98,
+    };
+    let dict = lopdf::dictionary! {
+        "Width" => 40, "Height" => 40, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8, "Filter" => "DCTDecode"
+    };
+    images::recompress(&doc, &Stream::new(dict, jpg), &plan, &budget).unwrap();
+    assert_eq!(budget.decoded(), 40 * 40 * 3);
+}
+
+#[test]
+fn a_huge_image_is_never_decoded() {
+    // 16,000 x 16,000 RGB, 768 MB of zeros in 750 kB: stored as it was. So is a JPEG whose frame
+    // is far larger than the image declares.
+    let zeros = deflate::zlib(&vec![0u8; 768_000_000], 1);
+    let dict = "/Width 16000 /Height 16000 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode";
+    let mut frame = jpeg(64, 64, 90);
+    let sof = frame.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+    frame[sof + 5..sof + 9].copy_from_slice(&[0xFF, 0x00, 0xFF, 0x00]);
+    let small = "/Width 64 /Height 64 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode";
+    for (dict, data) in [(dict, zeros), (small, frame)] {
+        for dpi in [None, Some(150.0)] {
+            let pdf = many_images(1, dict, |_| data.clone());
+            let (out, report) = rewrite_within(pdf, dpi, limit(30)).expect("over 30 s").0.unwrap();
+            assert_eq!(report.images_rewritten, 0);
+            assert!(images_of(&out)[0].content == data);
+        }
+    }
+}
+
 /// A noisy RGB JPEG at quality `q`.
 pub fn jpeg(w: u32, h: u32, q: u8) -> Vec<u8> {
     let img = image::RgbImage::from_fn(w, h, |x, y| {

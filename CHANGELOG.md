@@ -15,6 +15,7 @@ into the body of its GitHub release.
 - Cropping or downscaling an animated WebP takes a fraction of the time.
 - Cropping or downscaling a photo is several times faster, most of all for portrait photos from a phone.
 - Fitting a photo under a size limit as JPEG or WebP is several times faster. The limit is still checked on the finished file. JPEGs over 4 megapixels can come out slightly larger than before (flat artwork up to about a tenth), always under the limit.
+- Scanned PDFs are compressed several pages at a time, so they finish much sooner. The results are the same.
 
 ### Fixed
 
@@ -23,6 +24,7 @@ into the body of its GitHub release.
 - Originals opens several times faster when L'Esclop keeps thousands of originals, and its list keeps up while a batch runs.
 - Optimising a folder no longer takes its TypeScript files (`.ts`, `.mts`) for videos, or `go.mod` for audio: each one failed with an error. Watched folders leave them alone too. Real `.ts` and `.mts` videos are still picked up, and a file named by hand is always tried.
 - A cropped or downscaled animation keeps the length of its last frame when it becomes a GIF.
+- Long colour scans, about 130 A4 pages or more at 300 dpi, are no longer refused for needing too much memory after most of the work is done.
 
 ## [0.2.3] - 2026-12-20
 
