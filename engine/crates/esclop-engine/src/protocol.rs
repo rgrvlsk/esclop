@@ -207,6 +207,10 @@ pub struct EncodeParams {
     #[serde(skip)]
     #[schemars(skip)]
     pub jpeg_fast_scans: bool,
+    /// Internal: the same on every core (`JpegCodec::encode_strips`). Not part of the protocol.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub jpeg_strips: bool,
 }
 
 // MARK: per-op params
