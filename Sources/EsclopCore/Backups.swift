@@ -110,14 +110,16 @@ public struct BackupStore: Sendable {
     /// from Time Machine) moves it later, and an edit made before then is replaced without the
     /// Trash. Record the time in the manifest if backups are ever moved between Macs.
     public static func placedAt(_ entry: BackupEntry) -> Date? {
-        let manifest = entry.backup.deletingLastPathComponent().appendingPathComponent(manifestName)
-        return (try? FileManager.default.attributesOfItem(atPath: manifest.path))?[.modificationDate] as? Date
+        FileStatus(entry.backup.deletingLastPathComponent().appendingPathComponent(manifestName))?.modified
     }
 
     /// Every backup, newest first. Folders without a readable manifest are skipped.
-    public func entries() -> [BackupEntry] {
+    public func entries() -> [BackupEntry] { entries(workers: 1) }
+
+    /// The same list, its manifests read by `workers` threads for a window that waits for it.
+    package func entries(workers: Int) -> [BackupEntry] {
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        return folders.compactMap { read(folder: $0) }.sorted { $0.createdAt > $1.createdAt }
+        return folders.concurrentMap(workers: workers) { read(folder: $0) }.compactMap(\.self).sorted { $0.createdAt > $1.createdAt }
     }
 
     public func entry(id: UUID) -> BackupEntry? {
@@ -267,6 +269,39 @@ public struct BackupStore: Sendable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(BackupEntry.self, from: data)
+    }
+}
+
+// MARK: - Reading many files
+
+/// The size and date `attributesOfItem` gives (a link's own, not its target's) from one `lstat`:
+/// that call also reads every extended attribute and the owner's name, 25 times the cost.
+package struct FileStatus: Equatable, Sendable {
+    package let size: Int
+    package let modified: Date
+
+    package init?(_ url: URL) {
+        var info = stat()
+        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+        // The spelling Foundation passes to the disk, for volumes that tell é from e + ´.
+        guard (url.path as NSString).getFileSystemRepresentation(&path, maxLength: path.count), lstat(path, &info) == 0 else { return nil }
+        size = Int(info.st_size)
+        modified = Date(timeIntervalSinceReferenceDate: Double(info.st_mtimespec.tv_sec) - Date.timeIntervalBetween1970AndReferenceDate + Double(info.st_mtimespec.tv_nsec) / 1e9)
+    }
+}
+
+package extension Array where Element: Sendable {
+    /// `map` on at most `workers` threads, in the array's order. Blocks until all are done.
+    func concurrentMap<T: Sendable>(workers: Int, _ transform: @Sendable (Element) -> T) -> [T] {
+        let workers = Swift.min(workers, count)
+        guard workers > 1 else { return map(transform) }
+        let lock = NSLock()
+        nonisolated(unsafe) var parts = [[T]](repeating: [], count: workers)
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            let part = stride(from: worker, to: count, by: workers).map { transform(self[$0]) }
+            lock.withLock { parts[worker] = part }
+        }
+        return indices.map { parts[$0 % workers][$0 / workers] }
     }
 }
 
