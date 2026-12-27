@@ -229,45 +229,64 @@ struct ImageEngine: Sendable {
         var inputFormat = sourceFormat
         let report: @Sendable (Double) -> Void = { progress($0) }
 
-        if !Self.engineReadable.contains(sourceFormat) || info.orientation != 1 && geometry.changed && !info.isAnimated {
+        let turned = info.orientation != 1 && geometry.changed && !info.isAnimated
+        var decodes = !Self.engineReadable.contains(sourceFormat)
+        if !decodes, turned { decodes = await !engineTurnsUpright(source, info: info, sourceFormat: sourceFormat, strip: strip) }
+        if decodes {
             // The engine reads PNG, JPEG, WebP and GIF; ImageIO decodes everything else (and
-            // applies the orientation so crop rectangles mean the same thing on both sides).
+            // applies the orientation where the engine might not, so crop rectangles mean the
+            // same thing on both sides).
             let decoded = work.file("decoded.png")
             try ImageIOCodec.decodeToPNG(source, to: decoded, strip: strip, dpi: info.dpi)
             input = decoded
             inputFormat = .png
         }
-        // Lossless intermediates: the final encode is the only lossy step. Animations go
-        // through WebP, which keeps their frames.
+        // Lossless intermediates: the final encode is the only lossy step. Animations go through
+        // WebP, which keeps their frames; at its quickest method, because the file is only read once.
         let between: (format: OutputFormat, params: [String: JSONValue]) = info.isAnimated
-            ? (.webp, ["format": "webp", "lossless": true])
+            ? (.webp, ["format": "webp", "lossless": true, "method": 0])
             : (.png, ["format": "png", "lossy": false])
+        var edits: [(op: String, params: [String: JSONValue], steps: [String])] = []
         if let crop = geometry.crop {
-            let cropped = work.file(stem: "cropped", ext: between.format.fileExtension)
-            try await engine.call("crop", input: input, output: cropped, params: between.params.merging([
+            edits.append(("crop", [
                 "x": .int(Int(crop.minX)), "y": .int(Int(crop.minY)),
                 "width": .int(Int(crop.width)), "height": .int(Int(crop.height)),
-            ]) { $1 })
-            input = cropped
-            inputFormat = between.format
-            steps.append("Cropped to \(Int(crop.width))x\(Int(crop.height))")
+            ], ["Cropped to \(Int(crop.width))x\(Int(crop.height))"]))
         }
         let current = geometry.crop.map { (Int($0.width), Int($0.height)) } ?? (info.width, info.height)
         if current.0 != geometry.width || current.1 != geometry.height {
-            let resized = work.file(stem: "resized", ext: between.format.fileExtension)
-            try await engine.call("resize", input: input, output: resized, params: between.params.merging([
-                "width": .int(geometry.width), "height": .int(geometry.height),
-            ]) { $1 })
-            input = resized
-            inputFormat = between.format
-            steps.append("Resized to \(geometry.width)x\(geometry.height)")
+            let step = "Resized to \(geometry.width)x\(geometry.height)"
+            if let crop = geometry.crop, let both = Self.cropToSize(crop, of: info, width: geometry.width, height: geometry.height) {
+                edits = [("crop", both, edits[0].steps + [step])]
+            } else {
+                edits.append(("resize", ["width": .int(geometry.width), "height": .int(geometry.height)], [step]))
+            }
         }
-
+        // The last edit writes the result itself, with the settings `encode` uses. Not for PNG,
+        // whose optimiser also tries a lossless file and keeps the smaller; nor when an
+        // alternative format is encoded from the same lossless input.
+        let final = target == .png || alternative != nil
+            ? nil : Self.encodeParams(target, curves: curves, strip: strip).merging(["format": .string(target.rawValue)]) { $1 }
         let output = work.file(stem: "optimised", ext: target.fileExtension)
         var reply: EngineReply?
+        for (index, edit) in edits.enumerated() {
+            if let final, index == edits.count - 1 {
+                reply = try await engine.call(edit.op, input: input, output: output, params: final.merging(edit.params) { $1 }, progress: report)
+                input = output
+            } else {
+                let edited = work.file(stem: edit.op, ext: between.format.fileExtension)
+                try await engine.call(edit.op, input: input, output: edited, params: between.params.merging(edit.params) { $1 })
+                input = edited
+                inputFormat = between.format
+            }
+            steps += edit.steps
+        }
+
         var primaryIsSource = false
         do {
-            reply = try await encode(input, inputFormat: inputFormat, to: output, target: target, curves: curves, strip: strip, work: work, report: report)
+            if reply == nil {
+                reply = try await encode(input, inputFormat: inputFormat, to: output, target: target, curves: curves, strip: strip, work: work, report: report)
+            }
             steps.append(reply?.raw["lossy"] == .bool(false) ? "Optimised without loss" : encodeStep(target, curves: curves))
         } catch EsclopError.alreadySmaller where input != source && inputFormat == target {
             // The optimiser could not beat the resized intermediate; that file is the answer.
@@ -311,6 +330,50 @@ struct ImageEngine: Sendable {
         return produced
     }
 
+    /// Whether the engine can turn `source` upright itself with the result ImageIO gives. It reads
+    /// the orientation from EXIF only, where ImageIO also takes it from XMP; it turns CMYK into
+    /// RGB without the profile and gives grey none. Kept EXIF would go across whole, with its
+    /// thumbnail of the uncropped picture. Those photos are decoded by ImageIO.
+    private func engineTurnsUpright(_ source: URL, info: ImageInfo, sourceFormat: OutputFormat, strip: Bool) async -> Bool {
+        guard strip, sourceFormat == .jpeg, let probe = try? await env.images.call("probe", input: source).raw["probe"]?.objectValue else { return false }
+        return probe["orientation"]?.intValue == info.orientation && probe["color_space"]?.stringValue == "rgb"
+    }
+
+    /// The engine's "crop to size" for `crop` followed by a resize, when it means exactly that:
+    /// it takes the largest rectangle of the crop's shape, so one that spans the picture from
+    /// side to side or from top to bottom, and it scales to the size as given, which the resize
+    /// must reach too. nil when it takes two calls.
+    static func cropToSize(_ crop: CGRect, of info: ImageInfo, width: Int, height: Int) -> [String: JSONValue]? {
+        let aspect = crop.width / crop.height
+        let scale = min(Double(width) / crop.width, Double(height) / crop.height)
+        guard crop.height == Double(info.height) || crop.width == Double(info.width), (0.001 ... 1000).contains(aspect), scale <= 1,
+              Int((crop.width * scale).rounded()) == width, Int((crop.height * scale).rounded()) == height
+        else { return nil }
+        // Centred on the crop itself, the engine lands on the same rectangle.
+        return [
+            "aspect": .double(aspect), "width": .int(width), "height": .int(height),
+            "smart": .object([
+                "x": .int(Int(crop.minX)), "y": .int(Int(crop.minY)),
+                "width": .int(Int(crop.width)), "height": .int(Int(crop.height)),
+            ]),
+        ]
+    }
+
+    /// The encoder settings of every target but PNG, for its own op and for a crop or resize
+    /// that writes it.
+    private static func encodeParams(_ target: OutputFormat, curves: Curves, strip: Bool) -> [String: JSONValue] {
+        var params: [String: JSONValue] = ["strip": .bool(strip), "quality": .int(curves.conversionQuality)]
+        switch target {
+        case .jpeg:
+            params["quality"] = .int(curves.jpegQuality)
+            params["progressive"] = true
+        case .webp: params["lossless"] = false
+        case .avif: params["speed"] = .int(curves.factor >= 60 ? 4 : 6)
+        default: break
+        }
+        return params
+    }
+
     /// One encode or optimise call for `target`.
     @discardableResult
     private func encode(
@@ -319,6 +382,7 @@ struct ImageEngine: Sendable {
     ) async throws -> EngineReply {
         let engine = env.images
         let stripValue = JSONValue.bool(strip)
+        let encoding = Self.encodeParams(target, curves: curves, strip: strip)
         switch target {
         case .png:
             var input = input
@@ -333,27 +397,16 @@ struct ImageEngine: Sendable {
             ]
             if let colors = curves.pngColors { params["colors"] = .int(colors) }
             return try await engine.call("png.optimise", input: input, output: output, params: params, progress: report)
-        case .jpeg:
-            if inputFormat == .jpeg {
-                return try await engine.call("jpeg.optimise", input: input, output: output, params: [
-                    "quality": .int(curves.jpegQuality), "progressive": true, "strip": stripValue,
-                ], progress: report)
-            }
-            return try await engine.call("convert", input: input, output: output, params: [
-                "format": "jpeg", "quality": .int(curves.jpegQuality), "progressive": true, "strip": stripValue,
-            ], progress: report)
+        case .jpeg where inputFormat == .jpeg:
+            return try await engine.call("jpeg.optimise", input: input, output: output, params: encoding, progress: report)
         case .webp:
-            return try await engine.call("webp.encode", input: input, output: output, params: [
-                "quality": .int(curves.conversionQuality), "lossless": false, "strip": stripValue,
-            ], progress: report)
+            return try await engine.call("webp.encode", input: input, output: output, params: encoding, progress: report)
         case .avif:
-            return try await engine.call("avif.encode", input: input, output: output, params: [
-                "quality": .int(curves.conversionQuality), "speed": .int(curves.factor >= 60 ? 4 : 6), "strip": stripValue,
-            ], progress: report)
+            return try await engine.call("avif.encode", input: input, output: output, params: encoding, progress: report)
         default:
-            return try await engine.call("convert", input: input, output: output, params: [
-                "format": .string(target.rawValue), "quality": .int(curves.conversionQuality), "strip": stripValue,
-            ], progress: report)
+            return try await engine.call(
+                "convert", input: input, output: output, params: encoding.merging(["format": .string(target.rawValue)]) { $1 }, progress: report
+            )
         }
     }
 

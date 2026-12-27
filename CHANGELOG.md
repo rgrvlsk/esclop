@@ -12,6 +12,8 @@ into the body of its GitHub release.
 - Picking a format or quality whose size the options popover already shows applies it at once, instead of encoding the picture or PDF a second time.
 - A new PNG screenshot in a watched folder is optimised almost at once, instead of after about two seconds.
 - Batches of many small files finish several times sooner with the batch window open or closed, and the app stays responsive while they run.
+- Cropping or downscaling an animated WebP takes a fraction of the time.
+- Cropping or downscaling a photo is several times faster, most of all for portrait photos from a phone.
 
 ### Fixed
 
@@ -19,6 +21,7 @@ into the body of its GitHub release.
 - Many files written to a subfolder of a watched folder, as an install, a build or an unzip does, no longer make L'Esclop stop responding.
 - Originals opens several times faster when L'Esclop keeps thousands of originals, and its list keeps up while a batch runs.
 - Optimising a folder no longer takes its TypeScript files (`.ts`, `.mts`) for videos, or `go.mod` for audio: each one failed with an error. Watched folders leave them alone too. Real `.ts` and `.mts` videos are still picked up, and a file named by hand is always tried.
+- A cropped or downscaled animation keeps the length of its last frame when it becomes a GIF.
 
 ## [0.2.3] - 2026-12-20
 
