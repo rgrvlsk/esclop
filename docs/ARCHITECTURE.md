@@ -184,7 +184,8 @@ holds the rest, in folders by feature:
   pipelines: the folders to watch (the four lists of the kinds switched on, plus every
   pipeline's `folder(...)` trigger, the first pipeline by name winning a folder) and what a new
   file gets (`optimise`, `pipeline` or a `WatchSkip` reason). `FolderWatcher` is one FSEvents
-  stream with file-level events; `FileSettle` waits until a file's size and modification date
+  stream with file-level events; it drops files that are surely in a subfolder by path alone,
+  before anything reads the disk, and leaves every other path to `WatchPlan`. `FileSettle` waits until a file's size and modification date
   stop changing. `WatchedFolders` ties them to the model: files of one kind arriving within a
   second form a `Burst`, a burst above the kind's count is left alone with a notice, the rest
   settle, are decided again and go to `AppModel.optimise` or `AppModel.runPipeline`. The model

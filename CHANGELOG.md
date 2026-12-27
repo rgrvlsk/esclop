@@ -14,6 +14,7 @@ into the body of its GitHub release.
 ### Fixed
 
 - Files no longer wait for uploads to finish before they are optimised. A workflow's upload step still takes one of the places for optimising.
+- Many files written to a subfolder of a watched folder, as an install, a build or an unzip does, no longer make L'Esclop stop responding.
 
 ## [0.2.3] - 2026-12-20
 

@@ -321,6 +321,96 @@ final class Flag: @unchecked Sendable {
     var isSet: Bool { lock.withLock { value } }
 }
 
+/// Which reported files the watcher drops by path alone, before `WatchPlan` sees them.
+@Suite struct WatchedSubfoldersTests {
+    func drops(_ file: String, _ folders: String...) -> Bool {
+        FolderWatcher.Subfolders(of: folders).contain(file)
+    }
+
+    @Test func filesInSubfoldersAreDropped() {
+        #expect(!drops("/w/Shots/a.png", "/w/Shots"))
+        #expect(drops("/w/Shots/project/a.png", "/w/Shots"))
+        #expect(drops("/w/Shots/project/node_modules/x/a.png", "/w/Shots"))
+        #expect(drops("/private/tmp/shots/project/a.png", "/tmp/shots"))
+        #expect(drops("/w/Shots/project/a.png", "/w/Shots/"))
+    }
+
+    @Test func aWatchedFolderInsideAnotherIsKept() {
+        #expect(!drops("/w/a.png", "/w", "/w/in/Shots"))
+        #expect(!drops("/w/in/Shots/a.png", "/w", "/w/in/Shots"))
+        #expect(drops("/w/in/a.png", "/w", "/w/in/Shots"))
+    }
+
+    /// Without proof that the file is in a subfolder, `WatchPlan` decides.
+    @Test func whatIsNotSureIsKept() {
+        #expect(!drops("/elsewhere/project/a.png", "/w/Shots"), "not below a watched folder")
+        #expect(!drops("/w/Shots 2/project/a.png", "/w/Shots"), "a name that only starts the same")
+        #expect(!drops("/System/Volumes/Data/w/Shots/project/a.png", "/w/Shots"), "another spelling")
+        #expect(!drops("/w/shots/project/a.png", "/w/Shots"), "another case")
+        #expect(!drops("/w/Shots/project/shots/a.png", "/w/Shots"), "a watched folder's name")
+        #expect(!drops("/w/Shots//a.png", "/w/Shots"))
+        #expect(!drops("/w/Shots/./a.png", "/w/Shots"))
+        #expect(!drops("/w/Shots/project/../a.png", "/w/Shots"))
+        #expect(!drops("a.png", "/w/Shots"))
+        #expect(!drops("/w/Shots/project/a.png"))
+    }
+
+    @Test func theRootOfADisk() {
+        #expect(!drops("/a.png", "/"))
+        #expect(drops("/w/a.png", "/"))
+        #expect(!drops("/w/Shots/\u{301}a.png", "/", "/w/Shots"), "a mark after the slash is part of the name")
+        #expect(!drops("/Volumes/My Disk/a.png", "/Volumes/My Disk"))
+        #expect(drops("/Volumes/My Disk/sub/a.png", "/Volumes/My Disk"))
+    }
+
+    /// The rule that matters: no file `WatchPlan` would take is ever dropped. Every pair of
+    /// watched folders from a real tree, each listed under many spellings, against a file in every
+    /// folder of that tree, reported under many spellings.
+    @Test func noFileWatchPlanTakesIsDropped() throws {
+        let parent = TempDir()
+        let top = parent.url.path
+        let names = ["Shots", "Shots 2", "Caf\u{e9}", "stra\u{df}e", "a.b", "\u{65e5}\u{672c}", "private"]
+        var tree = ["", "/Shots/Shots", "/Shots/Caf\u{e9}/deep", "/Shots 2/private/Shots"] + names.map { "/" + $0 } + names.map { "/Shots/in/" + $0 }
+        for folder in tree { try FileManager.default.createDirectory(atPath: top + folder, withIntermediateDirectories: true) }
+        tree.append("/Shots/in")
+        try FileManager.default.createSymbolicLink(atPath: top + "/link", withDestinationPath: top + "/Shots/in")
+        func spellings(_ path: String) -> [String] {
+            let short = path.hasPrefix("/private/") ? String(path.dropFirst(8)) : path
+            return [short, "/private" + short, "/System/Volumes/Data/private" + short].flatMap { path in
+                [path, path.uppercased(), path.lowercased(), path.decomposedStringWithCanonicalMapping, path.precomposedStringWithCanonicalMapping]
+            }
+        }
+        // As Settings may list a folder: any spelling, a slash at the end, through a symlink.
+        let listed = tree.flatMap { spellings(top + $0).flatMap { [$0, $0 + "/"] } } + [top + "/link", top + "/link/Shots", "/", top + "/not there"]
+        let folders = Array(Set(listed.map { WatchPlan.canonical($0).path })).sorted()
+        // As `WatchedFolders.received` reads a reported path.
+        let files = Array(Set(tree.flatMap { folder in
+            ["/new.png", "/\u{301}new.png", "/./new.png", "//new.png"].flatMap { spellings(top + folder + $0) }
+        } + ["/new.png", "/tmp/new.png", "/private/tmp/new.png"])).map { ($0, URL(fileURLWithPath: $0).resolvingSymlinksInPath()) }
+        let limits: (MediaKind) -> (min: Int, max: Int) = { _ in (min: 0, max: .max) }
+        // What `WatchPlan` takes is a union over the folders, so each is asked once per file.
+        let taken = folders.map { folder in
+            let target = [WatchTarget(folder: URL(fileURLWithPath: folder), kinds: [.image])]
+            return files.map { WatchPlan.decide($0.1, targets: target, size: 1, isMarked: false, justWritten: false, limits: limits).kind != nil }
+        }
+        var kept = 0, dropped = 0, wrong: [String] = []
+        for (i, one) in folders.enumerated() {
+            for (j, other) in folders.enumerated() where j >= i {
+                let subfolders = FolderWatcher.Subfolders(of: [one, other])
+                for (k, file) in files.enumerated() {
+                    let takes = taken[i][k] || taken[j][k]
+                    if takes { kept += 1 }
+                    guard subfolders.contain(file.0) else { continue }
+                    dropped += 1
+                    if takes { wrong.append("\(file.0) with \(one) and \(other)") }
+                }
+            }
+        }
+        #expect(wrong.isEmpty, "\(wrong.count) wrong: \(wrong.prefix(5))")
+        #expect(kept > 1000 && dropped > 1000, "both sides are tried: \(kept) taken, \(dropped) dropped")
+    }
+}
+
 /// The watcher end to end: real FSEvents on a temporary folder, the test engine behind the model.
 @MainActor @Suite(.serialized) struct WatchedFoldersTests {
     @MainActor struct Rig {
@@ -511,6 +601,81 @@ final class Flag: @unchecked Sendable {
         #expect(await eventually(.seconds(10)) { status(later) == .watching })
         _ = rig.land("new.png", in: later)
         #expect(await eventually { rig.harness.model.recent.count == 1 }, "a file in the new folder is optimised")
+        rig.folders.stop()
+    }
+
+    /// Files in subfolders are dropped before anything reads them; a watcher of every change (the
+    /// pipelines folder) still hears of them.
+    @Test func onlyAWatcherOfEveryChangeHearsOfSubfolders() async throws {
+        let parent = TempDir()
+        let folder = WatchPlan.canonical(parent.url.path)
+        let sub = folder.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let inSub = Flag(), direct = Flag(), everyInSub = Flag()
+        let watcher = FolderWatcher { files, _ in
+            for file in files {
+                if file.lastPathComponent == "sub.png" { inSub.set() }
+                if file.lastPathComponent == "direct.png" { direct.set() }
+            }
+        }
+        let every = FolderWatcher(everyChange: true) { files, _ in
+            if files.contains(where: { $0.lastPathComponent == "sub.png" }) { everyInSub.set() }
+        }
+        for one in [watcher, every] {
+            #expect(await withCheckedContinuation { done in one.start([folder]) { done.resume(returning: $0) } })
+        }
+        try Data("x".utf8).write(to: sub.appendingPathComponent("sub.png"))
+        #expect(await eventually { everyInSub.isSet })
+        try Data("x".utf8).write(to: folder.appendingPathComponent("direct.png"))
+        #expect(await eventually { direct.isSet })
+        #expect(!inSub.isSet)
+        watcher.stop()
+        every.stop()
+    }
+
+    /// The lists name the folder through a symlink, in another case and Unicode form, and with a
+    /// slash at the end, and one watched folder is inside another: a new file in each is optimised.
+    @Test func aFolderListedUnderAnotherSpellingIsWatched() async throws {
+        let parent = TempDir()
+        let real = parent.url.appendingPathComponent("Caf\u{e9}", isDirectory: true)
+        let inside = real.appendingPathComponent("Deep/Inside", isDirectory: true)
+        let linked = parent.url.appendingPathComponent("Linked", isDirectory: true)
+        for folder in [inside, linked] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let link = parent.url.appendingPathComponent("a link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: linked)
+        // The disk may tell case apart; then the folder is listed in its own case.
+        let shouted = parent.url.path + "/CAFE\u{301}/"
+        let listed = FileManager.default.fileExists(atPath: shouted) ? shouted : parent.url.path + "/Cafe\u{301}/"
+        let rig = try Rig(alsoWatching: [listed, inside.path, link.path, parent.url.path])
+        _ = rig.land("project.png", in: real.appendingPathComponent("Deep", isDirectory: true))
+        for (count, landing) in [("one.png", real), ("two.png", inside), ("three.png", link)].enumerated() {
+            _ = rig.land(landing.0, in: landing.1)
+            #expect(await eventually { rig.harness.model.recent.count == count + 1 }, "\(landing.0)")
+        }
+        #expect(Set(rig.harness.model.recent.map(\.source.lastPathComponent)) == ["one.png", "two.png", "three.png"])
+        rig.folders.stop()
+    }
+
+    /// The watched folder is moved away and a new one takes its place, then the new one changes
+    /// the case of its name: files that land there are optimised.
+    @Test func aRecreatedFolderIsWatched() async throws {
+        let rig = try Rig()
+        let moved = rig.harness.temp.url.appendingPathComponent("Shots old", isDirectory: true)
+        try FileManager.default.moveItem(at: rig.folder, to: moved)
+        #expect(await eventually(.seconds(10)) { rig.harness.model.watchedFolderCount == 0 })
+        try FileManager.default.createDirectory(at: rig.folder, withIntermediateDirectories: false)
+        #expect(await eventually(.seconds(10)) { rig.harness.model.watchedFolderCount == 1 })
+        _ = rig.land("elsewhere.png", in: moved)
+        _ = rig.land("new.png")
+        #expect(await eventually { rig.harness.model.recent.count == 1 })
+        #expect(rig.harness.model.recent.first?.source.lastPathComponent == "new.png")
+        let shouted = rig.folder.deletingLastPathComponent().appendingPathComponent("SHOTS", isDirectory: true)
+        // The disk may tell case apart; then this is another folder.
+        guard FileManager.default.fileExists(atPath: shouted.path) else { return rig.folders.stop() }
+        #expect(rename(rig.folder.path, shouted.path) == 0)
+        #expect(await eventually(.seconds(10)) { rig.folders.targets.contains { $0.folder.lastPathComponent == "SHOTS" } })
+        _ = rig.land("renamed.png", in: shouted)
+        #expect(await eventually { rig.harness.model.recent.count == 2 })
         rig.folders.stop()
     }
 
