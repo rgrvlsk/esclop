@@ -7,7 +7,9 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- Batches of many small files finish several times sooner with the batch window open or closed, and the app stays responsive while they run.
 
 ## [0.2.3] - 2026-12-20
 

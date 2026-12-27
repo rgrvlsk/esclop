@@ -79,4 +79,51 @@ import Testing
         let selected = batch(running: false)
         try await render(selected, harness.model, selection: Set(selected.rows.prefix(3).map(\.id)), name: "batch-selection")
     }
+
+    /// The figures wait for their interval (an hour here), but Pause and a new file show at once.
+    @Test func pauseAndNewFilesDoNotWait() async throws {
+        let harness = Harness()
+        let batch = batch(running: true)
+        let figures = BatchFigures(batch, interval: .seconds(3600))
+        let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 560, height: 160), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BatchHeader(batch: batch, app: harness.model, figures: figures))
+        window.orderFrontRegardless()
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(100))
+        figures.refresh()
+        batch.pause()
+        #expect(await eventually { figures.shown.info == BatchPresentation(batch: batch) })
+        batch.resume()
+        #expect(await eventually { figures.shown.info == BatchPresentation(batch: batch) })
+        batch.add(URL(fileURLWithPath: "/tmp/Holiday/Late.jpg"), bytes: 1_000_000)
+        #expect(await eventually { figures.shown.info == BatchPresentation(batch: batch) })
+    }
+
+    /// Closed mid-batch, the window follows nothing and the batch goes on; opened again (the menu's
+    /// Last batch tile), it shows the batch as it is by then and follows it to its end.
+    @Test func aWindowClosedMidBatchOpensUpToDate() async throws {
+        let harness = Harness(delay: .milliseconds(200), gate: WorkGate(limit: 1))
+        let controller = BatchWindowController(model: harness.model)
+        harness.model.onBatch = { controller.show($0) }
+        func shown() -> BatchFigures? { (controller.window?.contentView as? NSHostingView<BatchView>)?.rootView.figures }
+        harness.model.optimise((1 ... 6).map { harness.temp.file("file \($0).png", bytes: 1000) }, origin: .dropZone)
+        let batch = try #require(harness.model.batch)
+        let window = try #require(controller.window)
+        weak var first = shown()
+        #expect(first != nil)
+        #expect(await eventually { batch.finished >= 1 })
+        window.close()
+        #expect(window.contentView == nil)
+        #expect(await eventually { first == nil }, "nothing keeps following the rows")
+        let finished = batch.finished
+        #expect(await eventually { batch.finished > finished })
+        harness.model.showBatch()
+        #expect(controller.window === window && window.isVisible)
+        #expect(shown()?.shown.hasFinished == true)
+        #expect(await eventually { !batch.isRunning && shown()?.shown == BatchFigures.Shown(batch) })
+        #expect(batch.optimised == 6)
+        controller.close()
+        #expect(window.contentView == nil)
+    }
 }
