@@ -91,7 +91,10 @@ import UniformTypeIdentifiers
     }
 }
 
-@Suite struct ClipboardWatcherTests {
+/// On the main actor, as every test with a pasteboard: the pasteboard server answers a call over
+/// XPC while the thread waits. These three waited on all three cooperative threads of a CI runner
+/// while the main thread waited too, and the whole run stood still.
+@MainActor @Suite struct ClipboardWatcherTests {
     final class Seen: @unchecked Sendable {
         let lock = NSLock()
         var actions: [ClipboardAction] = []

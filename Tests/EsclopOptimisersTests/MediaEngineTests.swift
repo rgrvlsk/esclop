@@ -423,7 +423,8 @@ import UniformTypeIdentifiers
     }
 }
 
-@Suite(.serialized) struct ClipboardTests {
+/// On the main actor: a pasteboard call waits for the server (see ClipboardWatcherTests).
+@MainActor @Suite(.serialized) struct ClipboardTests {
     func pasteboard() -> NSPasteboard {
         NSPasteboard(name: NSPasteboard.Name("dev.esclop.tests.\(UUID().uuidString)"))
     }

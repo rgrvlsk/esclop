@@ -92,9 +92,9 @@ while kill -0 "$pid" 2>/dev/null; do
     if [ -z "$start" ] && pgrep -f "$runner" > /dev/null; then start=$(date +%s); fi
     if [ -n "$start" ] && [ $(( $(date +%s) - start )) -ge "$limit" ]; then
         for p in $(pgrep -f "$runner" || true); do
-            echo "--- stacks of the test process $p, frames from this package:" >&2
+            echo "--- stacks of the test process $p, frames from this package and what they wait for:" >&2
             sample "$p" 2 -mayDie 2>/dev/null | sed -n '/^Call graph:/,/^Total number in stack/p' \
-                | grep -E 'Thread_|[Ee]sclop|Tests[.]swift|Harness|Fakes|Support' | cut -c1-220 | head -300 >&2 || true
+                | grep -E 'Thread_|[Ee]sclop|Tests[.]swift|Harness|Fakes|Support|[Pp]asteboard|xpc_|mach_msg|_wait' | cut -c1-220 | head -300 >&2 || true
         done
         pkill -9 -f "$runner" || true
         # `swift test` reports the crash, flushes the output and writes the event stream.
