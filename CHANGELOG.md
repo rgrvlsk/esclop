@@ -7,7 +7,9 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- Picking a format or quality whose size the options popover already shows applies it at once, instead of encoding the picture or PDF a second time.
 
 ## [0.2.3] - 2026-12-20
 

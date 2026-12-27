@@ -101,7 +101,8 @@ public final class AppModel {
     }
     /// Announces results to VoiceOver; tests record them instead.
     @ObservationIgnored public var announce: (String) -> Void = AppModel.postAnnouncement
-    /// Size estimates for the options popover, cached per file.
+    /// Size estimates for the options popover, cached per file. Their files are kept while it is
+    /// open, for the choice that is clicked.
     @ObservationIgnored public lazy var estimator = SizeEstimator(executor: executor(for: .app))
 
     public init(
@@ -195,7 +196,7 @@ public final class AppModel {
     public static func makeService(settings: SettingsStore, locations: EsclopLocations = .current()) -> EsclopService {
         EsclopService(ServiceContext(
             origin: .app,
-            engine: EsclopEngine(settings: settings),
+            engine: EsclopEngine(settings: settings, kept: KeptOutputs()),
             engineName: "EsclopEngine",
             settings: RegistrySettingsProvider(store: settings),
             pipelines: PipelineStore(directory: locations.pipelines, useTrash: true),

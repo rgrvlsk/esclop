@@ -151,7 +151,9 @@ holds the rest, in folders by feature:
   `ClipboardRules` stores rules in the `clipboardRules` setting, keyed by origin and input
   UTType. `SizeEstimator` (an actor) caches estimates per file and choice, two at a time,
   cancelled when the popover closes: real encodes into a scratch folder for images and PDFs up
-  to 25 MB, a bitrate model calibrated by the card's result for video and audio.
+  to 25 MB, a bitrate model calibrated by the card's result for video and audio. While the
+  popover is open `KeptOutputs` keeps the files of those encodes, and the choice that is
+  clicked is placed from there when the content, the request and every setting still match.
   `CropGeometry` is the crop editor's arithmetic; `CropSize.rect` carries a free crop to the
   engines. Copy goes through `Strings`, which reads `Localizable.xcstrings` (English base,
   Catalan) by locale; `ESCLOP_LANGUAGE` overrides the system language.
