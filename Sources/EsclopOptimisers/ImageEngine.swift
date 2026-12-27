@@ -56,7 +56,18 @@ struct ImageEngine: Sendable {
     ) async throws -> Produced {
         let target = targetFormat(for: sourceFormat, source: source, info: info, plan: plan)
         if target == .pdf {
-            return try imageToPDF(source, info: info, work: work)
+            let geometry = try geometry(for: source, info: info, plan: plan)
+            guard geometry.changed else { return try imageToPDF(source, info: info, work: work) }
+            // The page shows the picture as asked, never what a crop took out.
+            guard !info.isAnimated else { throw Self.keepsOnlyOneFrame }
+            let edited = try imageIO(
+                source, info: info, target: .tiff, geometry: geometry, curves: Curves(plan.factor(for: .image, format: target, env: env)), strip: true,
+                work: work, steps: geometry.notEnlarged.map { [$0] } ?? [], allowLarger: true
+            )
+            guard let sized = ImageInfo.probe(edited.url) else { throw Self.unreadableOrUnsupported(source) }
+            var produced = try imageToPDF(edited.url, info: sized, work: work)
+            produced.steps = edited.steps.dropLast() + produced.steps // without "Encoded TIFF"
+            return produced
         }
         guard target.kind == .image else {
             throw EsclopError.invalidArgument("Images convert to image formats or PDF, not \(target.rawValue)")

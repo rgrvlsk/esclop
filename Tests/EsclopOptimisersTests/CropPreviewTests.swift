@@ -3,12 +3,14 @@
 // A crop with its metadata kept must not hand over a small copy of the uncropped picture. The
 // fixtures carry one preview in every place a photo can hold one, each a JPEG of its own.
 
+import AppKit
 import CoreGraphics
 import CoreImage
 import EsclopCore
 @testable import EsclopOptimisers
 import Foundation
 import ImageIO
+import PDFKit
 import Testing
 import UniformTypeIdentifiers
 
@@ -391,5 +393,36 @@ struct PreviewedPhoto {
         #expect(!ImageIOCodec.holdsPicture(String(repeating: "The sea from the harbour wall. ", count: 200).utf8))
         #expect(!ImageIOCodec.holdsPicture(String(repeating: "f", count: 128).utf8), "a digest")
         #expect(!ImageIOCodec.holdsPicture("".utf8))
+    }
+
+    /// A crop made while converting to PDF was ignored: the page showed the whole picture.
+    @Test func aPDFShowsOnlyWhatTheCropKept() async throws {
+        let world = try await TestWorld()
+        defer { Task { await world.finish() } }
+        let photo = world.file("photo.png")
+        // Red on the left half, blue on the right.
+        let context = try #require(CGContext(
+            data: nil, width: 400, height: 200, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 200, height: 200))
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 200, y: 0, width: 200, height: 200))
+        try Fixture.write(#require(context.makeImage()), to: photo, type: .png, properties: [:])
+
+        var request = world.request(photo, location: .temporary)
+        request.crop = CropSize(rect: CropRect(x: 200, y: 0, width: 200, height: 200))
+        request.downscale = 0.5
+        let result = try await world.engine.convert(photo, to: .pdf, request: request, progress: { _ in })
+        #expect(result.width == 100 && result.height == 100)
+        let page = try #require(PDFDocument(url: result.output)?.page(at: 0))
+        let box = page.bounds(for: .mediaBox)
+        #expect(abs(box.width - box.height) < 1, "a square page: \(box)")
+        let shown = try #require(page.thumbnail(of: CGSize(width: 50, height: 50), for: .mediaBox).tiffRepresentation.flatMap(NSBitmapImageRep.init))
+        for x in stride(from: 2, to: shown.pixelsWide - 2, by: 8) {
+            let colour = try #require(shown.colorAt(x: x, y: shown.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            #expect(colour.blueComponent > 0.8 && colour.redComponent < 0.3, "at \(x)")
+        }
     }
 }
