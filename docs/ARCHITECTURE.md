@@ -223,7 +223,8 @@ holds the rest, in folders by feature:
   executor gets for `JobOperation.upload` (the CLI's `esclop upload` and MCP's `esclop_upload`
   route there, starting the app if needed) and `AppPipelineHost` uses for `upload` steps. Cards
   carry an `UploadState` (uploading, uploaded, failed) shown in their capsule; uploads take a
-  turn at the work gate. `UploadSettings` is the Settings pane.
+  turn at their own `WorkGate`, so they never hold up a file to optimise (an `upload` step keeps
+  its pipeline's turn at the work gate). `UploadSettings` is the Settings pane.
 - `Onboarding`: `OnboardingModel` (steps, the `finishedOnboarding` flag in the app's defaults,
   clipboard access from `NSPasteboard.accessBehavior`, open at login through `SMAppService`),
   `OnboardingView` (its pages reuse `SettingRow` and the Agents pane's section) and

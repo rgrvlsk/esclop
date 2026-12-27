@@ -70,6 +70,10 @@ public final class AppModel {
     @ObservationIgnored let pasteboard: NSPasteboard
     @ObservationIgnored let reveal: ([URL]) -> Void
     @ObservationIgnored let gate: WorkGate
+    /// The uploads' own turns: they wait for the network, not the processor, so they never keep a
+    /// file from being optimised. ponytail: a pipeline's `upload` step still runs in its job's
+    /// turn at `gate`; giving it back midway needs a retake that Stop can leave.
+    @ObservationIgnored let uploadGate: WorkGate
     /// Uploads to the person's targets, with the keys from the Keychain (tests use memory).
     @ObservationIgnored public var uploader: any FileUploading
     @ObservationIgnored var restoredIDs = Set<UUID>()
@@ -107,13 +111,14 @@ public final class AppModel {
 
     public init(
         settings: SettingsStore, service: EsclopService, pasteboard: NSPasteboard = .general,
-        gate: WorkGate = WorkGate(), reveal: @escaping ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+        gate: WorkGate = WorkGate(), uploadGate: WorkGate = WorkGate(), reveal: @escaping ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
     ) {
         self.settings = settings
         self.service = service
         self.pasteboard = pasteboard
         clipboard = ClipboardKeeper(pasteboard: pasteboard)
         self.gate = gate
+        self.uploadGate = uploadGate
         self.reveal = reveal
         uploader = AppUploader(settings: settings)
         factory = RequestFactory(settings: settings)
@@ -518,6 +523,7 @@ public final class AppModel {
         _ source: URL, job: OptimisationJob, executor: JobExecutor, card: ResultCard?, cardless: UUID? = nil, row: BatchRow? = nil, batch: Batch? = nil,
         linksSince: Task<Int, Never>? = nil, events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) async -> Result<OptimisationResult, PipelineStepFailure> {
+        let gate = if case .upload = job.operation { uploadGate } else { gate }
         activeFiles += 1
         defer {
             activeFiles -= 1

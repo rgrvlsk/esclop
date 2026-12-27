@@ -11,6 +11,10 @@ into the body of its GitHub release.
 
 - Picking a format or quality whose size the options popover already shows applies it at once, instead of encoding the picture or PDF a second time.
 
+### Fixed
+
+- Files no longer wait for uploads to finish before they are optimised. A workflow's upload step still takes one of the places for optimising.
+
 ## [0.2.3] - 2026-12-20
 
 ### Changed
