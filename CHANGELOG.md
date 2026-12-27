@@ -7,7 +7,9 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- Cropping or downscaling an animated WebP takes a fraction of the time.
 
 ## [0.2.3] - 2026-12-20
 

@@ -237,10 +237,10 @@ struct ImageEngine: Sendable {
             input = decoded
             inputFormat = .png
         }
-        // Lossless intermediates: the final encode is the only lossy step. Animations go
-        // through WebP, which keeps their frames.
+        // Lossless intermediates: the final encode is the only lossy step. Animations go through
+        // WebP, which keeps their frames; at its quickest method, because the file is only read once.
         let between: (format: OutputFormat, params: [String: JSONValue]) = info.isAnimated
-            ? (.webp, ["format": "webp", "lossless": true])
+            ? (.webp, ["format": "webp", "lossless": true, "method": 0])
             : (.png, ["format": "png", "lossy": false])
         if let crop = geometry.crop {
             let cropped = work.file(stem: "cropped", ext: between.format.fileExtension)
