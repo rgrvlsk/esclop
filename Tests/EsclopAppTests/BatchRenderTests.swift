@@ -110,12 +110,12 @@ import Testing
         harness.model.optimise((1 ... 6).map { harness.temp.file("file \($0).png", bytes: 1000) }, origin: .dropZone)
         let batch = try #require(harness.model.batch)
         let window = try #require(controller.window)
-        weak var first = shown()
-        #expect(first != nil)
+        let isFollowing = { [weak figures = shown()] in figures != nil }
+        #expect(isFollowing())
         #expect(await eventually { batch.finished >= 1 })
         window.close()
         #expect(window.contentView == nil)
-        #expect(await eventually { first == nil }, "nothing keeps following the rows")
+        #expect(await eventually { !isFollowing() }, "nothing keeps following the rows")
         let finished = batch.finished
         #expect(await eventually { batch.finished > finished })
         harness.model.showBatch()
