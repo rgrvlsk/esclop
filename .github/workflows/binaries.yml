@@ -26,6 +26,9 @@ env:
 jobs:
   engine:
     name: esclop-engine (arm64 + x86_64)
+    # Skipped when `cached` found the finished archive; a release also needs the sources from here.
+    needs: [cached]
+    if: ${{ !cancelled() && (inputs.tool-sources || needs.cached.outputs.engine != 'true') }}
     runs-on: macos-15
     timeout-minutes: 40
     steps:
@@ -104,6 +107,9 @@ jobs:
 
   tools:
     name: ffmpeg, gifsicle from pinned source
+    # Skipped when `cached` found the finished archive; a release also needs the sources from here.
+    needs: [cached]
+    if: ${{ !cancelled() && (inputs.tool-sources || needs.cached.outputs.tools != 'true') }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -159,4 +165,40 @@ jobs:
         with:
           name: tool-sources
           path: tool-sources.tar
+          retention-days: 7
+
+  # Hands over archives already built from the same inputs. It only copies files, so it runs on
+  # Linux: a macOS runner can take longer to get than the copy itself. The keys are the ones the
+  # engine and tools jobs save under, with their system written out.
+  cached:
+    name: archives already built
+    if: ${{ !inputs.tool-sources }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      engine: ${{ steps.engine.outputs.cache-hit }}
+      tools: ${{ steps.tools.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: engine
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: engine.tar
+          key: engine-tar-macOS-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/crates/**', 'engine/deny.toml', 'engine/about.*', 'engine/THIRD_PARTY-engine.md', 'Scripts/build-engine.sh', 'Scripts/build-libaom.sh') }}
+      - if: steps.engine.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine
+          path: engine.tar
+          retention-days: 7
+      - id: tools
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tools.tar
+          key: tools-tar-macOS-${{ hashFiles('Scripts/build-tools.sh', 'Binaries/patches/**', 'THIRD_PARTY.md') }}
+      - if: steps.tools.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tools
+          path: tools.tar
           retention-days: 7
