@@ -81,19 +81,19 @@ jobs:
       # with the unfinished tests and their stacks (Scripts/test.sh), not at the job timeout.
       # Render suites hold the main actor for seconds per image on a runner without a GPU, so
       # they run on their own instead of beside the app's main-actor suites.
-      - run: Scripts/test.sh --skip RenderTests
+      - run: Scripts/test.sh --skip-build --skip RenderTests
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
       - name: Render tests
-        run: Scripts/test.sh --filter RenderTests
+        run: Scripts/test.sh --skip-build --filter RenderTests
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
       # The ProcessRunner stress judges run alone, so their CPU load cannot skew the
       # wall-clock assertions of the other suites.
       - name: ProcessRunner stress tests
-        run: Scripts/test.sh --filter ProcessRunnerStressTests
+        run: Scripts/test.sh --skip-build --filter ProcessRunnerStressTests
         timeout-minutes: 10
         env:
           ESCLOP_STRESS: "1"
@@ -132,12 +132,12 @@ jobs:
       # The upload tests start a local S3 server (moto); install it before the suite starts.
       - name: Local S3 server for the upload tests
         run: Scripts/s3-test-server.sh install
-      - run: Scripts/test.sh --filter EsclopAppTests --skip RenderTests
+      - run: Scripts/test.sh --skip-build --filter EsclopAppTests --skip RenderTests
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
       - name: Render tests
-        run: Scripts/test.sh --filter RenderTests
+        run: Scripts/test.sh --skip-build --filter RenderTests
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
@@ -205,8 +205,10 @@ jobs:
       # The upload tests start a local S3 server (moto); install it before the suite starts.
       - name: Local S3 server for the upload tests
         run: Scripts/s3-test-server.sh install
+      # One build of everything: test.sh on its own builds the esclop product, then the tests.
+      - run: swift build --build-tests
       - name: swift test with the bundled tools
-        run: Scripts/test.sh --skip RenderTests
+        run: Scripts/test.sh --skip-build --skip RenderTests
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
