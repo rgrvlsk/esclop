@@ -282,19 +282,13 @@ import UniformTypeIdentifiers
         // Without asking, a song keeps its tags (the setting is for pictures, video and PDF).
         await #expect(throws: EsclopError.alreadySmaller) { try await world.engine.optimise(song, request: world.request(song), progress: { _ in }) }
 
-        let fat = world.file("fat.mov")
-        try await Fixture.video(fat)
-        var clip = fat
-        var keep = world.request(fat, location: .temporary)
-        keep.stripMetadata = false
-        // Optimised until it cannot get smaller, then given its location and author back.
-        for _ in 0 ..< 3 {
-            guard let once = try? await world.engine.optimise(clip, request: keep, progress: { _ in }) else { break }
-            clip = world.file("clip-\(UUID().uuidString.prefix(4)).\(once.output.pathExtension)")
-            try FileManager.default.copyItem(at: once.output, to: clip)
-        }
-        let tagged = world.file("tagged.\(clip.pathExtension)")
-        try await ProcessRunner.run(.ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-i", clip.path, "-map", "0", "-c", "copy"] + tags + [tagged.path])
+        // A bitrate far below what the optimiser gives: it never gets smaller. A clip optimised
+        // over and over could still shrink, as the hardware encoder's sizes vary between runs.
+        let tagged = world.file("tagged.mov")
+        try await ProcessRunner.run(.ffmpeg, [
+            "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=d=1:s=320x240:r=30", "-f", "lavfi", "-i", "sine=d=1",
+            "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "20k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "32k",
+        ] + tags + [tagged.path])
         var strip = world.request(tagged, location: .temporary)
         strip.stripMetadata = true
         #expect(try await Self.checkStripsUnchangedMedia(tagged, request: strip, world: world).steps == ["Removed metadata"])

@@ -28,6 +28,16 @@ enum Harness {
     }
 }
 
+extension Trait where Self == ConditionTrait {
+    /// Skips a test on a Mac whose Binaries/ffmpeg was built before Scripts/build-tools.sh asked
+    /// for `encoder`. A build made now always has it: the script refuses one without.
+    static func bundledFFmpeg(encodes encoder: String) -> Self {
+        .enabled("the ffmpeg in Binaries lacks \(encoder): run Scripts/build-tools.sh") {
+            await FFmpegCapabilities.shared.encoders(tools: .shared).contains(encoder)
+        }
+    }
+}
+
 /// One test's world: its folder, settings, backups and an engine wired to the fake image engine.
 struct TestWorld {
     let folder: URL
