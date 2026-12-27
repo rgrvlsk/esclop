@@ -7,7 +7,9 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- Originals opens several times faster when L'Esclop keeps thousands of originals, and its list keeps up while a batch runs.
 
 ## [0.2.3] - 2026-12-20
 
