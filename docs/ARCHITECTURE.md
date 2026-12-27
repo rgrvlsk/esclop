@@ -140,7 +140,8 @@ holds the rest, in folders by feature:
   floating results: one `BatchRow` per file, filled by the same `AppModel.run` and work gate.
   Rows are added when the batch opens, so the window lists every file at once; a paused batch
   holds files before the gate and sends back a file that reached it meanwhile. `Batch` holds
-  the aggregate figures, `BatchPresentation` the copy, `BatchView` and `BatchWindowController`
+  the aggregate figures, `BatchPresentation` the copy, `BatchFigures` what the header
+  shows of it (read at most ten times a second while files run), `BatchView` and `BatchWindowController`
   the window, which comes forward without taking focus.
 - `Options`: the options popover (DESIGN.md › Options popover). `OptionsModel` holds one
   popover's state; `OptimiseChoice` is a choice as a value that writes the fields of an

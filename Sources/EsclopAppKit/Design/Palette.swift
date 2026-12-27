@@ -78,6 +78,7 @@ public enum Motion {
     /// Detail opens from the anchor, 400 ms spring; its bar contracts in 450 ms.
     public static let detail = Animation.spring(duration: 0.4, bounce: 0.15)
     public static let bar = Animation.spring(duration: 0.45, bounce: 0.1)
+    static let barDuration: Duration = .milliseconds(450)
     /// What reduce motion turns slides, deflate, morphs and the sheen into.
     public static let crossfade = Animation.easeInOut(duration: 0.18)
     public static let leave = Animation.easeOut(duration: 0.22)
