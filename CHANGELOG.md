@@ -10,6 +10,11 @@ into the body of its GitHub release.
 ### Changed
 
 - Cropping or downscaling an animated WebP takes a fraction of the time.
+- Cropping or downscaling a photo is several times faster, most of all for portrait photos from a phone.
+
+### Fixed
+
+- A cropped or downscaled animation keeps the length of its last frame when it becomes a GIF.
 
 ## [0.2.3] - 2026-12-20
 
