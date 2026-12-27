@@ -7,7 +7,9 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- Files no longer wait for uploads to finish before they are optimised. A workflow's upload step still takes one of the places for optimising.
 
 ## [0.2.3] - 2026-12-20
 

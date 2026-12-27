@@ -43,10 +43,16 @@ jobs:
     with:
       tool-sources: true
 
+  engine:
+    if: github.event_name != 'release'
+    uses: ./.github/workflows/engine-checks.yml
+    with:
+      pdf-crate: false
+
   package:
     name: package and draft release
     if: github.event_name != 'release'
-    needs: [binaries]
+    needs: [binaries, engine]
     # The app ships Liquid Glass, which needs the macOS 26 SDK; the tools come from binaries.yml.
     runs-on: macos-26
     timeout-minutes: 60
