@@ -7,7 +7,9 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- Fitting a photo under a size limit as JPEG or WebP is several times faster. The limit is still checked on the finished file. JPEGs over 4 megapixels can come out slightly larger than before (flat artwork up to about a tenth), always under the limit.
 
 ## [0.2.3] - 2026-12-20
 
