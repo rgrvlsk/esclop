@@ -29,6 +29,8 @@ PROCESSOR="$TOOLCHAIN/usr/bin/appintentsmetadataprocessor"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 XCODE_BUILD="$(xcodebuild -version | awk '/Build version/ {print $3}')"
 TARGET=arm64-apple-macosx14.0
+# The target the build compiles the SDK's C modules for: its version is the SDK's.
+CLANG_TARGET="arm64-apple-macosx$(xcrun --sdk macosx --show-sdk-version)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/appintents.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 # The protocols whose conformances the compiler records, as Xcode 27 lists them.
@@ -40,9 +42,18 @@ for m in "$OUT"/Intermediates.noindex/GeneratedModuleMaps/*.modulemap; do
   [ -f "$m" ] && modulemaps+=(-Xcc "-fmodule-map-file=$m")
 done
 
+typecheck() { # [extra compiler flags]; reads module, file, others and n of process()
+  xcrun swift-frontend -typecheck -primary-file "$file" ${others[@]+"${others[@]}"} \
+    -module-name "$module" -package-name esclop -parse-as-library -swift-version 5 \
+    -enable-experimental-feature StrictConcurrency -target "$TARGET" -sdk "$SDK" -I "$PRODUCTS" \
+    ${modulemaps[@]+"${modulemaps[@]}"} -plugin-path "$TOOLCHAIN/usr/lib/swift/host/plugins" \
+    -plugin-path "$TOOLCHAIN/usr/local/lib/swift/host/plugins" \
+    -const-gather-protocols-file "$TMP/protocols.json" "$@" \
+    -emit-const-values-path "$TMP/$module-$n.swiftconstvalues" > "$TMP/$module-$n.log" 2>&1
+}
+
 process() { # module, output folder, [static metadata list]
-  local module=$1 out=$2 statics=${3:-} file others s n=0 failed=0
-  local pids=() files=()
+  local module=$1 out=$2 statics=${3:-} file others s map n=0
   # The module's sources as the build compiled them, with the ones it generated (Bundle.module).
   { find "$ROOT/Sources/$module" -name '*.swift'
     find "$RELEASE/$module"-*.build/DerivedSources -name '*.swift' 2>/dev/null || true; } > "$TMP/$module.sources"
@@ -52,24 +63,16 @@ process() { # module, output folder, [static metadata list]
     n=$((n + 1))
     others=()
     while IFS= read -r s; do [ "$s" = "$file" ] || others+=("$s"); done < "$TMP/$module.sources"
-    # Each check reads the whole module on one core, so they run side by side.
-    xcrun swift-frontend -typecheck -primary-file "$file" ${others[@]+"${others[@]}"} \
-      -module-name "$module" -package-name esclop -parse-as-library -swift-version 5 \
-      -enable-experimental-feature StrictConcurrency -target "$TARGET" -sdk "$SDK" -I "$PRODUCTS" \
-      ${modulemaps[@]+"${modulemaps[@]}"} -plugin-path "$TOOLCHAIN/usr/lib/swift/host/plugins" \
-      -plugin-path "$TOOLCHAIN/usr/local/lib/swift/host/plugins" \
-      -const-gather-protocols-file "$TMP/protocols.json" \
-      -emit-const-values-path "$TMP/$module-$n.swiftconstvalues" > "$TMP/$module-$n.log" 2>&1 &
-    pids+=("$!"); files+=("$file")
+    # On a machine that never compiled the SDK's modules (CI), the check would spend over a minute
+    # compiling them. The build above already did: its map says where each one is. Without the map,
+    # or when these modules do not load, the check compiles its own.
+    map="$(find "$RELEASE/$module"-*.build/Objects-normal/arm64 -name "$module-dependencies-*.json" 2>/dev/null | head -1 || true)"
+    { [ -n "$map" ] && typecheck -disable-implicit-swift-modules -explicit-swift-module-map-file "$map" \
+        -clang-target "$CLANG_TARGET" -Xcc -fno-implicit-modules -Xcc -fno-implicit-module-maps; } ||
+      { echo "appintents-metadata: compiling the SDK's modules for $(basename "$file")" >&2; typecheck; } ||
+      { echo "appintents-metadata: the type check of $file failed:" >&2; grep -m 20 'error:' "$TMP/$module-$n.log" >&2; exit 1; }
     echo "$TMP/$module-$n.swiftconstvalues" >> "$TMP/$module.consts"
   done < "$TMP/$module.sources"
-  for ((n = 1; n <= ${#pids[@]}; n++)); do
-    wait "${pids[n - 1]}" && continue
-    echo "appintents-metadata: the type check of ${files[n - 1]} failed:" >&2
-    grep -m 20 'error:' "$TMP/$module-$n.log" >&2 || tail -20 "$TMP/$module-$n.log" >&2
-    failed=1
-  done
-  [ "$failed" = 0 ] || exit 1
   [ -s "$TMP/$module.consts" ] || { echo "appintents-metadata: no source files for $module" >&2; exit 1; }
   mkdir -p "$out"
   "$PROCESSOR" --output "$out" --toolchain-dir "$TOOLCHAIN" --module-name "$module" --sdk-root "$SDK" \
