@@ -145,6 +145,10 @@ jobs:
   binaries:
     uses: ./.github/workflows/binaries.yml
 
+  # Beside binaries, not inside it: the jobs below wait for all of binaries.
+  engine:
+    uses: ./.github/workflows/engine-checks.yml
+
   # The app as it ships: bundled, signed ad hoc, copied elsewhere and started with the build
   # directory out of the way. Tests run from the build directory and cannot see an app that
   # only finds its resources there.

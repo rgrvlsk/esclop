@@ -279,7 +279,8 @@ Planned: a crop window.
   L'Esclop's own executables. Licences are checked against `engine/deny.toml`'s allowlist.
 - CI (`.github/workflows/ci.yml`) checks secrets and private paths, runs script checks and
   Swift build/tests, and builds the engine and tools on every pull request and main-branch push
-  (`binaries.yml`), then runs the licence gate and tests with real tools. A tag `v*` runs `release.yml`
+  (`binaries.yml`), then runs the licence gate and tests with real tools. The engine's lints, tests
+  and PDF fuzz smoke run beside them (`engine-checks.yml`). A tag `v*` runs `release.yml`
   with the same build and `Scripts/package-release.sh`
   (CLI tarball, repository and SwiftPM source, `cargo vendor`, third-party source, checksums) and a draft GitHub
   release. See `docs/release.md`.
