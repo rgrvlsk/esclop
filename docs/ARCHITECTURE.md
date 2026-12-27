@@ -186,7 +186,9 @@ holds the rest, in folders by feature:
   before anything reads the disk, and leaves every other path to `WatchPlan`. `FileSettle` waits until a file's size and modification date
   stop changing. `WatchedFolders` ties them to the model: files of one kind arriving within a
   second form a `Burst`, a burst above the kind's count is left alone with a notice, the rest
-  settle, are decided again and go to `AppModel.optimise` or `AppModel.runPipeline`. The model
+  settle, are decided again and go to `AppModel.optimise` or `AppModel.runPipeline`. A fresh
+  screenshot (its name, its folder, renamed into place, dated in the last minute, a whole PNG)
+  that comes alone starts at once and still counts in its burst. The model
   remembers what it wrote for three seconds (`wasJustWritten`), and the optimised mark covers the
   rest, so a result is never picked up again. `AppServices` refreshes the watcher when the
   lists, the pause, the pipelines folder or the mounted disks change. `FolderOverview` combines

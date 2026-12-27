@@ -7,6 +7,10 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
+### Changed
+
+- A new PNG screenshot in a watched folder is optimised almost at once, instead of after about two seconds.
+
 ### Fixed
 
 - Many files written to a subfolder of a watched folder, as an install, a build or an unzip does, no longer make L'Esclop stop responding.
