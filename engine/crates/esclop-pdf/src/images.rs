@@ -8,7 +8,7 @@
 //! 8-bit (or 16-bit, reduced to 8) gray, RGB or CMYK in a device, calibrated or ICC-based space,
 //! never for masks, colour-keyed images, indexed, separation, DeviceN or Lab images.
 
-use super::budget::Budget;
+use super::budget::{Budget, MAX_STREAM};
 use super::{deflate, mono};
 use crate::error::{Failure, Result};
 use crate::jpeg::JpegParts;
@@ -122,20 +122,18 @@ pub fn recompress(
     if filters.len() == 1 && filters[0] == b"JPXDecode" {
         return jpx_image(stream, w, h, space, plan, lossy_ok, budget);
     }
-    // Working set: the samples about five times over (decoded, resampled or filtered, encoded,
-    // and the encode decoded again and smoothed for the fidelity check).
     let comps_est = match space {
         Some(Space::Jpegable(n) | Space::Other(n)) => n.max(1),
         None => 4,
     };
-    let cost = (w as usize)
+    let samples = (w as usize)
         .checked_mul(h as usize)
         .and_then(|p| p.checked_mul(comps_est))
-        .and_then(|p| p.checked_mul(bpc.max(8) as usize / 8))
-        .and_then(|p| p.checked_mul(5))
-        .and_then(|p| p.checked_add(stream.content.len().checked_mul(2)?));
-    let Some(cost) = cost else { return Ok(None) };
-    let Some(_hold) = budget.hold(cost)? else { return Ok(None) };
+        .and_then(|p| p.checked_mul(bpc.max(8) as usize / 8));
+    // An image whose samples about five times over pass `MAX_STREAM` is left as stored, also where
+    // its path would allocate less.
+    let five = samples.and_then(|s| s.checked_mul(5)).and_then(|p| p.checked_add(stream.content.len().checked_mul(2)?));
+    let Some(samples) = samples.filter(|_| five.is_some_and(|n| n <= MAX_STREAM)) else { return Ok(None) };
     let scale = planned_scale(plan.dpi, plan.drawn_dpi);
 
     // JPEG in: re-encode when it is above the ceiling or needs downsampling, else optimise the
@@ -148,6 +146,22 @@ pub fn recompress(
         if parts.as_ref().and_then(|p| p.dimensions()) != Some((w, h)) {
             return Ok(None);
         }
+        let jpegable = matches!(space, Some(Space::Jpegable(_))) && lossy_ok && !has_decode_parms;
+        let est = parts.as_ref().and_then(|p| p.luma_qtable()).map(|t| jpeg::codec().estimate_quality(&t));
+        let above = plan.reencode_jpeg && est.is_some_and(|q| q > plan.jpeg_quality);
+        let lossy = jpegable && (above || scale < 1.0);
+        let coefficients = parts.as_ref().and_then(|p| p.coefficient_bytes()).unwrap_or(samples * 2);
+        // What decodes is what the frame has, whatever colour space the PDF gives it.
+        let comps = parts.as_ref().and_then(|p| p.components()).unwrap_or(0).max(comps_est);
+        let samples = w as usize * h as usize * comps;
+        let mut need = transcode_need(coefficients, original.len());
+        if lossy {
+            need = need
+                .max(coefficients + samples + original.len() + SLACK)
+                .max(lossy_need(w, h, comps, scale, plan) + original.len() * 3);
+        }
+        let mut hold = budget.hold(need);
+        budget.count(samples)?;
         let lossless = || -> Option<Vec<u8>> {
             // CoreGraphics draws a progressive transcode of a very large JPEG differently from the
             // baseline original (pdf.js large_jpeg_downscale, 40000 px wide: SSIM 0.855, while
@@ -156,37 +170,62 @@ pub fn recompress(
             jpeg::codec().transcode(original, &TranscodeOptions { progressive, markers: &[] }).ok()
         };
         let best: Option<Vec<u8>> = lossless().filter(|t| t.len() < original.len());
-        let jpegable = matches!(space, Some(Space::Jpegable(_))) && lossy_ok && !has_decode_parms;
-        let est = parts.and_then(|p| p.luma_qtable()).map(|t| jpeg::codec().estimate_quality(&t));
-        let above = plan.reencode_jpeg && est.is_some_and(|q| q > plan.jpeg_quality);
-        if jpegable && (above || scale < 1.0) {
-            let raw = jpeg::decode_samples(original, u64::from(w) * u64::from(h))?;
+        if lossy {
+            let decode = || jpeg::decode_samples(original, u64::from(w) * u64::from(h));
+            let mut raw = decode()?;
             if raw.width == w && raw.height == h && space == Some(Space::Jpegable(raw.layout.components())) {
                 let comps = raw.layout.components();
-                let Some(r) = view_ref(&raw.pixels, w, h, comps, plan)? else {
+                let Some(r) = view_ref(&raw.pixels, w, h, comps, plan) else {
                     return Ok(best.map(|b| (Stream::new(d.clone(), b), false)));
                 };
                 let checked = checked_scale(&raw.pixels, w, h, comps, scale, plan, &r)?;
-                let src = (checked < 1.0).then(|| raw.pixels.clone());
-                let (px, nw, nh) = resample(raw.pixels, w, h, comps, checked)?;
                 let limit = best.as_ref().map_or(original.len(), |b| b.len());
-                let mut chosen = encode_checked(&px, nw, nh, raw.layout, plan, &r, limit)?.map(|e| (e, nw, nh));
-                if let Some(src) = src
-                    && (chosen.is_none() || checked > scale)
-                {
-                    chosen = larger_scales(&src, w, h, raw.layout, plan, &r, checked, chosen, limit, above)?;
+                let small = resample(&raw.pixels, w, h, comps, checked)?;
+                let (px, nw, nh) = small.as_ref().map_or((&raw.pixels, w, h), |(px, nw, nh)| (px, *nw, *nh));
+                let mut chosen = encode_checked(px, nw, nh, raw.layout, plan, &r, limit, None)?.map(|e| (e, nw, nh));
+                drop(small);
+                if checked < 1.0 && (chosen.is_none() || checked > scale) {
+                    // Full size may come next, which allocates more. Without room for that now, give
+                    // up the pixels, wait, and decode them again.
+                    let need = lossy_need(w, h, comps, 1.0, plan) + original.len() * 4;
+                    if above && !hold.resize(need) {
+                        drop((raw, hold));
+                        hold = budget.hold(need);
+                        raw = decode()?;
+                    }
+                    let Some(r) = view_ref(&raw.pixels, w, h, comps, plan) else { return Ok(None) };
+                    chosen = larger_scales(&raw.pixels, w, h, raw.layout, plan, &r, checked, chosen, limit, above)?;
                 }
                 if let Some((enc, nw, nh)) = chosen {
                     return Ok(Some((with_jpeg(d, enc, nw, nh), true)));
                 }
             }
         }
+        drop(hold);
         return Ok(best.map(|b| (Stream::new(d.clone(), b), false)));
     }
 
     // Everything lopdf can decode (Flate, LZW, RunLength, ASCII filters, none).
     let decodable = filters.iter().all(|f| decodable_filter(f));
-    if bpc == 1 && (stencil || space == Some(Space::Jpegable(1))) {
+    let stored = stream.content.len();
+    let packed = (w as usize * comps_est * bpc as usize).div_ceil(8) * h as usize;
+    let mono = bpc == 1 && (stencil || space == Some(Space::Jpegable(1)));
+    let lossy = matches!(space, Some(Space::Jpegable(_))) && lossy_ok && bpc >= 8;
+    let eight_bit = w as usize * h as usize * comps_est;
+    let reserve = if mono {
+        mono_need(samples, plan, lossy_ok)
+    } else {
+        // Inflating doubles its buffer as it goes, and undoing predictors takes a copy; then the
+        // samples, the view, the filtered rows and their deflate.
+        let lossless =
+            (3 * packed).max((2 + usize::from(lossy) * 2) * packed.max(eight_bit)) + deflate::zlib_need(packed);
+        // Until it is known, the lossless candidate may be as large as the samples.
+        let jpeg = lossy_need(w, h, comps_est, 1.0, plan) + eight_bit * 2 + 2 * stored;
+        if lossy { lossless.max(jpeg) } else { lossless }
+    };
+    let mut hold = budget.hold(reserve + stored);
+    budget.count(samples)?;
+    if mono {
         return mono_image(doc, stream, &filters, decodable, w, h, plan, lossy_ok);
     }
     let Some(space) = space else { return Ok(None) };
@@ -208,7 +247,6 @@ pub fn recompress(
     let jpegable = matches!(space, Space::Jpegable(_)) && lossy_ok && (bpc == 8 || bpc == 16);
     let mut out_bpc = bpc;
     let (mut px, mut nw, mut nh) = (samples, w, h);
-    let mut reference = None;
     // The samples before downsampling, for `larger_scales`.
     let mut src = None;
     let mut checked = 1.0;
@@ -217,41 +255,44 @@ pub fn recompress(
             px = px.as_chunks::<2>().0.iter().map(|c| c[0]).collect();
             out_bpc = 8;
         }
-        reference = view_ref(&px, w, h, comps, plan)?;
-        checked = match &reference {
+        checked = match &view_ref(&px, w, h, comps, plan) {
             Some(r) => checked_scale(&px, w, h, comps, scale, plan, r)?,
             None => 1.0,
         };
-        if checked < 1.0 {
-            src = Some(px.clone());
+        if let Some((small, sw, sh)) = resample(&px, w, h, comps, checked)? {
+            src = Some(std::mem::replace(&mut px, small));
+            (nw, nh) = (sw, sh);
         }
-        (px, nw, nh) = resample(px, w, h, comps, checked)?;
     }
+    let reference = view_ref(src.as_ref().unwrap_or(&px), w, h, comps, plan);
     let out_row = (nw as usize * comps * out_bpc as usize).div_ceil(8);
     let bpp = (comps * out_bpc as usize).div_ceil(8).max(1);
-    let filtered = deflate::png_filter(&px, out_row, bpp);
+    // Not kept: the encoder needs the room.
+    let filtered = || deflate::png_filter(&px, out_row, bpp);
+    let best = |f: Vec<u8>| deflate::zlib(&f, if f.len() > 1 << 20 { 9 } else { 12 });
     let mut lossless = None;
     if jpegable {
         // JPEG must clearly beat lossless: flat graphics and text stay sharp. A fast deflate
         // settles most images; the strong one only runs when it could change the answer.
-        let quick = deflate::zlib(&filtered, 4);
-        let probe = encode_jpeg(&px, nw, nh, layout(comps), plan.jpeg_quality, false)?;
-        let strong = if probe.len() * 2 < quick.len() {
-            quick
-        } else {
-            deflate::zlib(&filtered, if filtered.len() > 1 << 20 { 9 } else { 12 })
-        };
+        let quick = deflate::zlib(&filtered(), 4);
+        // A probe of half `quick` or more, and no smaller than the original, is not used.
+        let useful = original_len.max(quick.len().div_ceil(2));
+        let probe = encode_jpeg(&px, nw, nh, layout(comps), plan.jpeg_quality, false, useful)?;
+        let probe_len = probe.as_ref().map_or(usize::MAX, |p| p.len());
+        let strong = if probe_len < quick.len().div_ceil(2) { quick } else { best(filtered()) };
         let limit = original_len.min(strong.len() * 3 / 4);
+        let encoding = lossy_need(w, h, comps, 1.0, plan) + strong.len() + 3 * limit.max(probe_len.min(useful));
+        hold.resize(encoding.min(reserve + stored));
         let mut chosen = match &reference {
-            Some(r) if probe.len() < limit => {
-                encode_checked(&px, nw, nh, layout(comps), plan, r, limit)?.map(|e| (e, nw, nh))
+            Some(r) if probe_len < limit => {
+                encode_checked(&px, nw, nh, layout(comps), plan, r, limit, probe)?.map(|e| (e, nw, nh))
             }
             _ => None,
         };
-        if let (Some(src), Some(r)) = (src.take(), &reference)
+        if let (Some(src), Some(r)) = (&src, &reference)
             && (chosen.is_none() || checked > scale)
         {
-            chosen = larger_scales(&src, w, h, layout(comps), plan, r, checked, chosen, limit, true)?;
+            chosen = larger_scales(src, w, h, layout(comps), plan, r, checked, chosen, limit, true)?;
         }
         if let Some((enc, nw, nh)) = chosen {
             return Ok(Some((with_jpeg(d, enc, nw, nh), true)));
@@ -259,7 +300,7 @@ pub fn recompress(
         lossless = Some(strong);
     }
     // Level 12 gains a few percent over 9 at a fraction of the speed: small images only.
-    let lossless = lossless.unwrap_or_else(|| deflate::zlib(&filtered, if filtered.len() > 1 << 20 { 9 } else { 12 }));
+    let lossless = lossless.unwrap_or_else(|| best(filtered()));
     // Lossless output changes size or depth only where lossy output was allowed.
     if lossless.len() < original_len && (jpegable || (nw == w && nh == h && out_bpc == bpc)) {
         let mut nd = d.clone();
@@ -300,7 +341,7 @@ fn jpx_image(
     }
     let scale = planned_scale(plan.dpi, plan.drawn_dpi);
     // Decode at the larger of the target and the 150 dpi view the fidelity check compares at.
-    let view = plan.drawn_dpi.filter(|d| *d > 0.0).map_or(1.0, |d| (VIEW_DPI / d).min(1.0));
+    let view = view_scale(plan);
     let need = scale.max(view);
     let target = (((w as f64 * need).ceil() as u32).max(1), ((h as f64 * need).ceil() as u32).max(1));
     let settings = hayro_jpeg2000::DecodeSettings { target_resolution: Some(target), ..Default::default() };
@@ -310,7 +351,11 @@ fn jpx_image(
         return Ok(None);
     }
     let cost = (iw as usize) * (ih as usize) * comps * 6 + stream.content.len() * 2;
-    let Some(_hold) = budget.hold(cost)? else { return Ok(None) };
+    if cost > MAX_STREAM {
+        return Ok(None);
+    }
+    let _hold = budget.hold(jpx_need(iw, ih, comps, stream.content.len()));
+    budget.count((iw as usize) * (ih as usize) * comps)?;
     let mut ctx = hayro_jpeg2000::DecoderContext::default();
     let Ok(decoded) = image.decode(&mut ctx) else { return Ok(None) };
     let px = decoded.data_u8();
@@ -320,11 +365,12 @@ fn jpx_image(
     // From here the decoded image stands in for the original: its own resolution as drawn.
     let local = ImagePlan { drawn_dpi: plan.drawn_dpi.map(|d| d * f64::from(iw) / f64::from(w)), ..*plan };
     let s = ((w as f64 * scale) / f64::from(iw)).min(1.0);
-    let Some(r) = view_ref(&px, iw, ih, comps, &local)? else { return Ok(None) };
+    let Some(r) = view_ref(&px, iw, ih, comps, &local) else { return Ok(None) };
     let s = checked_scale(&px, iw, ih, comps, s, &local, &r)?;
-    let (px, nw, nh) = resample(px, iw, ih, comps, s)?;
+    let small = resample(&px, iw, ih, comps, s)?;
+    let (px, nw, nh) = small.as_ref().map_or((&px, iw, ih), |(px, nw, nh)| (px, *nw, *nh));
     let layout = if comps == 1 { Layout::Gray } else { Layout::Rgb };
-    Ok(encode_checked(&px, nw, nh, layout, &local, &r, stream.content.len())?
+    Ok(encode_checked(px, nw, nh, layout, &local, &r, stream.content.len(), None)?
         .map(|enc| (with_jpeg(d, enc, nw, nh), true)))
 }
 
@@ -402,6 +448,54 @@ fn decodable_filter(f: &[u8]) -> bool {
     )
 }
 
+/// Row buffers and tables, whatever the size of the image.
+const SLACK: usize = 1 << 20;
+
+/// The most a lossless recoding of a JPEG allocates: its coefficients, and every scan mozjpeg
+/// tries, each in a buffer that doubles as it grows (up to 14 times the original in all).
+fn transcode_need(coefficients: usize, stored: usize) -> usize {
+    coefficients + stored * 15 + SLACK
+}
+
+/// The most judging and encoding a decoded image allocates when it is encoded at `scale` (at the
+/// view's when that is larger: see `checked_scale`): the samples, the downsampled ones, and the
+/// encoder's coefficients (two bytes a sample, before and after quantisation), which is more than
+/// comparing two views takes. The JPEGs come on top: each has a buffer of its size limit, and is
+/// then copied.
+fn lossy_need(w: u32, h: u32, comps: usize, scale: f64, plan: &ImagePlan) -> usize {
+    let s = scale.max(view_scale(plan));
+    let side = |n: u32, s: f64| (f64::from(n) * s).ceil() + 1.0;
+    let area = |s: f64| side(w, s) * side(h, s) * comps as f64;
+    let small = if s < 1.0 { area(s) } else { 0.0 };
+    let mcus = |n: u32| (side(n, s) / 16.0).ceil() * 16.0;
+    let encoder = mcus(w) * mcus(h) * comps as f64 * 4.0;
+    (area(1.0) + small + encoder) as usize + SLACK
+}
+
+fn mono_need(samples: usize, plan: &ImagePlan, lossy_ok: bool) -> usize {
+    // One byte a sample, and the packed forms; to downsample, a sum of four bytes a sample too.
+    let work = if mono_scale(plan, lossy_ok).is_some() { samples * 6 } else { samples * 7 / 4 };
+    work.max(samples + deflate::zlib_need(samples / 8)) + SLACK
+}
+
+fn jpx_need(w: u32, h: u32, comps: usize, stored: usize) -> usize {
+    // Measured: the decoder works in 32-bit samples, several at a time.
+    (w as usize) * (h as usize) * (10 + 12 * comps) + stored * 3 + SLACK
+}
+
+/// The scale a 1-bit image is downsampled by, if it is.
+fn mono_scale(plan: &ImagePlan, lossy_ok: bool) -> Option<f64> {
+    match (plan.dpi, plan.drawn_dpi) {
+        (Some(_), Some(drawn)) if lossy_ok && drawn > 300.0 * 1.05 => Some(300.0 / drawn),
+        _ => None,
+    }
+}
+
+/// The scale an image is seen at at `VIEW_DPI`: 1 when it is drawn at that or below it.
+fn view_scale(plan: &ImagePlan) -> f64 {
+    plan.drawn_dpi.filter(|d| *d > 0.0).map_or(1.0, |d| (VIEW_DPI / d).min(1.0))
+}
+
 /// 1-bit gray images and stencil masks: stored as the smaller of CCITT Group 4 and Flate, and
 /// where lossy output is allowed and a target resolution is set, downsampled to 300 dpi (what
 /// Ghostscript's `MonoImageResolution` of at least 300 did).
@@ -445,18 +539,19 @@ fn mono_image(
     } else {
         return Ok(None);
     };
-    let (px, nw, nh) = match (plan.dpi, plan.drawn_dpi) {
-        (Some(_), Some(drawn)) if lossy_ok && drawn > 300.0 * 1.05 => {
-            let scale = 300.0 / drawn;
+    let (px, nw, nh) = match mono_scale(plan, lossy_ok) {
+        Some(scale) => {
             let nw = ((w as f64 * scale).round() as u32).max(1);
             let nh = ((h as f64 * scale).round() as u32).max(1);
             (mono::downsample(&samples, w, h, nw, nh), nw, nh)
         }
-        _ => (samples, w, h),
+        None => (samples, w, h),
     };
     let g4 = mono::encode_g4(&px, nw, nh);
     let row = (nw as usize).div_ceil(8);
-    let flate = deflate::zlib(&deflate::png_filter(&mono::pack(&px, nw), row, 1), 12);
+    let packed = mono::pack(&px, nw);
+    drop(px);
+    let flate = deflate::zlib(&deflate::png_filter(&packed, row, 1), 12);
     let mut nd = d.clone();
     nd.set("Width", nw as i64);
     nd.set("Height", nh as i64);
@@ -498,23 +593,33 @@ fn with_jpeg(d: &Dictionary, data: Vec<u8>, w: u32, h: u32) -> Stream {
     Stream::new(nd, data)
 }
 
-fn encode_jpeg(px: &[u8], w: u32, h: u32, layout: Layout, quality: u8, chroma_full: bool) -> Result<Vec<u8>> {
+/// `None` when the JPEG is not under `limit` bytes.
+fn encode_jpeg(
+    px: &[u8],
+    w: u32,
+    h: u32,
+    layout: Layout,
+    quality: u8,
+    chroma_full: bool,
+    limit: usize,
+) -> Result<Option<Vec<u8>>> {
     jpeg::codec().encode(
         px,
         w,
         h,
         layout,
-        &EncodeOptions { quality, progressive: true, fast_scans: true, chroma_full, markers: &[] },
+        &EncodeOptions { quality, progressive: true, fast_scans: true, chroma_full, markers: &[], limit },
     )
 }
 
 /// The source image as a viewer shows it at `VIEW_DPI`: what every lossy step (downsampling,
 /// then JPEG) is judged against, so their losses add up in one score instead of passing one
 /// by one (pdf.js issue17289: each step alone scored 0.98, the page 0.970).
-struct ViewRef {
-    px: Vec<u8>,
-    w: u32,
-    h: u32,
+struct ViewRef<'a> {
+    source: &'a [u8],
+    /// The source's size, and the view's.
+    size: (u32, u32),
+    view: (u32, u32),
     comps: usize,
     smoothed: bool,
 }
@@ -523,38 +628,46 @@ struct ViewRef {
 /// drops. Drawn denser than the view, area-averaging to it is that filter; drawn at or below it,
 /// one [1 2 1] pass stands in for it (a noisy 150 dpi scan scored SSIM 0.873 on raw pixels,
 /// 0.981 after the pass, and 0.987 as CoreGraphics renders the page).
-fn view_ref(px: &[u8], w: u32, h: u32, comps: usize, plan: &ImagePlan) -> Result<Option<ViewRef>> {
-    let view = plan.drawn_dpi.filter(|d| *d > 0.0).map_or(1.0, |d| (VIEW_DPI / d).min(1.0));
-    if view >= 1.0 {
-        if !matches!(comps, 1 | 3 | 4) {
-            return Ok(None);
-        }
-        return Ok(Some(ViewRef { px: smooth(px, w as usize, h as usize, comps), w, h, comps, smoothed: true }));
-    }
-    let (vw, vh) = (((w as f64 * view).round() as u32).max(1), ((h as f64 * view).round() as u32).max(1));
-    Ok(view_resample(px, w, h, comps, vw, vh)?.map(|p| ViewRef { px: p, w: vw, h: vh, comps, smoothed: false }))
+fn view_ref<'a>(source: &'a [u8], w: u32, h: u32, comps: usize, plan: &ImagePlan) -> Option<ViewRef<'a>> {
+    let view = view_scale(plan);
+    let side = |n: u32| if view >= 1.0 { n } else { ((n as f64 * view).round() as u32).max(1) };
+    matches!(comps, 1 | 3 | 4).then(|| ViewRef {
+        source,
+        size: (w, h),
+        view: (side(w), side(h)),
+        comps,
+        smoothed: view >= 1.0,
+    })
 }
 
-impl ViewRef {
+impl ViewRef<'_> {
+    /// `px` (`w` x `h`) as a viewer shows it.
+    fn seen(&self, px: &[u8], (w, h): (u32, u32)) -> Result<Option<Vec<u8>>> {
+        let (vw, vh) = self.view;
+        let smoothed = |px: &[u8]| smooth(px, vw as usize, vh as usize, self.comps);
+        if self.smoothed && (w, h) == self.view {
+            return Ok(Some(smoothed(px)));
+        }
+        let seen = view_resample(px, w, h, self.comps, vw, vh)?;
+        Ok(if self.smoothed { seen.map(|p| smoothed(&p)) } else { seen })
+    }
+
     /// SSIM of `px` (`w` x `h`: the source downsampled, or its encode decoded) against the source,
-    /// both as a viewer shows them.
+    /// both as a viewer shows them. The source's view is made each time: kept, it would take room
+    /// the encoder needs.
     fn score(&self, px: &[u8], w: u32, h: u32) -> Result<f64> {
-        let seen = if (w, h) == (self.w, self.h) {
-            px.to_vec()
-        } else {
-            match view_resample(px, w, h, self.comps, self.w, self.h)? {
-                Some(p) => p,
-                None => return Ok(0.0),
-            }
+        let (Some(seen), Some(source)) = (self.seen(px, (w, h))?, self.seen(self.source, self.size)?) else {
+            return Ok(0.0);
         };
-        let seen = if self.smoothed { smooth(&seen, self.w as usize, self.h as usize, self.comps) } else { seen };
-        Ok(ssim(&self.px, &seen, self.w as usize, self.h as usize, self.comps))
+        Ok(ssim(&source, &seen, self.view.0 as usize, self.view.1 as usize, self.comps))
     }
 }
 
 /// The smallest JPEG of `px` under `limit` bytes that keeps the plan's SSIM against the source
 /// `r`: the ceiling quality, then without chroma subsampling, then 10, 20 and 40 points higher
-/// (at most 92). `None` when none does: the caller keeps a lossless form.
+/// (at most 92). `None` when none does: the caller keeps a lossless form. `first` is the encode at
+/// the ceiling quality, when the caller has it already.
+#[allow(clippy::too_many_arguments)]
 fn encode_checked(
     px: &[u8],
     w: u32,
@@ -563,14 +676,22 @@ fn encode_checked(
     plan: &ImagePlan,
     r: &ViewRef,
     limit: usize,
+    mut first: Option<Vec<u8>>,
 ) -> Result<Option<Vec<u8>>> {
     let q = plan.jpeg_quality;
     let up = |n: u8| q.saturating_add(n).min(92).max(q);
+    let mut tried = None;
     for (quality, full) in [(q, false), (q, true), (up(10), true), (up(20), true), (up(40), true)] {
-        let enc = encode_jpeg(px, w, h, layout, quality, full)?;
-        if enc.len() >= limit {
-            return Ok(None);
+        // Gray has no chroma, and the qualities meet at 92: the same encode again.
+        let rung = (quality, full && layout != Layout::Gray);
+        if tried.replace(rung) == Some(rung) {
+            continue;
         }
+        let enc = match first.take() {
+            Some(enc) => Some(enc),
+            None => encode_jpeg(px, w, h, layout, quality, full, limit)?,
+        };
+        let Some(enc) = enc.filter(|e| e.len() < limit) else { return Ok(None) };
         let back = jpeg::decode_samples(&enc, u64::from(w) * u64::from(h))?;
         if back.pixels.len() != px.len() {
             return Ok(None);
@@ -602,14 +723,15 @@ fn larger_scales(
     full: bool,
 ) -> Result<Option<(Vec<u8>, u32, u32)>> {
     let comps = layout.components();
-    let view = plan.drawn_dpi.filter(|d| *d > 0.0).map_or(1.0, |d| (VIEW_DPI / d).min(1.0));
+    let view = view_scale(plan);
     if chosen.is_none() && view > checked && view < 1.0 {
-        let (px, vw, vh) = resample(src.to_vec(), w, h, comps, view)?;
-        chosen = encode_checked(&px, vw, vh, layout, plan, r, limit)?.map(|e| (e, vw, vh));
+        let small = resample(src, w, h, comps, view)?;
+        let (px, vw, vh) = small.as_ref().map_or((src, w, h), |(px, vw, vh)| (px, *vw, *vh));
+        chosen = encode_checked(px, vw, vh, layout, plan, r, limit, None)?.map(|e| (e, vw, vh));
     }
     if full {
         let lim = chosen.as_ref().map_or(limit, |c| c.0.len());
-        if let Some(e) = encode_checked(src, w, h, layout, plan, r, lim)? {
+        if let Some(e) = encode_checked(src, w, h, layout, plan, r, lim, None)? {
             chosen = Some((e, w, h));
         }
     }
@@ -700,17 +822,14 @@ pub fn ssim(a: &[u8], b: &[u8], w: usize, h: usize, comps: usize) -> f64 {
 }
 
 /// Downsamples 8-bit interleaved samples by `scale` (< 1) with Catmull-Rom, like Ghostscript's
-/// bicubic downsampling. Returns the input when `scale` is 1.
-fn resample(px: Vec<u8>, w: u32, h: u32, comps: usize, scale: f64) -> Result<(Vec<u8>, u32, u32)> {
+/// bicubic downsampling. `None` when `scale` is 1: the input stands.
+fn resample(px: &[u8], w: u32, h: u32, comps: usize, scale: f64) -> Result<Option<(Vec<u8>, u32, u32)>> {
     if scale >= 1.0 {
-        return Ok((px, w, h));
+        return Ok(None);
     }
     let nw = ((w as f64 * scale).round() as u32).max(1);
     let nh = ((h as f64 * scale).round() as u32).max(1);
-    match resample_to(&px, w, h, comps, nw, nh)? {
-        Some(out) => Ok((out, nw, nh)),
-        None => Ok((px, w, h)),
-    }
+    Ok(resample_to(px, w, h, comps, nw, nh)?.map(|out| (out, nw, nh)))
 }
 
 /// `px` resized to `nw` x `nh` (Catmull-Rom); `None` for a pixel layout it does not handle.

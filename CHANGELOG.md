@@ -7,7 +7,13 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- Scanned PDFs are compressed several pages at a time, so they finish much sooner. The results are the same.
+
+### Fixed
+
+- Long colour scans, about 130 A4 pages or more at 300 dpi, are no longer refused for needing too much memory after most of the work is done.
 
 ## [0.2.3] - 2026-12-20
 

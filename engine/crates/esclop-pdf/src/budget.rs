@@ -7,9 +7,11 @@
 //!   that needs more is left exactly as stored.
 //! - **In flight**: the streams recompressed in parallel hold at most `MAX_IN_FLIGHT` bytes
 //!   between them (less for an input over 128 MB, down to 64 MB); a stream waits for room
-//!   before it decodes.
+//!   before it decodes. Each reserves the most its own path allocates (`held` measures that in
+//!   the tests); one that needs more than all of it runs alone.
 //! - **Decoded in total**: past `MAX_DECODED` (or 64 times the input) the operation is refused
-//!   (`unsupported`).
+//!   (`unsupported`). Every image counts what it declares before it is decoded, every other
+//!   stream what it decoded to.
 //! - **Written**: the output may not pass `max_output` (twice the input plus 64 MB): the writer
 //!   stops and the operation is refused (`unsupported`).
 //! - **Held**: the objects lopdf parses (object streams included; a stream's stored bytes are not
@@ -149,6 +151,22 @@ pub struct Hold<'a> {
     bytes: usize,
 }
 
+impl Hold<'_> {
+    /// Changes the hold to `bytes`: always when that is less, else if there is room now. It never
+    /// waits: two holders waiting for each other's bytes would wait forever.
+    pub fn resize(&mut self, bytes: usize) -> bool {
+        let mut used = self.budget.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let others = *used - self.bytes;
+        if bytes > self.bytes && others > 0 && others + bytes > self.budget.max_in_flight {
+            return false;
+        }
+        *used = others + bytes;
+        self.bytes = bytes;
+        self.budget.room.notify_all();
+        true
+    }
+}
+
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
         let mut used = self.budget.in_flight.lock().unwrap_or_else(|e| e.into_inner());
@@ -170,18 +188,32 @@ impl Budget {
         }
     }
 
+    /// One with a pool of `max_in_flight` bytes.
+    #[cfg(test)]
+    pub fn with_pool(max_in_flight: usize) -> Self {
+        Self { max_in_flight, ..Self::new(0) }
+    }
+
+    /// Bytes held now; `None` while that is changing.
+    #[cfg(test)]
+    pub fn in_flight(&self) -> Option<usize> {
+        self.in_flight.try_lock().ok().map(|n| *n)
+    }
+
+    /// Bytes counted so far.
+    #[cfg(test)]
+    pub fn decoded(&self) -> u64 {
+        self.decoded.load(Ordering::Relaxed)
+    }
+
     /// Whether the operation decoded more than `MAX_DECODED` (the one image error that stops
     /// the whole file; any other leaves that image as stored).
     pub fn exhausted(&self) -> bool {
         self.exhausted.load(Ordering::Relaxed)
     }
 
-    /// Room for decoding `bytes`: `Ok(None)` when one stream may not hold that much (leave it
-    /// as stored), an error when the operation has decoded too much in total.
-    pub fn hold(&self, bytes: usize) -> Result<Option<Hold<'_>>> {
-        if bytes > MAX_STREAM {
-            return Ok(None);
-        }
+    /// Counts `bytes` of decoded data: an error when the operation has decoded too much in total.
+    pub fn count(&self, bytes: usize) -> Result<()> {
         let total = self.decoded.fetch_add(bytes as u64, Ordering::Relaxed) + bytes as u64;
         if total > self.max_decoded {
             self.exhausted.store(true, Ordering::Relaxed);
@@ -190,12 +222,18 @@ impl Budget {
                 format!("decoding this PDF needs more than {} GB", self.max_decoded >> 30),
             ));
         }
+        Ok(())
+    }
+
+    /// Waits for room to allocate `bytes`; more than the pool has only while nothing else is held.
+    /// Never call it on a thread that holds something: it could wait for itself.
+    pub fn hold(&self, bytes: usize) -> Hold<'_> {
         let mut used = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
         while *used > 0 && *used + bytes > self.max_in_flight {
             used = self.room.wait(used).unwrap_or_else(|e| e.into_inner());
         }
         *used += bytes;
-        Ok(Some(Hold { budget: self, bytes }))
+        Hold { budget: self, bytes }
     }
 }
 
@@ -269,12 +307,43 @@ mod tests {
     #[test]
     fn limits() {
         let b = Budget::new(0);
-        assert!(b.hold(MAX_STREAM + 1).unwrap().is_none());
-        let a = b.hold(MAX_STREAM).unwrap().unwrap();
-        drop(a);
+        // Over the pool: only alone.
+        drop(b.hold(MAX_STREAM + 1));
+        assert_eq!(b.in_flight(), Some(0));
         let mut w = CappedWriter::new(Vec::new(), 4, Ctx::silent());
         assert!(w.write_all(b"abcd").is_ok());
         assert!(w.write_all(b"e").is_err());
+    }
+
+    #[test]
+    fn decoded_bytes_are_limited_whatever_is_held() {
+        let page = 2480 * 3508 * 3;
+        let b = Budget::new(0);
+        let fits = MAX_DECODED as usize / page;
+        for _ in 0..fits {
+            let _hold = b.hold(page * 7);
+            b.count(page).unwrap();
+        }
+        assert!(!b.exhausted());
+        assert!(b.count(page).is_err() && b.exhausted());
+        // An input large enough raises the limit to 64 times itself, no further.
+        let large = Budget::new(MAX_INPUT);
+        assert!(large.count(MAX_INPUT * 64).is_ok());
+        assert!(large.count(1).is_err() && large.exhausted());
+    }
+
+    #[test]
+    fn a_hold_grows_only_into_free_room() {
+        let b = Budget::new(0);
+        let mut a = b.hold(MAX_IN_FLIGHT / 2);
+        let c = b.hold(MAX_IN_FLIGHT / 4);
+        assert!(!a.resize(MAX_IN_FLIGHT));
+        assert_eq!(b.in_flight(), Some(MAX_IN_FLIGHT / 4 * 3));
+        assert!(a.resize(MAX_IN_FLIGHT / 4 * 3));
+        drop(c);
+        assert!(a.resize(MAX_STREAM));
+        drop(a);
+        assert_eq!(b.in_flight(), Some(0));
     }
 }
 

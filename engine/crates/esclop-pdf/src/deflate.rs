@@ -12,7 +12,14 @@ pub fn zlib(data: &[u8], level: i32) -> Vec<u8> {
     let mut out = vec![0u8; c.zlib_compress_bound(data.len())];
     let n = c.zlib_compress(data, &mut out).expect("bound is large enough");
     out.truncate(n);
+    out.shrink_to_fit();
     out
+}
+
+/// The most `zlib` allocates for `len` bytes: the output's bound, and libdeflate's tables (9 MB at
+/// level 12).
+pub fn zlib_need(len: usize) -> usize {
+    len + len / 1000 + (10 << 20)
 }
 
 /// Rows of `bytes_per_row`, each prefixed with its PNG filter type. `bpp` is bytes per pixel
