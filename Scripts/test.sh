@@ -7,6 +7,9 @@
 # the stacks of the test process and kills it (only it: `swift test` then prints the output it
 # was still holding and writes Swift Testing's event stream), names the tests that started and
 # never finished, and exits 124. CI sets it so a hang fails in minutes, with names and stacks.
+#
+# --skip-build (swift test's own flag) runs what `swift build --build-tests` already built, instead
+# of planning the build again. CI passes it after its build step.
 set -eu
 cd "$(dirname "$0")/.."
 # Engine tests run whatever Binaries/esclop-engine holds: refuse one older than its sources.
@@ -56,8 +59,12 @@ if [ -z "${CI:-}" ]; then
     trap '(trap "" HUP; sleep 15; sweep_suites; sleep 15; sweep_suites) > /dev/null 2>&1 &' EXIT
 fi
 # The MCP conformance test drives the real `esclop mcp serve` binary over stdio.
-swift build --product esclop >&2
+case " $* " in
+    *" --skip-build "*) ;;
+    *) swift build --product esclop >&2 ;;
+esac
 ESCLOP_TEST_BINARY="$(swift build --show-bin-path)/esclop"
+[ -x "$ESCLOP_TEST_BINARY" ] || { echo "test.sh: no $ESCLOP_TEST_BINARY; run \`swift build --build-tests\` before --skip-build" >&2; exit 1; }
 export ESCLOP_TEST_BINARY
 # The app's copy follows the system language; tests check the English base unless asked.
 ESCLOP_LANGUAGE="${ESCLOP_LANGUAGE:-en}"
