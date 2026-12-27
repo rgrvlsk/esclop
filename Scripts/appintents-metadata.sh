@@ -41,7 +41,8 @@ for m in "$OUT"/Intermediates.noindex/GeneratedModuleMaps/*.modulemap; do
 done
 
 process() { # module, output folder, [static metadata list]
-  local module=$1 out=$2 statics=${3:-} file others s n=0
+  local module=$1 out=$2 statics=${3:-} file others s n=0 failed=0
+  local pids=() files=()
   # The module's sources as the build compiled them, with the ones it generated (Bundle.module).
   { find "$ROOT/Sources/$module" -name '*.swift'
     find "$RELEASE/$module"-*.build/DerivedSources -name '*.swift' 2>/dev/null || true; } > "$TMP/$module.sources"
@@ -51,16 +52,24 @@ process() { # module, output folder, [static metadata list]
     n=$((n + 1))
     others=()
     while IFS= read -r s; do [ "$s" = "$file" ] || others+=("$s"); done < "$TMP/$module.sources"
+    # Each check reads the whole module on one core, so they run side by side.
     xcrun swift-frontend -typecheck -primary-file "$file" ${others[@]+"${others[@]}"} \
       -module-name "$module" -package-name esclop -parse-as-library -swift-version 5 \
       -enable-experimental-feature StrictConcurrency -target "$TARGET" -sdk "$SDK" -I "$PRODUCTS" \
       ${modulemaps[@]+"${modulemaps[@]}"} -plugin-path "$TOOLCHAIN/usr/lib/swift/host/plugins" \
       -plugin-path "$TOOLCHAIN/usr/local/lib/swift/host/plugins" \
       -const-gather-protocols-file "$TMP/protocols.json" \
-      -emit-const-values-path "$TMP/$module-$n.swiftconstvalues" > "$TMP/$module-$n.log" 2>&1 ||
-      { echo "appintents-metadata: the type check of $file failed:" >&2; grep -m 20 'error:' "$TMP/$module-$n.log" >&2; exit 1; }
+      -emit-const-values-path "$TMP/$module-$n.swiftconstvalues" > "$TMP/$module-$n.log" 2>&1 &
+    pids+=("$!"); files+=("$file")
     echo "$TMP/$module-$n.swiftconstvalues" >> "$TMP/$module.consts"
   done < "$TMP/$module.sources"
+  for ((n = 1; n <= ${#pids[@]}; n++)); do
+    wait "${pids[n - 1]}" && continue
+    echo "appintents-metadata: the type check of ${files[n - 1]} failed:" >&2
+    grep -m 20 'error:' "$TMP/$module-$n.log" >&2 || tail -20 "$TMP/$module-$n.log" >&2
+    failed=1
+  done
+  [ "$failed" = 0 ] || exit 1
   [ -s "$TMP/$module.consts" ] || { echo "appintents-metadata: no source files for $module" >&2; exit 1; }
   mkdir -p "$out"
   "$PROCESSOR" --output "$out" --toolchain-dir "$TOOLCHAIN" --module-name "$module" --sdk-root "$SDK" \
