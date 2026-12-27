@@ -8,6 +8,7 @@
 // moves or goes away all restart it.
 
 import AppKit
+import CoreServices
 import EsclopCore
 import EsclopIPC
 import EsclopPipelines
@@ -58,7 +59,7 @@ public final class WatchedFolders {
 
     @ObservationIgnored let model: AppModel
     @ObservationIgnored let pipelines: () -> [Pipeline]
-    @ObservationIgnored private var watcher: FolderWatcher?
+    @ObservationIgnored private(set) var watcher: FolderWatcher?
     @ObservationIgnored private var bursts: [BurstKey: [URL]] = [:]
     @ObservationIgnored private var burstTasks: [BurstKey: Task<Void, Never>] = [:]
     /// The files a "too many" notice left alone, by folder and kind: a newer notice for the same
@@ -101,6 +102,10 @@ public final class WatchedFolders {
     /// L'Esclop out of stays out (no reads, no new question) until `retryDenied`: the folder
     /// lists changed, or the app starts again.
     public func refresh(retryDenied: Bool = false) {
+        refresh(retryDenied: retryDenied, since: nil)
+    }
+
+    private func refresh(retryDenied: Bool, since: FSEventStreamEventId?) {
         if retryDenied { denied.removeAll() }
         targets = WatchPlan.targets(settings: model.settings, pipelines: pipelines())
         statuses = Dictionary(targets.map { target in
@@ -125,14 +130,14 @@ public final class WatchedFolders {
         // Watching until FSEvents says otherwise: the stream is made off the main thread, as
         // macOS may first ask the person for access (`FolderWatcher.maker`).
         isWatching = true
-        watcher.start(folders) { [weak self] started in
+        watcher.start(folders, since: since) { [weak self, weak watcher] started in
             guard let self else { return }
             if started {
-                // A root can move or appear before FSEvents starts watching it. Recheck
-                // presence without restarting the stream and losing its pending file events.
-                for folder in folders {
-                    let presence = FolderStatus.presence(folder)
-                    if statuses[folder] != presence { statuses[folder] = presence }
+                // A folder that moved or appeared while the stream was being made: FSEvents may
+                // hold the other state, and then never reports the way back. Make the stream
+                // again, from the same event id so that no file in between is missed.
+                if let watcher, folders.contains(where: { self.statuses[$0] != FolderStatus.presence($0) }) {
+                    return refresh(retryDenied: false, since: watcher.since)
                 }
             } else {
                 isWatching = false
