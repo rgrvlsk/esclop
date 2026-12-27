@@ -21,7 +21,7 @@ VENV="${ESCLOP_SCRATCH_PATH:-$ROOT/.build}/s3-test-moto-$MOTO_VERSION"
 
 # It must run, not only exist: a build directory restored from a cache may name a Python that the
 # machine no longer has.
-installed() { [ -x "$VENV/bin/moto_server" ] && "$VENV/bin/python" -c 'import moto' 2>/dev/null; }
+installed() { "$VENV/bin/moto_server" --help > /dev/null 2>&1; }
 
 install() {
   installed && return 0
