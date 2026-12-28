@@ -683,6 +683,11 @@ impl ViewRef<'_> {
 /// view does: a draft lost up to 1.23 times as much over 1,100 encodes of varied content.
 const FAR: f64 = 1.4;
 
+/// The same for the rung before, for a draft to be worth making: scored, it costs about half a
+/// real encode. Over 2,900 drafts of 11 scans, 22 % ruled their rung out after a smaller miss, and
+/// 92 % after a larger one.
+const DRAFT_AFTER: f64 = 2.0;
+
 /// The smallest JPEG of `px` under `limit` bytes that keeps the plan's SSIM against the source
 /// `r`: the ceiling quality, then without chroma subsampling, then 10, 20 and 40 points higher
 /// (at most 92). `None` when none does: the caller keeps a lossless form. `first` is the encode at
@@ -704,7 +709,7 @@ fn encode_checked(
         let back = jpeg::decode_samples(jpg, u64::from(w) * u64::from(h))?;
         if back.pixels.len() != px.len() { Ok(None) } else { r.score(&back.pixels, w, h).map(Some) }
     };
-    let is_far = |score: f64| 1.0 - score > FAR * (1.0 - plan.min_ssim);
+    let missed_by = |score: f64, times: f64| 1.0 - score > times * (1.0 - plan.min_ssim);
     let (mut tried, mut far) = (None, false);
     for (quality, full) in [(q, false), (q, true), (up(10), true), (up(20), true), (up(40), true)] {
         // Gray has no chroma, and the qualities meet at 92: the same encode again.
@@ -717,7 +722,7 @@ fn encode_checked(
         // settles nothing: the real encode may end the search.
         if far
             && let Some(draft) = encode_jpeg(px, w, h, layout, quality, full, limit, false)?
-            && score(&draft)?.is_some_and(is_far)
+            && score(&draft)?.is_some_and(|s| missed_by(s, FAR))
         {
             continue;
         }
@@ -730,7 +735,7 @@ fn encode_checked(
         if score >= plan.min_ssim {
             return Ok(Some(enc));
         }
-        far = is_far(score);
+        far = missed_by(score, DRAFT_AFTER);
     }
     Ok(None)
 }
