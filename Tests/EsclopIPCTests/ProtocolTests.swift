@@ -152,7 +152,9 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
         for source in job.request.sources {
             switch speed {
             case .fast: break
-            case .slowCancellable: try await Task.sleep(nanoseconds: 5_000_000_000)
+            case .slowCancellable:
+                events(.progress(OptimisationProgress(requestID: job.id, source: source, fraction: 0)))
+                try await Task.sleep(for: .seconds(3600))
             case .slowStubborn:
                 // Like a crashed app: it said it started, then no cancellation and no reply.
                 events(.progress(OptimisationProgress(requestID: job.id, source: source, fraction: 0)))
@@ -249,7 +251,9 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
         #expect(try await client.recentResults(limit: 1).count == 1)
     }
 
-    @Test func stopReachesTheApp() async throws {
+    /// The job would run for an hour, so only the stop can end it. No clock check: a CI runner stood
+    /// still for longer than the job once took, and it finished before the stop was sent.
+    @Test(.timeLimit(.minutes(2))) func stopReachesTheApp() async throws {
         let ports = ports()
         let handler = FakeHandler(speed: .slowCancellable)
         let server = AppServer(handler: handler, ports: ports)
@@ -257,13 +261,15 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
         defer { server.stop() }
         let client = AppClient(ports: ports)
         let job = OptimisationJob(request: OptimisationRequest(sources: [URL(fileURLWithPath: "/tmp/slow.png")], origin: .cli), operation: .optimise)
-        let started = Date()
-        let task = Task { try await client.perform(job) }
-        try await Task.sleep(nanoseconds: 300_000_000)
+        let (working, signal) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            defer { signal.finish() }
+            return try await client.perform(job) { _ in signal.yield() }
+        }
+        for await _ in working { break }
         try client.stop([job.id])
         let report = try await task.value
-        #expect(Date().timeIntervalSince(started) < 4, "the job's task was cancelled")
-        #expect(report.results.isEmpty)
+        #expect(report.results.isEmpty, "the job's task was cancelled")
         try await Task.sleep(nanoseconds: 200_000_000)
         #expect(handler.lock.withLock { handler.stopped } == [job.id])
     }
