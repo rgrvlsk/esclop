@@ -276,7 +276,8 @@ public enum PathInput {
 
     /// Expands folders into the media files inside them. Files pass through even when missing, so
     /// the job reports them; `extensions` (lowercase, no dot) filters what folders contribute. A
-    /// link given by name goes through `resolvingLink`.
+    /// folder's TypeScript is not its video (`MediaKind.isSourceText`), whatever `extensions` says.
+    /// A link given by name goes through `resolvingLink`.
     /// ponytail: links inside a folder are still skipped, as before; follow them if asked.
     public static func expand(_ urls: [URL], recursive: Bool, extensions: Set<String> = []) -> [URL] {
         var out: [URL] = []
@@ -298,6 +299,7 @@ public enum PathInput {
                 let ext = file.pathExtension.lowercased()
                 if !extensions.isEmpty, !extensions.contains(ext) { continue }
                 if extensions.isEmpty, MediaKind.of(file) == nil { continue }
+                if MediaKind.isSourceText(file) { continue }
                 found.append(file.standardizedFileURL)
             }
             out.append(contentsOf: found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending })

@@ -12,6 +12,7 @@
 import AVFoundation
 import EsclopCore
 import EsclopIPC
+import EsclopOptimisers
 import Foundation
 
 /// What an estimate is for: the choice plus the Size tab's changes.
@@ -147,6 +148,7 @@ public actor SizeEstimator {
     }
 
     private let executor: JobExecutor
+    private let engine: EsclopEngine?
     private let scratch: URL
     private var cache: [Key: Int] = [:]
     private var running: [Key: Task<Int?, Never>] = [:]
@@ -158,6 +160,10 @@ public actor SizeEstimator {
     static let realEncodeLimit = 25_000_000
 
     public init(executor: JobExecutor, scratch: URL = Paths.temporary.appendingPathComponent("estimates", isDirectory: true)) {
+        var executor = executor
+        let engine = executor.engine as? EsclopEngine
+        if let engine { executor.engine = engine.keepingOutputs() }
+        self.engine = engine
         self.executor = executor
         self.scratch = scratch
     }
@@ -183,9 +189,10 @@ public actor SizeEstimator {
         return value
     }
 
-    /// Stops the work started for `original` (the popover closed).
+    /// Stops the work started for `original` and deletes the files kept (the popover closed).
     public func cancel(_ original: URL) {
         for (key, task) in running where key.path == original.standardizedFileURL.path { task.cancel() }
+        engine?.dropKeptOutputs()
     }
 
     private func key(_ original: URL, origin: RequestOrigin, request: EstimateRequest) -> Key? {
@@ -224,7 +231,8 @@ public actor SizeEstimator {
         return read
     }
 
-    /// Runs the engine for real into a scratch folder, then throws the output away.
+    /// Runs the engine for real into a scratch folder, then throws the output away. The engine
+    /// keeps its own copy until the popover closes, for the job of the choice that is clicked.
     private func encode(_ original: URL, key: Key) async -> Int? {
         await acquire()
         defer { release() }

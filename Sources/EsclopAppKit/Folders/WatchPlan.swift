@@ -234,16 +234,17 @@ public enum WatchPlan {
     }
 
     /// What a file gets, from cheap facts about it. `size`, `isMarked`, `restored`
-    /// (`RestoredMark`) and `ignored` (the folder's ignore file matches it) are read by the caller.
+    /// (`RestoredMark`), `ignored` (the folder's ignore file matches it) and `isSourceText`
+    /// (`MediaKind.isSourceText`: TypeScript, not a video) are read by the caller.
     public static func decide(
-        _ file: URL, targets: [WatchTarget], size: Int, isMarked: Bool, restored: Bool = false, justWritten: Bool, ignored: Bool = false,
+        _ file: URL, targets: [WatchTarget], size: Int, isMarked: Bool, restored: Bool = false, justWritten: Bool, ignored: Bool = false, isSourceText: Bool = false,
         limits: (MediaKind) -> (min: Int, max: Int)
     ) -> WatchDecision {
         let name = file.lastPathComponent
         if name.hasPrefix(".") || name.hasPrefix("~$") || name.hasSuffix(".download") || name.hasSuffix(".crdownload") || name.hasSuffix(".part") {
             return .skip(.hidden)
         }
-        guard let kind = MediaKind.of(file) else { return .skip(.unsupported) }
+        guard let kind = MediaKind.of(file), !isSourceText else { return .skip(.unsupported) }
         let path = file.standardizedFileURL.resolvingSymlinksInPath()
         if path.path.hasPrefix(Paths.backups.standardizedFileURL.resolvingSymlinksInPath().path + "/") { return .skip(.insideBackups) }
         // Only files directly in a watched folder, as Clop does: subfolders are often where
