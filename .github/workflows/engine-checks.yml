@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  RUST_TOOLCHAIN: "1.99"
+  RUST_TOOLCHAIN: "1.99.1"
   # Pinned: a new nightly each day would change the cache key and rebuild every dependency.
   FUZZ_TOOLCHAIN: "nightly-2026-12-26"
   MACOSX_DEPLOYMENT_TARGET: "14.0"
@@ -49,7 +49,7 @@ jobs:
           path: |
             Binaries/.cache/libaom
             Binaries/.cache/dl/libaom-*.tar.gz
-          key: libaom-${{ runner.os }}-${{ runner.arch }}-${{ steps.aom.outputs.sha256 }}-${{ hashFiles('Scripts/build-libaom.sh') }}-host
+          key: libaom-${{ runner.os }}-${{ runner.arch }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.aom.outputs.sha256 }}-${{ hashFiles('Scripts/build-libaom.sh') }}-host
       - name: libaom from pinned source (host)
         run: Scripts/build-libaom.sh --github-env >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
