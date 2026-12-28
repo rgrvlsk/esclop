@@ -68,6 +68,8 @@ public final class WatchedFolders {
     /// Files picked up and not finished yet, held until their job is done: one file runs once,
     /// however many events it brings while it settles and is optimised.
     @ObservationIgnored private(set) var inFlight = Set<String>()
+    /// When the start now under way began, or the first of those it replaced; nil once a stream runs.
+    @ObservationIgnored private var startingSince: Date?
     /// Folders macOS kept L'Esclop out of.
     @ObservationIgnored private(set) var denied = Set<URL>()
     /// How long files of one kind gather into a burst.
@@ -119,8 +121,11 @@ public final class WatchedFolders {
         defer { model.watchedFolderCount = watchedCount }
         guard !model.paused, !folders.isEmpty else {
             isWatching = false
+            startingSince = nil
             return
         }
+        let began = startingSince ?? Date()
+        startingSince = began
         let watcher = watcher ?? FolderWatcher(rootChanged: { [weak self] in
             Task { @MainActor in self?.refresh() }
         }) { [weak self] files, renamed in
@@ -132,23 +137,41 @@ public final class WatchedFolders {
         isWatching = true
         watcher.start(folders, since: since) { [weak self, weak watcher] started in
             guard let self else { return }
+            var landed: [URL] = []
             if started {
                 // A folder that moved or appeared while the stream was being made: FSEvents may
                 // hold the other state, and then never reports the way back. Make the stream
-                // again, from the same event id so that no file in between is missed.
+                // again, from the same event id.
                 if let watcher, folders.contains(where: { self.statuses[$0] != FolderStatus.presence($0) }) {
                     return refresh(retryDenied: false, since: watcher.since)
                 }
+                landed = folders.flatMap { Self.landed(in: $0, since: began) }
             } else {
                 isWatching = false
                 for (folder, status) in statuses where status == .watching { statuses[folder] = .notWatching }
             }
+            startingSince = nil
             model.watchedFolderCount = watchedCount
+            received(landed)
+        }
+    }
+
+    /// The files added to `folder` since `date`. FSEvents loses some that land before its stream
+    /// runs: on a busy disk the replay from an event id ends before them and the live events begin
+    /// after them. The folder is listed only when its own date says that something landed, because
+    /// reading inside it can make macOS ask for access.
+    nonisolated static func landed(in folder: URL, since date: Date) -> [URL] {
+        guard let changed = (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.modificationDate] as? Date, changed >= date else { return [] }
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.addedToDirectoryDateKey, .isRegularFileKey])) ?? []
+        return files.filter { file in
+            guard let values = try? file.resourceValues(forKeys: [.addedToDirectoryDateKey, .isRegularFileKey]), values.isRegularFile == true else { return false }
+            return values.addedToDirectoryDate.map { $0 >= date } ?? false
         }
     }
 
     public func stop() {
         watcher?.stop()
+        startingSince = nil
         isWatching = false
         model.watchedFolderCount = 0
     }

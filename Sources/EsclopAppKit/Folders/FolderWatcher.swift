@@ -45,14 +45,15 @@ final class FolderWatcher: @unchecked Sendable {
     /// Watches `folders`, replacing any earlier stream, and tells `started` on the main actor
     /// whether FSEvents took them: false for a path too long, for one, and then nothing is
     /// watched. A folder that is not there yet can be in the list: its creation is a root change.
-    /// The stream reports from this call on, so what lands while it is being made is not missed.
+    /// The stream reports from this call on, but on a busy disk FSEvents can lose what lands before
+    /// the stream runs: `WatchedFolders.landed` looks for those files.
     /// A start that a later start or `stop` replaces never calls `started`.
     /// The folders come with symlinks resolved (`WatchPlan.canonical`): FSEvents names a file by
     /// its real folder, and unless `everyChange` is on, files in its subfolders are dropped.
     /// `since` reports from an earlier start's `since` instead, for a start that replaces it.
     // ponytail: streams are made one at a time, so a start waits behind one macOS is still asking
-    // about, and it reports from its own call: files that landed between the two are missed.
-    // Carry the older event id, but not across a pause, if that is ever seen.
+    // about. The other two users (the pipelines folder, the Originals window) can miss a change made
+    // before their stream runs; look again when it has started if that is ever seen.
     @MainActor
     func start(_ folders: [URL], since earlier: FSEventStreamEventId? = nil, started: @escaping @MainActor @Sendable (Bool) -> Void = { _ in }) {
         stop()

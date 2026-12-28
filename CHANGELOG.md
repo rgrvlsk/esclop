@@ -18,6 +18,7 @@ into the body of its GitHub release.
 - Originals opens several times faster when L'Esclop keeps thousands of originals, and its list keeps up while a batch runs.
 - Optimising a folder no longer takes its TypeScript files (`.ts`, `.mts`) for videos, or `go.mod` for audio: each one failed with an error. Watched folders leave them alone too. Real `.ts` and `.mts` videos are still picked up, and a file named by hand is always tried.
 - A watched folder that is renamed or unmounted while L'Esclop starts watching it, and then comes back, is watched again at once instead of staying "missing".
+- A file that lands in a watched folder while L'Esclop starts watching it, for example as the app opens, is no longer missed when the disk is busy.
 
 ## [0.2.3] - 2026-12-20
 
