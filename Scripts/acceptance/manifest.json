@@ -1,0 +1,861 @@
+[
+ {
+  "id": "photo-01",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/8/8c/Aandenken_aan_bruiloftsfeesten_in_de_wijk_Engstegen_01.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC0",
+  "source": "Wikimedia Commons, File:Aandenken aan bruiloftsfeesten in de wijk Engstegen 01.jpg",
+  "camera": "Galaxy S24",
+  "sha256": "e0e48b049e98119246a228c9c3e693eaec9d752d3788e2033df26e0ad0ab105a"
+ },
+ {
+  "id": "photo-02",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/a/af/Aandenken_aan_bruiloftsfeesten_in_de_wijk_Engstegen_02.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC0",
+  "source": "Wikimedia Commons, File:Aandenken aan bruiloftsfeesten in de wijk Engstegen 02.jpg",
+  "camera": "Galaxy S24",
+  "sha256": "f7310a3e582a2d5c59c6c63dfbce6b902cc2c8fb8f1091b3dcd51b21cfc6d063"
+ },
+ {
+  "id": "photo-03",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/7/7d/1990_Dover-Miami_Hydraulic_Elevator_-_car_operating_panel.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC0",
+  "source": "Wikimedia Commons, File:1990 Dover-Miami Hydraulic Elevator - car operating panel.jpg",
+  "camera": "iPhone 12",
+  "sha256": "8f5602e9ad51d211337a54ebe1bdbd7f8e6a4113d3e1933fd581ca3cb2f96528"
+ },
+ {
+  "id": "photo-06",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/4/4a/A_home_near_Celina%2C_Texas_mostly_leveled_at_high-end_EF3_intensity.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "Public domain",
+  "source": "Wikimedia Commons, File:A home near Celina, Texas mostly leveled at high-end EF3 intensity.jpg",
+  "camera": "iPhone 15",
+  "sha256": "4ab3e3d82b8012859edea3da8f6ccada26959620924b2d7c3a60ff8c1cfd2756"
+ },
+ {
+  "id": "photo-04",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/f/f5/Athens_GA_Downtown_Street_Sign_Map_1.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC0",
+  "source": "Wikimedia Commons, File:Athens GA Downtown Street Sign Map 1.jpg",
+  "camera": "iPhone 13 Pro",
+  "sha256": "de00fa74f242fb9ace9e2969bfaf32302e7481770919226ff0ac1debecd29313"
+ },
+ {
+  "id": "photo-05",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/4/45/Athens_Greenway_Path_Marker_1.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC0",
+  "source": "Wikimedia Commons, File:Athens Greenway Path Marker 1.jpg",
+  "camera": "iPhone 13 Pro",
+  "sha256": "2ffda06fb9301c7872283942163a9f31224771c1eb3c1095daac93a84cf0cd8d"
+ },
+ {
+  "id": "photo-07",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/5/53/Barda_con_Totoro.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC0",
+  "source": "Wikimedia Commons, File:Barda con Totoro.jpg",
+  "camera": "iPhone 15",
+  "sha256": "057fa4e6b95576b3ba790a790362dd29e09bc7a0aaffd6ee8dcc60434391c3fc"
+ },
+ {
+  "id": "photo-08",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/b/be/Cielo_no_soy_intensa._Soy_puro_fuego.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC0",
+  "source": "Wikimedia Commons, File:Cielo no soy intensa. Soy puro fuego.jpg",
+  "camera": "iPhone 15",
+  "sha256": "7830052ba8cf58ad8f36c435ba26a05b1d7c0a22167e5e69c458ed0ae1f2b03e"
+ },
+ {
+  "id": "photo-09",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/2/2a/Corporate_Office_Towers%2C_Pavilion_Damansara_Heights_%2823.10.12%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC0",
+  "source": "Wikimedia Commons, File:Corporate Office Towers, Pavilion Damansara Heights (23.10.12).jpg",
+  "camera": "iPhone 15",
+  "sha256": "2ad181554de7b6bacd2d28e22319e62e2b771577c2e36cead93b9ad188a2bd1c"
+ },
+ {
+  "id": "photo-10",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/9/92/2024_Eclipse_Shadows.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC0",
+  "source": "Wikimedia Commons, File:2024 Eclipse Shadows.jpg",
+  "camera": "iPhone 15 Pro",
+  "sha256": "324e827608ea31d72cd8fd980a281827d6f77698876a158c5f3c4a3fc4c777f7"
+ },
+ {
+  "id": "photo-11",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/4/4e/Approbation_noms_rues_1913.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "Public domain",
+  "source": "Wikimedia Commons, File:Approbation noms rues 1913.jpg",
+  "camera": "FP4",
+  "sha256": "ffabd3f764dfa80407241186106b25c62700807bff7a670570e17025baf58112"
+ },
+ {
+  "id": "photo-12",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/c/ce/2021_%E2%80%94_Dritte_Julireise_Mateus2019_Batch_%28121%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC BY-SA 3.0",
+  "source": "Wikimedia Commons, File:2021 — Dritte Julireise Mateus2019 Batch (121).jpg",
+  "camera": "VOG-L29",
+  "sha256": "3fb366542d8482b500ec58e0744af53662d8fd2cef6d434dddeb2aa8c1f73da5"
+ },
+ {
+  "id": "photo-13",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/0/01/122_mm_armata_forteczna_PM_MWB_09.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC BY-SA 4.0",
+  "source": "Wikimedia Commons, File:122 mm armata forteczna PM MWB 09.jpg",
+  "camera": "SM-G998B",
+  "sha256": "97a2f2b4516bafd3a60bfafc1fb36e1f3cbce91c190f3439e8ad8fa698211a44"
+ },
+ {
+  "id": "photo-14",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/f/f8/20260416131657_Placa_erva-mate_na_pia.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "licence": "CC BY-SA 4.0",
+  "source": "Wikimedia Commons, File:20260416131657 Placa erva-mate na pia.jpg",
+  "camera": "Galaxy S24",
+  "sha256": "3cbdb38fbca605ba9bae142e5923f8585979dcca6509b988039d635ee4928426"
+ },
+ {
+  "id": "photo-61",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/dsc-1788/DSC_1788.JPG",
+  "licence": "Public domain mark",
+  "source": "archive.org, dsc-1788/DSC_1788.JPG",
+  "camera": "",
+  "sha256": "640606575b3da2b7d7a62198b50c909ca4c0706c153c5aa0c83cc9557a1efc00"
+ },
+ {
+  "id": "photo-62",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/dsc-2125/DSC_2125.JPG",
+  "licence": "Public domain mark",
+  "source": "archive.org, dsc-2125/DSC_2125.JPG",
+  "camera": "",
+  "sha256": "f663dc13adfc0a9aceeba9bb0d5159d38328fa27da072debd22c8894c650bd9d"
+ },
+ {
+  "id": "photo-63",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/dsc-2864/DSC_2864.JPG",
+  "licence": "Public domain mark",
+  "source": "archive.org, dsc-2864/DSC_2864.JPG",
+  "camera": "",
+  "sha256": "7d505311ace88873731c9a8493c9e115f569b51625581c47eb906d85733cf818"
+ },
+ {
+  "id": "photo-64",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/dsc-3122/DSC_3122.JPG",
+  "licence": "Public domain mark",
+  "source": "archive.org, dsc-3122/DSC_3122.JPG",
+  "camera": "",
+  "sha256": "376e2988de0d8b0490d63b3b98b366a4023466950a5d151d9e4acc35a434f060"
+ },
+ {
+  "id": "photo-65",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/dsc-3344/DSC_3344.JPG",
+  "licence": "Public domain mark",
+  "source": "archive.org, dsc-3344/DSC_3344.JPG",
+  "camera": "",
+  "sha256": "8e3574bd9c4952dfc1f3b50c1fe1c9b6adcd201c0d751c04494acd113e7b1fa3"
+ },
+ {
+  "id": "photo-66",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/ruinas-bajo-el-arbol-fotografia-por-pedro-esparza./IMG20250830101426.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, ruinas-bajo-el-arbol-fotografia-por-pedro-esparza./IMG20250830101426.jpg",
+  "camera": "",
+  "sha256": "c27289110ad111ba4fc6bcff3b5dda60fc4b92a43298603c90d1d16fcff03978"
+ },
+ {
+  "id": "photo-67",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/img-20260206-121352-023/IMG_20260206_120931_979.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, img-20260206-121352-023/IMG_20260206_120931_979.jpg",
+  "camera": "",
+  "sha256": "535c26e98c359b6ff95ffe49bdfe33604c31dddc13f31c168e3ebcd097d8fcd5"
+ },
+ {
+  "id": "photo-68",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/img-20260206-121352-023/IMG_20260206_120934_750.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, img-20260206-121352-023/IMG_20260206_120934_750.jpg",
+  "camera": "",
+  "sha256": "cc8cfe89d1566b23a0239baf287ac5b217cf4bbd0d52894daa4f0cc0c8858d69"
+ },
+ {
+  "id": "photo-69",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/img-20260206-121352-023/IMG_20260206_120938_252.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, img-20260206-121352-023/IMG_20260206_120938_252.jpg",
+  "camera": "",
+  "sha256": "161ee31e2b234579b4b7d398f12cafebd7c69a2a8778b139c5fa61e4bcee2b0b"
+ },
+ {
+  "id": "photo-70",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/galaxy-a-10-s-and-a-30-s-2019-1-2/Galaxy%20A10S%20and%20A30S%202019%201-2.jpg",
+  "licence": "CC0",
+  "source": "archive.org, galaxy-a-10-s-and-a-30-s-2019-1-2/Galaxy A10S and A30S 2019 1-2.jpg",
+  "camera": "",
+  "sha256": "d01f6ad3fba1d88df786bdd1c0a12270adf9715b3e8527fc9524b1e9f22b32e0"
+ },
+ {
+  "id": "photo-71",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/galaxy-s-7-s-7-edge-2016-4-5/Galaxy%20S7%20%26%20S7%20Edge%202016%201-5.jpg",
+  "licence": "CC0",
+  "source": "archive.org, galaxy-s-7-s-7-edge-2016-4-5/Galaxy S7 & S7 Edge 2016 1-5.jpg",
+  "camera": "",
+  "sha256": "ff3cc724f5bc184e06df8e31046aafcfff0b2ee1d9dcf3929b20f126d318d541"
+ },
+ {
+  "id": "photo-72",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/samsung-galaxy-a-7-a-9-2018-2-2/Samsung%20Galaxy%20A7%20%26%20A9%202018%201-2.jpg",
+  "licence": "CC0",
+  "source": "archive.org, samsung-galaxy-a-7-a-9-2018-2-2/Samsung Galaxy A7 & A9 2018 1-2.jpg",
+  "camera": "",
+  "sha256": "3cc0e6a94450ff7dd30913b389bf613de597c3fdb57366945448068104ae5bd4"
+ },
+ {
+  "id": "photo-73",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/samsung-galaxy-alpha-2014-1-2/Samsung%20Galaxy%20Alpha%202014%201-2.jpg",
+  "licence": "CC0",
+  "source": "archive.org, samsung-galaxy-alpha-2014-1-2/Samsung Galaxy Alpha 2014 1-2.jpg",
+  "camera": "",
+  "sha256": "a4f72b15e21febbe464a19591b5ff342f7b06711c9c5793bebd7026887892f2c"
+ },
+ {
+  "id": "photo-74",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/riverpark-way-play-area-spinning-disc-longbridge_20260224/Riverpark%20Way%20Play%20Area%20-%20spinning%20disc%2C%20Longbridge.jpg",
+  "licence": "CC0",
+  "source": "archive.org, riverpark-way-play-area-spinning-disc-longbridge_20260224/Riverpark Way Play Area - spinning disc, Longbridge.jpg",
+  "camera": "",
+  "sha256": "c31c3f0d8ef58553481603d38d862f060c05af38b610302d5e70fd84793c3178"
+ },
+ {
+  "id": "photo-78",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/loose-images-ad-hoc/0R9A2836.jpg",
+  "licence": "CC0",
+  "source": "archive.org, loose-images-ad-hoc/0R9A2836.jpg",
+  "camera": "",
+  "sha256": "e113e3c10588fc0e811305606c3408054ecc441bd3c8ae62bc555b0f47d49063"
+ },
+ {
+  "id": "photo-79",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/loose-images-ad-hoc/DSCF0131-Edit.jpg",
+  "licence": "CC0",
+  "source": "archive.org, loose-images-ad-hoc/DSCF0131-Edit.jpg",
+  "camera": "",
+  "sha256": "8a9894aa90cd35e0d6c46ee199f68371395e6f9423120918305bd56ea3cb47c7"
+ },
+ {
+  "id": "photo-80",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/loose-images-ad-hoc/DSCF0467-Edit.jpg",
+  "licence": "CC0",
+  "source": "archive.org, loose-images-ad-hoc/DSCF0467-Edit.jpg",
+  "camera": "",
+  "sha256": "4649a3c0143cbf84faa962bcc60069c553c1448532cec0efde6d36fdb96c42da"
+ },
+ {
+  "id": "photo-81",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/lj-photos-recipes-in-food-may-2025/20250501_115514.jpg",
+  "licence": "CC0",
+  "source": "archive.org, lj-photos-recipes-in-food-may-2025/20250501_115514.jpg",
+  "camera": "",
+  "sha256": "569c9b88e8f49b349c79f5023ae8701162c6d21f98981335ca83f2791d3bd149"
+ },
+ {
+  "id": "photo-82",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/lj-photos-recipes-in-food-may-2025/20250501_190640.jpg",
+  "licence": "CC0",
+  "source": "archive.org, lj-photos-recipes-in-food-may-2025/20250501_190640.jpg",
+  "camera": "",
+  "sha256": "112dcc76d9f9275b4957d115ea2da910a76e419e861859f761582297c31a41cc"
+ },
+ {
+  "id": "photo-83",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/lj-photos-recipes-in-food-may-2025/20250502_121304.jpg",
+  "licence": "CC0",
+  "source": "archive.org, lj-photos-recipes-in-food-may-2025/20250502_121304.jpg",
+  "camera": "",
+  "sha256": "f9b3e3f6f3535818238db8804c2871c84fa433895198aefc7b9400ff5c6f7266"
+ },
+ {
+  "id": "photo-84",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/care-bears-qa/IMG_0528.jpeg",
+  "licence": "CC0",
+  "source": "archive.org, care-bears-qa/IMG_0528.jpeg",
+  "camera": "",
+  "sha256": "465062478b6dbff3107b3785eb7a5685a1456dce83ada797ae724e850b2335d6"
+ },
+ {
+  "id": "photo-85",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/care-bears-qa/IMG_0530.jpeg",
+  "licence": "CC0",
+  "source": "archive.org, care-bears-qa/IMG_0530.jpeg",
+  "camera": "",
+  "sha256": "bf9931c6c2d206f7b46145db30c30eb7d279547da05021eef77e2cb9ca74bcd7"
+ },
+ {
+  "id": "photo-86",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/pxl-20251009-153743719/PXL_20251008_221446916.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, pxl-20251009-153743719/PXL_20251008_221446916.jpg",
+  "camera": "",
+  "sha256": "3cca9954a75f3e5add10db72876355c01577a7e4d8c37901d7930b7502351695"
+ },
+ {
+  "id": "photo-87",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/pxl-20251009-223021713/PXL_20251009_221321322.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, pxl-20251009-223021713/PXL_20251009_221321322.jpg",
+  "camera": "",
+  "sha256": "804dbb1cb69ebffcfe66fcbd44e486e5b47880b105acfc7e8fc9fd7a53077676"
+ },
+ {
+  "id": "photo-88",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/pxl-20251021-183725220.-mp/PXL_20251020_212806819.MP.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, pxl-20251021-183725220.-mp/PXL_20251020_212806819.MP.jpg",
+  "camera": "",
+  "sha256": "0f631446c15320b4d924eb86b6728b8e2688103cdf985ce1b0d238d208381013"
+ },
+ {
+  "id": "photo-89",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/pxl-20251021-183725220.-mp/PXL_20251020_213107529.MP.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, pxl-20251021-183725220.-mp/PXL_20251020_213107529.MP.jpg",
+  "camera": "",
+  "sha256": "bdb8279af142452d81d55d14adec496f74dde42f0562c5a32e5f477813d1c347"
+ },
+ {
+  "id": "photo-90",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/pxl-20251009-202008268/PXL_20251009_195342049.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, pxl-20251009-202008268/PXL_20251009_195342049.jpg",
+  "camera": "",
+  "sha256": "27b4b934a898b8bc6f0b32eca640d68077046399c9ed00a8afd59f738fd6f2ea"
+ },
+ {
+  "id": "photo-91",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/pxl-20221101-165153114/PXL_20221101_165153114.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, pxl-20221101-165153114/PXL_20221101_165153114.jpg",
+  "camera": "",
+  "sha256": "4b0f0a70d48138610eb5a4d80b62de2c002f689783f2c1611dfad3635917d334"
+ },
+ {
+  "id": "photo-92",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/pxl-20220324-212353686/PXL_20220324_212353686.jpg",
+  "licence": "CC0",
+  "source": "archive.org, pxl-20220324-212353686/PXL_20220324_212353686.jpg",
+  "camera": "",
+  "sha256": "1fcf2c8e1d2a22076ca221bdb797ef5f87c5516eeb6d41b4df3bc3ef48bfacfe"
+ },
+ {
+  "id": "photo-93",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/pxl-20260130-195428601_202602/PXL_20260130_181147687.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, pxl-20260130-195428601_202602/PXL_20260130_181147687.jpg",
+  "camera": "",
+  "sha256": "e69d8bb47b8382871dceecbe771b1ddab8cd3435a4941cb60655a6ee18a9ed1e"
+ },
+ {
+  "id": "photo-94",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/pxl-20260213-214456341.-mp/PXL_20260213_204032081.MP.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, pxl-20260213-214456341.-mp/PXL_20260213_204032081.MP.jpg",
+  "camera": "",
+  "sha256": "d8d0d488506528a3c820eae80b9c0fc14d2253d6f534813b2d1fc0c4feb100c8"
+ },
+ {
+  "id": "photo-95",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/pxl-20221105-062556529.-portrait/PXL_20221105_062556529.PORTRAIT.jpg",
+  "licence": "CC0",
+  "source": "archive.org, pxl-20221105-062556529.-portrait/PXL_20221105_062556529.PORTRAIT.jpg",
+  "camera": "",
+  "sha256": "85c5476cfe352d1d3daf444bdaead2d9492dda1b999df189acc5caa4a1026777"
+ },
+ {
+  "id": "photo-96",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/pxl-20260930-235718631/PXL_20260930_235718631.jpg",
+  "licence": "CC0",
+  "source": "archive.org, pxl-20260930-235718631/PXL_20260930_235718631.jpg",
+  "camera": "",
+  "sha256": "a0527b43d0aa284b82bb54f4a1a9866671d616f93218fdcc5f64d8ff520a4058"
+ },
+ {
+  "id": "photo-97",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/img-20241013-110749-678_202601/IMG_20241013_110743_485.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, img-20241013-110749-678_202601/IMG_20241013_110743_485.jpg",
+  "camera": "",
+  "sha256": "6df4c7a0429f95703c6035db00d7c4cbc3596c5bec6e5fb777cdb08aa7b68cc7"
+ },
+ {
+  "id": "photo-98",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/img-20250530-114250-128_202507/IMG_20250530_114250_128.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, img-20250530-114250-128_202507/IMG_20250530_114250_128.jpg",
+  "camera": "",
+  "sha256": "677b3c07ca62c216e8c0189fd058a8821abb878c5c700d31b51575a6abd0357e"
+ },
+ {
+  "id": "photo-99",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/img-20250919-174722-452/IMG_20250919_174531_717.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, img-20250919-174722-452/IMG_20250919_174531_717.jpg",
+  "camera": "",
+  "sha256": "1bce92fff681881dc140c1f001eb035e8ff4725c7887fc17c3e5ce149cf241ac"
+ },
+ {
+  "id": "photo-100",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/img-6303-perspektiven-bottrop-31.01.2021/IMG_6300%20Perspektiven%20%20Bottrop%20%2831.01.2021%29.JPG",
+  "licence": "Public domain mark",
+  "source": "archive.org, img-6303-perspektiven-bottrop-31.01.2021/IMG_6300 Perspektiven  Bottrop (31.01.2021).JPG",
+  "camera": "",
+  "sha256": "ce36d8650d6a04425ec8ff29e7447cc7a1815b7716a11ba2418878110810ebae"
+ },
+ {
+  "id": "photo-101",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/img-6303-perspektiven-bottrop-31.01.2021/IMG_6301%20Perspektiven%20%20Bottrop%20%2831.01.2021%29.JPG",
+  "licence": "Public domain mark",
+  "source": "archive.org, img-6303-perspektiven-bottrop-31.01.2021/IMG_6301 Perspektiven  Bottrop (31.01.2021).JPG",
+  "camera": "",
+  "sha256": "7d078f3bcb5b7cc68be8139b71a3e47d6ded93c2dd027ec82be07ab0a727e6b1"
+ },
+ {
+  "id": "photo-102",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/planta-en-mazatlan-2-de-abril-de-2024/Planta%20en%20Mazatl%C3%A1n%2C%202%20de%20abril%20de%202024.jpg",
+  "licence": "CC0",
+  "source": "archive.org, planta-en-mazatlan-2-de-abril-de-2024/Planta en Mazatlán, 2 de abril de 2024.jpg",
+  "camera": "",
+  "sha256": "508bcc04141ff18a415f7a8bfb81d766ecd4b800bdcc94c739a45962f233714d"
+ },
+ {
+  "id": "photo-103",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/farmacia-moderna-mazatlan-2-de-abril-de-2024/Farmacia%20Moderna%2C%20Mazatl%C3%A1n%2C%202%20de%20abril%20de%202024.jpg",
+  "licence": "CC0",
+  "source": "archive.org, farmacia-moderna-mazatlan-2-de-abril-de-2024/Farmacia Moderna, Mazatlán, 2 de abril de 2024.jpg",
+  "camera": "",
+  "sha256": "c6107f5d0881f3df5738252a91ff9758c84ccaa335b67b73aac7323b2b5bf90c"
+ },
+ {
+  "id": "photo-104",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/tres-islas-mazatlan-4-de-marzo-de-2025/20250304_172926.jpg",
+  "licence": "CC0",
+  "source": "archive.org, tres-islas-mazatlan-4-de-marzo-de-2025/20250304_172926.jpg",
+  "camera": "",
+  "sha256": "502cee57eac2620f27e2ae5bc404b34cee8109172a471c1af1b8c9b2f6d5b50c"
+ },
+ {
+  "id": "photo-105",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/jugos-gerber-en-un-supermercado-ley-mzt-18-mayo-2023/Jugos%20Gerber%20en%20un%20Supermercado%20Ley%2C%20Mazatl%C3%A1n%2C%2018.jpg",
+  "licence": "CC0",
+  "source": "archive.org, jugos-gerber-en-un-supermercado-ley-mzt-18-mayo-2023/Jugos Gerber en un Supermercado Ley, Mazatlán, 18.jpg",
+  "camera": "",
+  "sha256": "7f38978b19023457dddaa55ad2220fcf321cf3a8e278964561d944a03430526c"
+ },
+ {
+  "id": "photo-106",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/promoda-gran-plaza-mazatlan-13-agosto-2023/Promoda%2C%20Gran%20Plaza%20Mazatl%C3%A1n%2C%2013%20de%20agosto%20de%2002.jpg",
+  "licence": "CC0",
+  "source": "archive.org, promoda-gran-plaza-mazatlan-13-agosto-2023/Promoda, Gran Plaza Mazatlán, 13 de agosto de 02.jpg",
+  "camera": "",
+  "sha256": "8e02d575d18ebe17cbeb253d347ec43e654dcecf23ab224bb8fef205fc6a508c"
+ },
+ {
+  "id": "photo-107",
+  "kind": "photos",
+  "ext": "jpg",
+  "url": "https://archive.org/download/hp-laser-jet-5si-mx-c-3167-a-3-printer-mechanical-components-gears-ball-bearings/HP%20LaserJet%205siMX%20C3167%20A3%20printer%20mechanical%20components%20gears%20ball%20bearings%20electromagnets%20rollers.jpg",
+  "licence": "Public domain mark",
+  "source": "archive.org, hp-laser-jet-5si-mx-c-3167-a-3-printer-mechanical-components-gears-ball-bearings/HP LaserJet 5siMX C3167 A3 printer mechanical components gears ball bearings electromagnets rollers.jpg",
+  "camera": "",
+  "sha256": "aba553711032aaf9239d5e6506e8eec70511b25242afec36a8cd1a2b13390a42"
+ },
+ {
+  "id": "scan-01",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/BRes002451/BRes002451.pdf",
+  "licence": "Public domain mark",
+  "source": "archive.org, BRes002451.pdf",
+  "sha256": "8a0bcc06c38fc236f00ad3ddcadc1e74b728e60d64fe2cf43e3c6d0a94939810"
+ },
+ {
+  "id": "scan-02",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/BRes002668/BRes002668.pdf",
+  "licence": "Public domain mark",
+  "source": "archive.org, BRes002668.pdf",
+  "sha256": "fa3baebdb4267300bc679dfbfd96453a1d01282502ea0044ff14519714c3b5ce"
+ },
+ {
+  "id": "scan-03",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/BRes036087/BRes036087.pdf",
+  "licence": "Public domain mark",
+  "source": "archive.org, BRes036087.pdf",
+  "sha256": "0ac477a051012e2503c93e11bed2b735decef1d84947d3aace0a33a728525ae5"
+ },
+ {
+  "id": "scan-04",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/BRes007808/BRes007808.pdf",
+  "licence": "Public domain mark",
+  "source": "archive.org, BRes007808.pdf",
+  "sha256": "9877f436f5b5eb4243076a54166ac84780ba72a6ec43b0131f14cb0edb13aea4"
+ },
+ {
+  "id": "scan-05",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/BRes061447/BRes061447.pdf",
+  "licence": "Public domain mark",
+  "source": "archive.org, BRes061447.pdf",
+  "sha256": "c4a981e76120ecc83d5e310ff40eb8b28abe9144874d2f851acf67a897942262"
+ },
+ {
+  "id": "scan-06",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/BRes111594/BRes111594.pdf",
+  "licence": "Public domain mark",
+  "source": "archive.org, BRes111594.pdf",
+  "sha256": "34b98bf5eeb9332eb671b46b3b509d6afa2ef56d1f807b85b8fc35d0831c6335"
+ },
+ {
+  "id": "scan-07",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/BRes061117/BRes061117.pdf",
+  "licence": "Public domain mark",
+  "source": "archive.org, BRes061117.pdf",
+  "sha256": "63fcfae19a5754f2aee668a75f81be17c9b8ad981bc1ead045b2da83b44ea529"
+ },
+ {
+  "id": "scan-08",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/federal_illustrator_191804/federal_illustrator_191804.pdf",
+  "licence": "CC0",
+  "source": "archive.org, federal_illustrator_191804.pdf",
+  "sha256": "3bff4d1f0aa5aecc3ee4ac03e26c4c01766d14c6cca9ce13138f420090da51f7"
+ },
+ {
+  "id": "scan-09",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/etudeMagazine_192001/etudeMagazine_192001.pdf",
+  "licence": "Public domain mark",
+  "source": "archive.org, etudeMagazine_192001.pdf",
+  "sha256": "1fcd16f7dea3912dc4dcab632ce3f178619f69964557a02316e1ce2639f6ba16"
+ },
+ {
+  "id": "scan-10",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/blg-526424/blg-526424.pdf",
+  "licence": "CC0",
+  "source": "archive.org, blg-526424.pdf",
+  "sha256": "c1057d573990c5f2db6591b7434ac745282c1329d3b1599f216d59485c83f59b"
+ },
+ {
+  "id": "scan-11",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/BirdsGreatBritaVI/BirdsGreatBritaVI.pdf",
+  "licence": "Not in copyright (archive.org)",
+  "source": "archive.org, BirdsGreatBritaVI.pdf",
+  "sha256": "a507f6e57dd051eb2b84e98fa1324b87ac427ab586b2e6e81fbbfa0edd65f62a"
+ },
+ {
+  "id": "scan-12",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/annualreportofco03bapt/annualreportofco03bapt.pdf",
+  "licence": "Not in copyright (archive.org)",
+  "source": "archive.org, annualreportofco03bapt.pdf",
+  "sha256": "4aff7ba12344d6a15fdf2965914e03b1b8c9b3bc01e24fb1d38b25c66fde0377"
+ },
+ {
+  "id": "scan-13",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/annualreportofco03bapt/annualreportofco03bapt_bw.pdf",
+  "licence": "Not in copyright (archive.org)",
+  "source": "archive.org, annualreportofco03bapt_bw.pdf",
+  "sha256": "fabdc53d80e0f3e1eee6193c43c4b64f58e0dd647a104c3b53f162d76d1a9dae"
+ },
+ {
+  "id": "scan-14",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/annuairedelgisl06unkngoog/annuairedelgisl06unkngoog.pdf",
+  "licence": "Not in copyright (archive.org)",
+  "source": "archive.org, annuairedelgisl06unkngoog.pdf",
+  "sha256": "77931c54b886491042ede7fb18f64cda03567b87f5045548efa75d0a7f472d2f"
+ },
+ {
+  "id": "scan-15",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/anewstaratlasfo00procgoog/anewstaratlasfo00procgoog.pdf",
+  "licence": "Not in copyright (archive.org)",
+  "source": "archive.org, anewstaratlasfo00procgoog.pdf",
+  "sha256": "15a6f317e94073e9ce8f499dea50b84d7c54a66a813ccb81853e7037d16fc0f6"
+ },
+ {
+  "id": "scan-16",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/b1625323/b1625323.pdf",
+  "licence": "Public domain mark",
+  "source": "archive.org, b1625323.pdf",
+  "sha256": "75d7c0b040846849c504247a0ca52a930eeb3e17031dcfc74353d72d5ad49920"
+ },
+ {
+  "id": "scan-17",
+  "kind": "scans",
+  "ext": "pdf",
+  "url": "https://archive.org/download/bub_gb_GMUxAAAAMAAJ/bub_gb_GMUxAAAAMAAJ.pdf",
+  "licence": "Public domain mark",
+  "source": "archive.org, bub_gb_GMUxAAAAMAAJ.pdf",
+  "sha256": "2654e609317e28963e924fcb91aaaf4e7f82673f80a3b5f276a74018fed79dbd"
+ },
+ {
+  "id": "anim-14",
+  "kind": "animations",
+  "ext": "webp",
+  "url": "https://fonts.gstatic.com/s/e/notoemoji/latest/1f600/512.webp",
+  "licence": "CC BY 4.0",
+  "source": "Google Noto Emoji Animation 1f600",
+  "sha256": "99ae57c7ca271adaa211f2c3e599e996dcc2d962564e49bcd979671e5c73146f"
+ },
+ {
+  "id": "anim-15",
+  "kind": "animations",
+  "ext": "webp",
+  "url": "https://fonts.gstatic.com/s/e/notoemoji/latest/1f525/512.webp",
+  "licence": "CC BY 4.0",
+  "source": "Google Noto Emoji Animation 1f525",
+  "sha256": "8c18972a71041700a1da4d9a1586640fb6d55eff4dc64efd29efde6a384a2ff5"
+ },
+ {
+  "id": "anim-16",
+  "kind": "animations",
+  "ext": "webp",
+  "url": "https://fonts.gstatic.com/s/e/notoemoji/latest/1f389/512.webp",
+  "licence": "CC BY 4.0",
+  "source": "Google Noto Emoji Animation 1f389",
+  "sha256": "aeff875df341bb7136fa4c84538000a3d4aea8a6dd16245ee8fa1c8bbfeb6ddc"
+ },
+ {
+  "id": "anim-17",
+  "kind": "animations",
+  "ext": "webp",
+  "url": "https://fonts.gstatic.com/s/e/notoemoji/latest/1f680/512.webp",
+  "licence": "CC BY 4.0",
+  "source": "Google Noto Emoji Animation 1f680",
+  "sha256": "304e710dde0b42b15673e10937623789adf72cae569c0e0defe7ec21c0bdf293"
+ },
+ {
+  "id": "anim-18",
+  "kind": "animations",
+  "ext": "webp",
+  "url": "https://fonts.gstatic.com/s/e/notoemoji/latest/2764_fe0f/512.webp",
+  "licence": "CC BY 4.0",
+  "source": "Google Noto Emoji Animation 2764_fe0f",
+  "sha256": "8f02722ca349a1b1a0c7a02d7ec3c716e09eccdbf696adf89c67afe2bb175b56"
+ },
+ {
+  "id": "anim-19",
+  "kind": "animations",
+  "ext": "webp",
+  "url": "https://fonts.gstatic.com/s/e/notoemoji/latest/1f602/512.webp",
+  "licence": "CC BY 4.0",
+  "source": "Google Noto Emoji Animation 1f602",
+  "sha256": "281d5ceb7881fe9393c200ea16c73a4d53af58b4ff04d76a46c432e7e4dd0901"
+ },
+ {
+  "id": "anim-20",
+  "kind": "animations",
+  "ext": "webp",
+  "url": "https://fonts.gstatic.com/s/e/notoemoji/latest/1f973/512.webp",
+  "licence": "CC BY 4.0",
+  "source": "Google Noto Emoji Animation 1f973",
+  "sha256": "fcf2af3bb9244afe32685f0293ff2ad3f4fb3575e93fec3054f59c052b82762f"
+ },
+ {
+  "id": "anim-21",
+  "kind": "animations",
+  "ext": "webp",
+  "url": "https://fonts.gstatic.com/s/e/notoemoji/latest/1f984/512.webp",
+  "licence": "CC BY 4.0",
+  "source": "Google Noto Emoji Animation 1f984",
+  "sha256": "4b719fccb89c8cce8554f43a688fc884af37e3c12790e50af0a96ba84eeeaf6c"
+ },
+ {
+  "id": "anim-23",
+  "kind": "animations",
+  "ext": "gif",
+  "url": "https://archive.org/download/BigTrain1950_2/BigTrain1950_2.gif",
+  "licence": "Public domain",
+  "source": "archive.org, BigTrain1950_2/BigTrain1950_2.gif",
+  "sha256": "b8b33dc839d879a3452b9bd930152a5812fe4f3ddedd8c0783f9de9a8043dcc1"
+ },
+ {
+  "id": "anim-24",
+  "kind": "animations",
+  "ext": "gif",
+  "url": "https://archive.org/download/AeronauticsAndSpaceReport1977/NASA_ASR_1977.gif",
+  "licence": "Public domain",
+  "source": "archive.org, AeronauticsAndSpaceReport1977/NASA_ASR_1977.gif",
+  "sha256": "29fdc830409e00b4da5bbd014268f9bd74c6fa69506b9fd373d5234909268611"
+ },
+ {
+  "id": "anim-25",
+  "kind": "animations",
+  "ext": "gif",
+  "url": "https://archive.org/download/preparation_of_foods/preparation_of_foods.gif",
+  "licence": "Public domain",
+  "source": "archive.org, preparation_of_foods/preparation_of_foods.gif",
+  "sha256": "4067220ebdce79588ec8a63b064880d4d8a1299478e3fcf02e0f964841305e27"
+ },
+ {
+  "id": "anim-26",
+  "kind": "animations",
+  "ext": "gif",
+  "url": "https://archive.org/download/micro-mouse/MicroMouse.gif",
+  "licence": "Public domain",
+  "source": "archive.org, micro-mouse/MicroMouse.gif",
+  "sha256": "408006a973c921b780b76ea33be10990b3ce55d6585403cd505a44d78b86569e"
+ },
+ {
+  "id": "anim-27",
+  "kind": "animations",
+  "ext": "gif",
+  "url": "https://archive.org/download/MapaActores/MapaActores.gif",
+  "licence": "Public domain",
+  "source": "archive.org, MapaActores/MapaActores.gif",
+  "sha256": "4d4e03af376c37ce476a8d1e5999028231473f1aebeaf7dd9f69ccf1ce3cdc58"
+ },
+ {
+  "id": "anim-28",
+  "kind": "animations",
+  "ext": "gif",
+  "url": "https://archive.org/download/loop-of-tgcd-32/Loop%20Of%20TGCD32.gif",
+  "licence": "Public domain",
+  "source": "archive.org, loop-of-tgcd-32/Loop Of TGCD32.gif",
+  "sha256": "53c5c676d389859403d5c32d74741ed011017cc39cda58ca31c8c2a139f0626d"
+ }
+]
