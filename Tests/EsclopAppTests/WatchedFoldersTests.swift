@@ -488,6 +488,32 @@ final class Flag: @unchecked Sendable {
         rig.folders.stop()
     }
 
+    /// FSEvents can lose a file that lands before the stream runs. Here it reports none for sure:
+    /// a FIFO holds the first stream back (see below), and a second start reports from after the
+    /// file's event, which a stream of the test's own has seen by then.
+    @Test(.timeLimit(.minutes(2))) func aFileThatLandsWhileTheStreamStartsIsNotMissed() async throws {
+        let parent = TempDir()
+        let pipe = parent.url.appendingPathComponent("pipe")
+        #expect(mkfifo(pipe.path, 0o600) == 0)
+        let rig = try Rig(alsoWatching: [pipe.path])
+        let seen = Flag()
+        let witness = FolderWatcher { _, _ in seen.set() }
+        #expect(await withCheckedContinuation { done in witness.start([WatchPlan.canonical(rig.folder.path)]) { done.resume(returning: $0) } })
+        _ = rig.land("shot.png")
+        #expect(await eventually { seen.isSet })
+        witness.stop()
+        rig.folders.refresh()
+        var writer: Int32 = -1
+        #expect(await eventually {
+            writer = open(pipe.path, O_WRONLY | O_NONBLOCK)
+            return writer >= 0
+        })
+        defer { close(writer) }
+        #expect(await eventually(.seconds(30)) { rig.harness.model.recent.count == 1 })
+        #expect(rig.harness.requests.requests.flatMap(\.sources).map(\.lastPathComponent) == ["shot.png"])
+        rig.folders.stop()
+    }
+
     @Test func aMarkedFileIsLeftAlone() async throws {
         let rig = try Rig()
         let file = rig.folder.appendingPathComponent("done.png")
