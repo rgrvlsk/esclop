@@ -2,9 +2,9 @@
 //
 // Uploads from the floating results: the Share tab's Upload, and automatic uploads for the
 // sources the `uploadAutomatically` setting names, from every result (a batch row shows its own).
-// Each upload takes a turn at the same work gate
-// as the jobs, shows its progress on the card, can be stopped, and on failure keeps the file and
-// says why, with Upload Again. The link goes on the clipboard.
+// Each upload takes a turn at the upload gate, apart from the jobs', shows its progress on the
+// card, can be stopped, and on failure keeps the file and says why, with Upload Again. The link
+// goes on the clipboard.
 
 import AppKit
 import EsclopCore
@@ -33,7 +33,7 @@ extension AppModel {
         afterChange(card)
     }
 
-    /// Uploads `file` at a turn of the work gate, with its progress and outcome on `view` (a card,
+    /// Uploads `file` at a turn of the upload gate, with its progress and outcome on `view` (a card,
     /// a batch row, or nothing for a result shown nowhere). The link goes on the clipboard; an
     /// automatic upload's (`since`) only if nothing was copied after that change count, and a
     /// batch's links all at once when the batch and its uploads are over.
@@ -42,7 +42,7 @@ extension AppModel {
         _ file: URL, to target: String?, on view: (any ShowsUpload)?, batch: Batch? = nil, since: Int? = nil,
         finished: @escaping @MainActor () -> Void = {}
     ) -> Task<Void, Never> {
-        let uploader = uploader, gate = gate
+        let uploader = uploader, gate = uploadGate
         view?.upload = .uploading(fraction: 0)
         if let batch, let since, batch.linksSince == nil { batch.linksSince = since }
         return Task { [weak self] in

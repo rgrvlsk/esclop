@@ -155,7 +155,7 @@ struct Harness {
         var texts: [String] = []
     }
 
-    init(failure: EsclopError? = nil, failing: Set<String>? = nil, delay: Duration = .zero, gate: WorkGate = WorkGate(limit: 4)) {
+    init(failure: EsclopError? = nil, failing: Set<String>? = nil, delay: Duration = .zero, gate: WorkGate = WorkGate(limit: 4), uploadGate: WorkGate = WorkGate(limit: 4)) {
         let locations = EsclopLocations(support: temp.url.appendingPathComponent("support", isDirectory: true))
         let service = EsclopService(ServiceContext(
             origin: .app,
@@ -169,7 +169,7 @@ struct Harness {
             locations: locations, useApp: false
         ))
         let revealed = revealed
-        model = AppModel(settings: settings.store, service: service, pasteboard: pasteboard, gate: gate) { revealed.urls += $0 }
+        model = AppModel(settings: settings.store, service: service, pasteboard: pasteboard, gate: gate, uploadGate: uploadGate) { revealed.urls += $0 }
         model.loadsThumbnails = false
         // Results hide on the wall clock (10 s for a copy). On a loaded runner the main actor can
         // be away from a test for longer than that, and the card the test acts on next is gone.

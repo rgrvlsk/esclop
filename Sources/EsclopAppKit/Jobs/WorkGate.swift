@@ -2,6 +2,7 @@
 //
 // Lets a fixed number of files be optimised at once, first come first served. The engines start
 // processes and use every core on their own; a few files in parallel keep the machine usable.
+// Uploads take turns at a gate of their own (`AppModel.uploadGate`).
 
 import Foundation
 
