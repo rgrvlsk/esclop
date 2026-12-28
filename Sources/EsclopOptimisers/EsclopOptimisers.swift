@@ -24,10 +24,24 @@ public struct EsclopEngine: OptimisationEngine {
     /// Everything injectable, for tests and for the app (which may share one `EngineClient`).
     public init(
         settings: SettingsStore, tools: ToolLocator = .shared, backups: BackupStore = .shared,
-        imageEngine: EngineClient = .shared, workRoot: URL = Paths.temporary.appendingPathComponent("work", isDirectory: true)
+        imageEngine: EngineClient = .shared, workRoot: URL = Paths.temporary.appendingPathComponent("work", isDirectory: true),
+        kept: KeptOutputs? = nil
     ) {
-        env = EngineEnvironment(settings: settings, tools: tools, backups: backups, images: imageEngine, workRoot: workRoot)
+        env = EngineEnvironment(settings: settings, tools: tools, backups: backups, images: imageEngine, workRoot: workRoot, kept: kept)
     }
+
+    /// This engine for size estimates: it keeps the files it makes, and a job of the engine it
+    /// comes from that would make the same file again takes that one.
+    public func keepingOutputs() -> EsclopEngine {
+        var env = env
+        env.keepsOutputs = true
+        return EsclopEngine(env: env)
+    }
+
+    private init(env: EngineEnvironment) { self.env = env }
+
+    /// Deletes the files `keepingOutputs` kept.
+    public func dropKeptOutputs() { env.kept?.removeAll() }
 
     // MARK: OptimisationEngine
 
@@ -314,38 +328,52 @@ public struct EsclopEngine: OptimisationEngine {
         try await perform(source, request: request, operation: operation, progress: progress) { plan, work, sink in
             var plan = plan
             adjust(&plan)
-            let target = plan.format
-            switch (kind, operation) {
-            case (_, .strip):
-                switch kind {
-                case .image: return try await ImageEngine(env: env).stripMetadata(source, work: work)
-                case .video: return try await VideoEngine(env: env).stripMetadata(source, work: work)
-                case .audio: return try await AudioEngine(env: env).stripMetadata(source, work: work)
-                case .pdf: return try await PDFEngine(env: env).stripMetadata(source, work: work)
-                }
-            case (.image, _) where target?.kind == .video:
-                // Animated GIF to MP4/WebM/MOV goes through ffmpeg.
-                let video = VideoEngine(env: env)
-                return operation == .fit
-                    ? try await video.fit(source, under: request.targetBytes ?? 0, plan: plan, work: work, progress: sink)
-                    : try await video.process(source, plan: plan, work: work, progress: sink)
-            case (.image, .fit):
-                return try await ImageEngine(env: env).fit(source, under: request.targetBytes ?? 0, plan: plan, work: work, progress: sink)
-            case (.image, _):
-                return try await ImageEngine(env: env).process(source, plan: plan, work: work, progress: sink)
-            case (.video, .fit):
-                return try await VideoEngine(env: env).fit(source, under: request.targetBytes ?? 0, plan: plan, work: work, progress: sink)
-            case (.video, _):
-                return try await VideoEngine(env: env).process(source, plan: plan, work: work, progress: sink)
-            case (.audio, .fit):
-                return try await AudioEngine(env: env).fit(source, under: request.targetBytes ?? 0, plan: plan, work: work, progress: sink)
-            case (.audio, _):
-                return try await AudioEngine(env: env).process(source, plan: plan, work: work, progress: sink)
-            case (.pdf, .fit):
-                return try await PDFEngine(env: env).fit(source, under: request.targetBytes ?? 0, plan: plan, work: work, progress: sink)
-            case (.pdf, _):
-                return try await PDFEngine(env: env).process(source, plan: plan, work: work, progress: sink)
+            // An estimate made this very file: place it instead of encoding again.
+            let key = env.kept.flatMap { env.keepsOutputs || !$0.isEmpty ? KeptOutputs.Key(source, kind: kind, plan: plan, env: env) : nil }
+            if let key, let ready = env.kept?.copy(for: key, into: work) { return ready }
+            let produced = try await produce(operation, kind, source, request: request, plan: plan, work: work, sink: sink)
+            // The key was read before the encode: one of a source or a setting that changed since is not kept.
+            if env.keepsOutputs, let key, !Task.isCancelled, KeptOutputs.Key(source, kind: kind, plan: plan, env: env) == key {
+                env.kept?.keep(produced, for: key)
             }
+            return produced
+        }
+    }
+
+    private func produce(
+        _ operation: Operation, _ kind: MediaKind, _ source: URL, request: OptimisationRequest, plan: Plan, work: WorkFolder, sink: ProgressSink
+    ) async throws -> Produced {
+        let target = plan.format
+        switch (kind, operation) {
+        case (_, .strip):
+            switch kind {
+            case .image: return try await ImageEngine(env: env).stripMetadata(source, work: work)
+            case .video: return try await VideoEngine(env: env).stripMetadata(source, work: work)
+            case .audio: return try await AudioEngine(env: env).stripMetadata(source, work: work)
+            case .pdf: return try await PDFEngine(env: env).stripMetadata(source, work: work)
+            }
+        case (.image, _) where target?.kind == .video:
+            // Animated GIF to MP4/WebM/MOV goes through ffmpeg.
+            let video = VideoEngine(env: env)
+            return operation == .fit
+                ? try await video.fit(source, under: request.targetBytes ?? 0, plan: plan, work: work, progress: sink)
+                : try await video.process(source, plan: plan, work: work, progress: sink)
+        case (.image, .fit):
+            return try await ImageEngine(env: env).fit(source, under: request.targetBytes ?? 0, plan: plan, work: work, progress: sink)
+        case (.image, _):
+            return try await ImageEngine(env: env).process(source, plan: plan, work: work, progress: sink)
+        case (.video, .fit):
+            return try await VideoEngine(env: env).fit(source, under: request.targetBytes ?? 0, plan: plan, work: work, progress: sink)
+        case (.video, _):
+            return try await VideoEngine(env: env).process(source, plan: plan, work: work, progress: sink)
+        case (.audio, .fit):
+            return try await AudioEngine(env: env).fit(source, under: request.targetBytes ?? 0, plan: plan, work: work, progress: sink)
+        case (.audio, _):
+            return try await AudioEngine(env: env).process(source, plan: plan, work: work, progress: sink)
+        case (.pdf, .fit):
+            return try await PDFEngine(env: env).fit(source, under: request.targetBytes ?? 0, plan: plan, work: work, progress: sink)
+        case (.pdf, _):
+            return try await PDFEngine(env: env).process(source, plan: plan, work: work, progress: sink)
         }
     }
 
