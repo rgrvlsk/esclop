@@ -19,14 +19,18 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MOTO_VERSION=5.2.5
 VENV="${ESCLOP_SCRATCH_PATH:-$ROOT/.build}/s3-test-moto-$MOTO_VERSION"
 
+# It must run, not only exist: a build directory restored from a cache may name a Python that the
+# machine no longer has.
+installed() { "$VENV/bin/moto_server" --help > /dev/null 2>&1; }
+
 install() {
-  [ -x "$VENV/bin/moto_server" ] && return 0
+  installed && return 0
   # One installer at a time: tests may start servers side by side.
   local lock="$VENV.lock"
   mkdir -p "$(dirname "$VENV")"
   until mkdir "$lock" 2>/dev/null; do sleep 0.5; done
   trap 'rmdir "$lock" 2>/dev/null || true' EXIT
-  if [ ! -x "$VENV/bin/moto_server" ]; then
+  if ! installed; then
     rm -rf "$VENV"
     python3 -m venv "$VENV" >&2
     "$VENV/bin/pip" install --quiet --disable-pip-version-check "moto[server]==$MOTO_VERSION" >&2

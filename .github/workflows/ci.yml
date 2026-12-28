@@ -65,12 +65,24 @@ jobs:
         run: Scripts/test-sweep-check.sh
       - name: Release notes render from CHANGELOG.md
         run: Scripts/release-notes.sh --unreleased 0.0.0 > /dev/null
-      - run: swift --version
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Xcode's build number names its Swift and its SDK too.
+      - name: Swift and Xcode version
+        id: xcode
+        run: |
+          swift --version
+          echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+      - id: build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: swift-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
-          restore-keys: swift-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+          key: swift-macos-15-xcode-${{ steps.xcode.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
+          restore-keys: swift-macos-15-xcode-${{ steps.xcode.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+      # This Swift resolves more packages than Package.resolved pins. With the list the cached build
+      # ended with, it does not look every package up again (the key holds the pins' hash).
+      - name: Date the sources by content, so the restored build is reused
+        run: |
+          Scripts/ci-mtimes.py
+          if [ -f .build/ci-Package.resolved ]; then cp .build/ci-Package.resolved Package.resolved; fi
       # With Xcode on the runner, Package.swift includes the app, so this also compiles EsclopApp.
       - run: swift build --build-tests
       # The upload tests start a local S3 server (moto); install it before the suite starts.
@@ -99,10 +111,14 @@ jobs:
           ESCLOP_STRESS: "1"
           ESCLOP_TEST_TIMEOUT: "300"
       - if: github.ref == 'refs/heads/main'
+        run: cp Package.resolved .build/ci-Package.resolved
+      - if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: swift-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
+          # The key looked up above, not computed again: this Swift resolves more packages than
+          # Package.resolved pins and rewrites it, so its hash is another one by now.
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
 
   # The app's Liquid Glass needs the macOS 26 SDK (Swift 6.2, Xcode 26). The job above stays on
   # macos-15, where the app compiles its HUD-material fallback; this one builds what ships.
@@ -204,11 +220,20 @@ jobs:
       # Limit payload growth above the measured 96.7 MB with a 5 % margin.
       - name: Licence gate over Binaries/
         run: Scripts/licence-gate.sh --universal --max-mb 102 Binaries
+      - name: Xcode version
+        id: xcode
+        run: echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: swift-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
-          restore-keys: swift-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+          key: swift-macos-15-xcode-${{ steps.xcode.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
+          restore-keys: swift-macos-15-xcode-${{ steps.xcode.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+      # This Swift resolves more packages than Package.resolved pins. With the list the cached build
+      # ended with, it does not look every package up again (the key holds the pins' hash).
+      - name: Date the sources by content, so the restored build is reused
+        run: |
+          Scripts/ci-mtimes.py
+          if [ -f .build/ci-Package.resolved ]; then cp .build/ci-Package.resolved Package.resolved; fi
       # The render suites already ran in the swift job; they need no bundled tools.
       # The upload tests start a local S3 server (moto); install it before the suite starts.
       - name: Local S3 server for the upload tests
