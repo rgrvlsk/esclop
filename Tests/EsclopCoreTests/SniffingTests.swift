@@ -164,4 +164,74 @@ enum RealMedia {
         #expect(MediaKind.sniff(head: Data((String(repeating: " ", count: 1100) + "%PDF-1.7").utf8)).isEmpty)
         #expect(MediaKind.sniffLimit == 4096)
     }
+
+    /// A transport stream as cameras and recorders write it: a table, then picture packets, then
+    /// padding. `lead` bytes come before each packet (a timestamp) and `trail` after (error correction).
+    static func transportStream(packets: Int = 30, lead: Int = 0, trail: Int = 0) -> Data {
+        var random = SystemRandomNumberGenerator()
+        return Data((0 ..< packets).flatMap { index -> [UInt8] in
+            let count = UInt8(index % 16)
+            let packet: [UInt8] = switch index % 3 {
+            case 0: [0x47, 0x40, 0x00, 0x10 | count, 0x00, 0x00, 0xB0, 0x0D, 0x00, 0x01] + [UInt8](repeating: 0xFF, count: 178)
+            case 1: [0x47, 0x41, 0x00, 0x10 | count] + (0 ..< 184).map { _ in UInt8.random(in: 0 ... 255, using: &random) }
+            default: [0x47, 0x1F, 0xFF, 0x10 | count] + [UInt8](repeating: 0xFF, count: 184)
+            }
+            return [UInt8](repeating: 0x2A, count: lead) + packet + [UInt8](repeating: 0x55, count: trail)
+        })
+    }
+
+    @Test func sourceTextIsToldFromVideoOfTheSameExtension() throws {
+        let folder = try scratchFolder()
+        func isText(_ name: String, _ data: Data) throws -> Bool {
+            let url = folder.appendingPathComponent(name)
+            try data.write(to: url)
+            return MediaKind.isSourceText(url)
+        }
+        let source = "import { a } from './a'\r\n\n\texport const città = `${a} – 世界`\n"
+        #expect(try isText("a.ts", Data(source.utf8)))
+        #expect(try isText("a.MTS", Data(source.utf8)))
+        #expect(try isText("go.mod", Data("module example.com/a\n\ngo 1.24\n".utf8)))
+        #expect(try isText("bom.ts", Data([0xEF, 0xBB, 0xBF] + source.utf8)))
+        #expect(try isText("latin1.ts", "// città\n".data(using: .isoLatin1)!))
+        #expect(try isText("G.ts", Data("G".utf8)), "G is the sync byte of a transport stream")
+        #expect(try isText("qt.ts", Data("<?xml version=\"1.0\"?>\n<!DOCTYPE TS>\n<TS version=\"2.1\"/>\n".utf8)))
+        // A character cut at the end of the bytes read.
+        #expect(try isText("long.ts", Data((String(repeating: "x", count: MediaKind.sniffLimit - 1) + "世界").utf8)))
+        #expect(try !isText("a.mp4", Data(source.utf8)), "only names that mean both are looked at")
+
+        let streams = [
+            "188": Self.transportStream(), "192": Self.transportStream(lead: 4), "204": Self.transportStream(trail: 16),
+            "one packet": Self.transportStream(packets: 1),
+        ]
+        for (name, stream) in streams {
+            #expect(try !isText("\(name).ts", stream), "\(name)")
+            #expect(try !isText("\(name).mts", stream), "\(name)")
+            // Started in the middle of a packet, at any place.
+            for cut in stride(from: 1, to: min(stream.count, 204), by: 7) {
+                #expect(!MediaKind.isText(head: stream.dropFirst(cut).prefix(MediaKind.sniffLimit)), "\(name) from byte \(cut)")
+            }
+        }
+    }
+
+    /// In doubt a file is kept: the job says what is wrong with it.
+    @Test func aFileThatCannotBeReadIsNotSourceText() throws {
+        let folder = try scratchFolder()
+        let empty = folder.appendingPathComponent("empty.ts"), locked = folder.appendingPathComponent("locked.ts")
+        try Data().write(to: empty)
+        try Data("export {}\n".utf8).write(to: locked)
+        #expect(MediaKind.isSourceText(locked))
+        #expect(chmod(locked.path, 0) == 0)
+        #expect(!MediaKind.isSourceText(empty))
+        #expect(!MediaKind.isSourceText(locked))
+        #expect(!MediaKind.isSourceText(folder.appendingPathComponent("missing.ts")))
+        let fifo = folder.appendingPathComponent("pipe.ts")
+        #expect(mkfifo(fifo.path, 0o600) == 0)
+        #expect(!MediaKind.isSourceText(fifo))
+        // Only the system can mark a file as not downloaded, so the check is asked directly.
+        var info = stat()
+        #expect(stat(locked.path, &info) == 0)
+        #expect(MediaKind.isLocal(info))
+        info.st_flags |= UInt32(SF_DATALESS)
+        #expect(!MediaKind.isLocal(info), "reading it would download it")
+    }
 }
