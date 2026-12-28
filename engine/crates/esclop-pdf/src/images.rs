@@ -354,17 +354,22 @@ fn jpx_image(
     if cost > MAX_STREAM {
         return Ok(None);
     }
-    let _hold = budget.hold(jpx_need(iw, ih, comps, stream.content.len()));
-    budget.count((iw as usize) * (ih as usize) * comps)?;
-    let mut ctx = hayro_jpeg2000::DecoderContext::default();
-    let Ok(decoded) = image.decode(&mut ctx) else { return Ok(None) };
-    let px = decoded.data_u8();
-    if px.len() != (iw as usize) * (ih as usize) * comps {
-        return Ok(None);
-    }
     // From here the decoded image stands in for the original: its own resolution as drawn.
     let local = ImagePlan { drawn_dpi: plan.drawn_dpi.map(|d| d * f64::from(iw) / f64::from(w)), ..*plan };
     let s = ((w as f64 * scale) / f64::from(iw)).min(1.0);
+    let encoding = lossy_need(iw, ih, comps, s, &local) + stream.content.len() * 3;
+    let mut hold = budget.hold(jpx_need((w, h), (iw, ih), comps, &stream.content).max(encoding));
+    budget.count((iw as usize) * (ih as usize) * comps)?;
+    let px = {
+        let mut ctx = hayro_jpeg2000::DecoderContext::default();
+        let Ok(decoded) = image.decode(&mut ctx) else { return Ok(None) };
+        decoded.data_u8()
+    };
+    // The decoder's buffers are gone, most of what it took: other pages may start.
+    hold.resize(encoding);
+    if px.len() != (iw as usize) * (ih as usize) * comps {
+        return Ok(None);
+    }
     let Some(r) = view_ref(&px, iw, ih, comps, &local) else { return Ok(None) };
     let s = checked_scale(&px, iw, ih, comps, s, &local, &r)?;
     let small = resample(&px, iw, ih, comps, s)?;
@@ -478,9 +483,16 @@ fn mono_need(samples: usize, plan: &ImagePlan, lossy_ok: bool) -> usize {
     work.max(samples + deflate::zlib_need(samples / 8)) + SLACK
 }
 
-fn jpx_need(w: u32, h: u32, comps: usize, stored: usize) -> usize {
-    // Measured: the decoder works in 32-bit samples, several at a time.
-    (w as usize) * (h as usize) * (10 + 12 * comps) + stored * 3 + SLACK
+/// The most decoding a JPEG 2000 image of `full` size at `size` allocates: 32-bit samples of every
+/// channel (twice while a `cdef` box has them reordered), then one channel's coefficients, its
+/// wavelet output and a quarter of that as scratch, and the 8-bit samples. The code blocks are
+/// those of the full size.
+fn jpx_need(full: (u32, u32), size: (u32, u32), comps: usize, stored: &[u8]) -> usize {
+    let area = |(w, h): (u32, u32)| w as usize * h as usize;
+    let boxes = stored.windows(4).position(|w| w == [0xFF, 0x4F, 0xFF, 0x51]).unwrap_or(0);
+    let reordered = stored[..boxes].windows(4).any(|w| w == b"cdef");
+    let sample = if reordered { 8 } else { 5 };
+    area(size) * (sample * comps + 9) + area(full) / 8 + stored.len() * 3 + SLACK
 }
 
 /// The scale a 1-bit image is downsampled by, if it is.

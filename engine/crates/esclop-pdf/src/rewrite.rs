@@ -617,13 +617,19 @@ fn matte_parents(doc: &Document) -> HashSet<ObjectId> {
 /// `work` on every item, on as many threads as rayon has, results in order; stops at an error.
 /// Not on rayon's threads: the image resizer splits its work over those, and a rayon thread
 /// waiting for its parts may start another item, which would wait for the memory the first holds.
+/// With an item for every thread, each is a rayon pool of its own: handing every small resize to
+/// the shared one and waiting for it took four times as long as the resize.
 pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> Result<R> + Sync) -> Result<Vec<R>> {
     let next = AtomicUsize::new(0);
     let done = Mutex::new(Vec::with_capacity(items.len()));
     let failed = Mutex::new(None);
+    let threads = rayon::current_num_threads();
+    let one_each = items.len() >= threads;
     std::thread::scope(|s| {
-        for _ in 0..rayon::current_num_threads().min(items.len()) {
+        for _ in 0..threads.min(items.len()) {
             s.spawn(|| {
+                let alone = rayon::ThreadPoolBuilder::new().num_threads(1).use_current_thread();
+                let _alone = one_each.then(|| alone.build());
                 while let Some((i, item)) = {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     items.get(i).map(|t| (i, t))

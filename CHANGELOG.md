@@ -9,7 +9,7 @@ into the body of its GitHub release.
 
 ### Changed
 
-- Scanned PDFs are compressed several pages at a time, so they finish much sooner. The results are the same.
+- Most scanned PDFs are compressed faster, some in about half the time, because more pages are worked on at once. The results are the same.
 - Picking a format or quality whose size the options popover already shows applies it at once, instead of encoding the picture or PDF a second time.
 
 ### Fixed

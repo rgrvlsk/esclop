@@ -29,6 +29,9 @@ struct Seen {
     live: usize,
     /// (live, held) where the reservation was tightest.
     tightest: Option<(usize, usize)>,
+    /// The most that was held, and what was at the last allocation under a reservation.
+    most: usize,
+    last: usize,
 }
 
 /// `kind`'s bits: 2 allocates, 4 frees, 8 the first argument is the zone.
@@ -55,22 +58,36 @@ extern "C" fn log(kind: u32, zone: usize, a: usize, b: usize, result: usize, _: 
         if held > 0 && seen.tightest.is_none_or(|t| margin((seen.live, held)) < margin(t)) {
             seen.tightest = Some((seen.live, held));
         }
+        if held > 0 {
+            seen.most = seen.most.max(held);
+            seen.last = held;
+        }
     }
     THREAD.store(me, Ordering::Relaxed);
 }
 
 /// The live bytes and the reservation where they came closest while `f` ran.
 fn tightest<T>(budget: &Budget, f: impl FnOnce() -> T) -> (T, usize, usize) {
+    let (r, live, held, ..) = watched(budget, f);
+    (r, live, held)
+}
+
+/// `tightest`, then the most that was reserved and what still was at the end.
+fn watched<T>(budget: &Budget, f: impl FnOnce() -> T) -> (T, usize, usize, usize, usize) {
+    // One at a time: the hook watches one thread.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
-        SEEN = Some(Seen { budget, sizes: HashMap::new(), live: 0, tightest: None });
+        SEEN = Some(Seen { budget, sizes: HashMap::new(), live: 0, tightest: None, most: 0, last: 0 });
         malloc_logger = Some(log);
     }
     THREAD.store(unsafe { libc::pthread_self() } as usize, Ordering::Relaxed);
     let r = f();
     THREAD.store(0, Ordering::Relaxed);
     let seen = &raw mut SEEN;
-    let (live, held) = unsafe { (*seen).take() }.and_then(|s| s.tightest).unwrap_or((usize::MAX, 0));
-    (r, live, held)
+    let seen = unsafe { (*seen).take() }.expect("set above");
+    let (live, held) = seen.tightest.unwrap_or((usize::MAX, 0));
+    (r, live, held, seen.most, seen.last)
 }
 
 /// A page of strokes on paper with `noise`, or noise alone from 128 up.
@@ -227,4 +244,86 @@ fn every_reservation_covers_what_its_path_allocates() {
         }
     }
     assert!(under.is_empty(), "allocated more than reserved:\n{}", under.join("\n"));
+}
+
+/// A flat JPEG 2000 image: every packet is empty, but the decoder allocates what it would for a
+/// picture. With `reordered`, in a JP2 file whose `cdef` box names the channels.
+fn jpx(w: u32, h: u32, comps: u16, reordered: bool) -> Vec<u8> {
+    let marker =
+        |code: u16, body: &[u8]| [&code.to_be_bytes()[..], &(body.len() as u16 + 2).to_be_bytes(), body].concat();
+    let mut siz = vec![0, 0];
+    for n in [w, h, 0, 0, w, h, 0, 0] {
+        siz.extend(n.to_be_bytes());
+    }
+    siz.extend(comps.to_be_bytes());
+    siz.extend([7, 1, 1].repeat(usize::from(comps)));
+    // Five decompositions, 64x64 code blocks, reversible; the exponents of 16 sub-bands.
+    let levels = 5u8;
+    let cod = [0, 0, 0, 1, 0, levels, 4, 4, 0, 1];
+    let qcd = [&[0x40][..], &[8 << 3; 16]].concat();
+    let packets = vec![0u8; (usize::from(levels) + 1) * usize::from(comps)];
+    let tile_part = (12 + 2 + packets.len()) as u32;
+    let sot = [&[0, 0][..], &tile_part.to_be_bytes(), &[0, 1]].concat();
+    let codestream = [
+        &[0xFF, 0x4F][..],
+        &marker(0xFF51, &siz),
+        &marker(0xFF52, &cod),
+        &marker(0xFF5C, &qcd),
+        &marker(0xFF90, &sot),
+        &[0xFF, 0x93],
+        &packets,
+        &[0xFF, 0xD9],
+    ]
+    .concat();
+    if !reordered {
+        return codestream;
+    }
+    let bx = |kind: &[u8], body: &[u8]| [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat();
+    let ihdr = [&h.to_be_bytes()[..], &w.to_be_bytes(), &comps.to_be_bytes(), &[7, 7, 0, 0]].concat();
+    let colr = [1, 0, 0, 0, 0, 0, if comps == 1 { 17 } else { 16 }];
+    let mut cdef = comps.to_be_bytes().to_vec();
+    for c in 0..comps {
+        for n in [c, 0, c + 1] {
+            cdef.extend(n.to_be_bytes());
+        }
+    }
+    let header = [bx(b"ihdr", &ihdr), bx(b"colr", &colr), bx(b"cdef", &cdef)].concat();
+    [
+        bx(b"jP  ", &[0x0D, 0x0A, 0x87, 0x0A]),
+        bx(b"ftyp", b"jp2 \0\0\0\0jp2 "),
+        bx(b"jp2h", &header),
+        bx(b"jp2c", &codestream),
+    ]
+    .concat()
+}
+
+#[test]
+fn a_jpeg_2000_page_holds_what_its_decoder_takes_and_only_while_it_decodes() {
+    let doc = Document::new();
+    let (w, h) = (1200, 1600);
+    for (comps, space) in [(3u16, "DeviceRGB"), (1, "DeviceGray")] {
+        for reordered in [false, true] {
+            for (dpi, drawn) in [(None, 150.0), (Some(72.0), 150.0), (None, 300.0), (Some(150.0), 300.0)] {
+                let name = format!("{space}, cdef {reordered}, {dpi:?} dpi drawn at {drawn}");
+                let s = image(w, h, space, 8, "JPXDecode", jpx(w, h, comps, reordered));
+                let budget = Budget::new(0);
+                let (r, live, held, most, last) = watched(&budget, || recompress(&doc, &s, &plan(dpi, drawn), &budget));
+                assert!(r.is_ok() && budget.decoded() > 0, "{name}: not decoded");
+                assert!(live <= held, "{name}: {live} of {held}");
+                // Reserving much more, or keeping it while the page is encoded, leaves pages waiting.
+                // (Not counting the fixed megabyte, which outweighs a small gray one.)
+                assert!(live * 4 > (held - (1 << 20)) * 3, "{name}: only {live} of {held}");
+                assert!(last * 5 < most * 4, "{name}: still {last} of {most}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_for_every_thread_resizes_on_its_own() {
+    let threads = rayon::current_num_threads();
+    let seen = |items: usize| rewrite::on_threads(&vec![(); items], |_| Ok(rayon::current_num_threads())).unwrap();
+    assert!(seen(threads * 2).iter().all(|n| *n == 1));
+    // Fewer leave threads free to share a resize.
+    assert!(threads == 1 || seen(1) == [threads]);
 }

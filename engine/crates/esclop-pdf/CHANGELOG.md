@@ -9,6 +9,8 @@ All notable changes to esclop-pdf are listed here. The format follows
 ### Changed
 - Images reserve the most their own path allocates instead of five decoded copies, so more
   scanned pages are recompressed at once. The output is the same.
+- A JPEG 2000 page reserves what its decoder takes, and gives that back before it is encoded.
+- With a page for every thread, each resizes on its own thread instead of a shared pool.
 - A draft encode rules out JPEG qualities that miss the fidelity gate by far.
 
 ### Fixed
