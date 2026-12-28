@@ -10,6 +10,14 @@ into the body of its GitHub release.
 ### Changed
 
 - Fitting a photo under a size limit as JPEG or WebP is several times faster. The limit is still checked on the finished file. JPEGs over 4 megapixels can come out slightly larger than before (flat artwork up to about a tenth), always under the limit.
+- Picking a format or quality whose size the options popover already shows applies it at once, instead of encoding the picture or PDF a second time.
+
+### Fixed
+
+- Files no longer wait for uploads to finish before they are optimised. A workflow's upload step still takes one of the places for optimising.
+- Many files written to a subfolder of a watched folder, as an install, a build or an unzip does, no longer make L'Esclop stop responding.
+- Originals opens several times faster when L'Esclop keeps thousands of originals, and its list keeps up while a batch runs.
+- Optimising a folder no longer takes its TypeScript files (`.ts`, `.mts`) for videos, or `go.mod` for audio: each one failed with an error. Watched folders leave them alone too. Real `.ts` and `.mts` videos are still picked up, and a file named by hand is always tried.
 
 ## [0.2.3] - 2026-12-20
 

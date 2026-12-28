@@ -2,7 +2,8 @@
 //
 // What a file's first bytes say it is. Used where the extension alone is not trusted: an agent's
 // upload and a pipeline's upload step go through only when the bytes show the kind the
-// extension names, so a key or a text file renamed to `.png` stays on the Mac.
+// extension names, so a key or a text file renamed to `.png` stays on the Mac. And where one
+// extension means both media and source text (`.ts`), in a folder nobody picked file by file.
 
 import Darwin
 import Foundation
@@ -16,11 +17,42 @@ extension MediaKind {
     /// pipe or a device is never opened for reading). A container that holds sound as well as
     /// picture (MP4, Matroska, Ogg, ASF, RealMedia) gives both `.video` and `.audio`.
     public static func sniff(_ url: URL) -> Set<MediaKind> {
-        let fd = open(url.resolvingSymlinksInPath().path, O_RDONLY | O_NONBLOCK)
-        guard fd >= 0 else { return [] }
-        defer { close(fd) }
+        head(of: url.resolvingSymlinksInPath()) { _ in true }.map { sniff(head: $0) } ?? []
+    }
+
+    /// Extensions that name a video or a sound and, at least as often, source text: TypeScript
+    /// (`.ts`, `.mts`) beside MPEG transport streams, and `go.mod` beside tracker music (`.mod`,
+    /// once an app such as VLC declares it). `.cts` names no media and `.m2ts` no source.
+    private static let sourceExtensions: Set<String> = ["ts", "mts", "mod"]
+
+    /// Whether a file named like a video or a sound is source text instead. Only for the
+    /// extensions that mean both; no other file is opened. In doubt it is not text, so a damaged
+    /// or odd recording is still tried: an empty file, one that cannot be read, and one whose
+    /// contents are still in the cloud (reading it would download it) are not text.
+    public static func isSourceText(_ url: URL) -> Bool {
+        guard sourceExtensions.contains(url.pathExtension.lowercased()), let head = head(of: url, where: isLocal) else { return false }
+        return isText(head: head)
+    }
+
+    /// Text holds no control bytes but tabs, line ends and form feeds, and no 0xFF. A transport
+    /// stream cannot pass for it wherever it is cut: its tables, padding and compressed picture
+    /// are full of both.
+    static func isText(head: Data) -> Bool {
+        !head.isEmpty && head.allSatisfy { $0 >= 0x20 && $0 != 0x7F && $0 != 0xFF || [0x09, 0x0A, 0x0C, 0x0D].contains($0) }
+    }
+
+    /// The file's contents are on this disk, not only in the cloud (iCloud Drive, Dropbox…).
+    static func isLocal(_ info: stat) -> Bool { info.st_flags & UInt32(SF_DATALESS) == 0 }
+
+    /// A regular file's first `sniffLimit` bytes; nil when it cannot be opened or `allowed`, asked
+    /// before anything opens it, says no.
+    private static func head(of url: URL, where allowed: (stat) -> Bool) -> Data? {
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return [] }
+        guard stat(url.path, &info) == 0, allowed(info) else { return nil }
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
         var head = [UInt8](repeating: 0, count: sniffLimit)
         var count = 0
         while count < sniffLimit {
@@ -29,7 +61,7 @@ extension MediaKind {
             guard read > 0 else { break }
             count += read
         }
-        return sniff(head: Data(head.prefix(count)))
+        return Data(head.prefix(count))
     }
 
     /// The kinds `head`, a file's first bytes, shows. Only the first `sniffLimit` bytes count.
