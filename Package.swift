@@ -43,7 +43,9 @@ let appTargets: [Target] = buildApp ? [
         // Sparkle.framework sits in Contents/Frameworks of the bundle (Scripts/bundle-app.sh).
         linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
     ),
-    .testTarget(name: "EsclopAppTests", dependencies: ["EsclopAppKit"]),
+    // Keeps the windows of the app's tests behind the desktop picture.
+    .target(name: "BackgroundWindows", path: "Tests/BackgroundWindows"),
+    .testTarget(name: "EsclopAppTests", dependencies: ["EsclopAppKit", "BackgroundWindows"]),
 ] : []
 
 let package = Package(
