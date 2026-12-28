@@ -22,7 +22,9 @@ struct Session {
         case never
     }
 
-    static func start(_ elicit: Elicit = .unsupported, allow: [AgentPermission] = [], timeout: TimeInterval = 5) async throws -> Session {
+    /// `timeout` only ends a hang: a CI runner once stood still for longer than 5 s, and an answer
+    /// given at once came too late.
+    static func start(_ elicit: Elicit = .unsupported, allow: [AgentPermission] = [], timeout: TimeInterval = 60) async throws -> Session {
         let temp = TempDir()
         let engine = FakeEngine()
         let service = makeService(temp, origin: .mcp, allow: allow, engine: engine)
