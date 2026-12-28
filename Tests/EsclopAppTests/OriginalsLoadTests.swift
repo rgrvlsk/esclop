@@ -11,7 +11,7 @@ import Foundation
 import Testing
 
 @MainActor
-@Suite struct OriginalsLoadTests {
+@Suite(.serialized) struct OriginalsLoadTests {
     /// The load as 0.2.3 had it, word for word: what the list must still say.
     enum Reference {
         static func load(_ store: BackupStore, log: ResultsLog) -> [OriginalItem] {
@@ -287,6 +287,8 @@ import Testing
     }
 
     /// Makes the model's next load read the backups, then wait for `release`; later ones do not.
+    /// The wait holds one of the cooperative pool's threads, of which a CI runner has three, so the
+    /// suite is serialized: one is held at a time.
     final class Hold: @unchecked Sendable {
         private let lock = NSLock()
         private var isNext = true

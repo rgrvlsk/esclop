@@ -482,7 +482,7 @@ struct SilentServer {
         uploader.answer()
         await gate.acquire()
         let upload = Task { await harness.model.run(uploadJob(harness, ["a.png"])) }
-        #expect(await eventually(.seconds(20)) { harness.model.recent.count == 1 })
+        #expect(await eventually { harness.model.recent.count == 1 })
         await gate.release()
         #expect(await upload.value.results.count == 1)
         #expect(await gate.inUse == 0, "the upload gave back its own turn, not a file's")

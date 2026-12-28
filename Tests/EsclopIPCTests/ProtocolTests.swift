@@ -373,6 +373,10 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
 
     /// HC-45: a port closed while another thread of the same process looked its name up kept
     /// that name for good (one close in a few, or a crash), so `quit()` waited for a gone app.
+    /// Each lookup has a serial queue, so a thread, of its own. The wait below holds one of the
+    /// cooperative pool's threads, of which a CI runner has three; with all three held, a global
+    /// queue starts nothing, and this waited for ever. The pause between lookups lets the close
+    /// have the lock: without it two lookups kept it to themselves, for minutes.
     @Test func aClosedPortsNameGoesAwayWhileItIsLookedUp() throws {
         let stuck = Counter()
         for _ in 0..<100 {
@@ -381,7 +385,9 @@ final class FakeHandler: AppRequestHandler, @unchecked Sendable {
             let lookups = DispatchGroup()
             let closed = Counter()
             for _ in 0..<2 {
-                DispatchQueue.global().async(group: lookups) { while closed.value == 0 { _ = RemoteMessagePort.isListening(name) } }
+                DispatchQueue(label: "lookup-test").async(group: lookups) {
+                    while closed.value == 0 { _ = RemoteMessagePort.isListening(name); usleep(20) }
+                }
             }
             usleep(UInt32.random(in: 0...2000))
             port.invalidate()
