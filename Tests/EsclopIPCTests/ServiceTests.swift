@@ -293,6 +293,21 @@ final class EventLog: @unchecked Sendable {
         #expect(PathInput.expand([temp.url], recursive: true, extensions: ["jpg"]) == [b.standardizedFileURL])
     }
 
+    /// TypeScript shares `.ts` and `.mts` with video. A folder leaves it out; a file named by hand
+    /// is always tried.
+    @Test func aFoldersTypeScriptIsNotVideo() throws {
+        let temp = TempDir()
+        let photo = temp.file("a.png"), source = temp.file("src/index.ts"), module = temp.file("src/b.mts")
+        let video = temp.file("src/clip.ts", bytes: 0), camera = temp.file("src/00001.mts", bytes: 0), empty = temp.file("src/empty.ts", bytes: 0)
+        let packet = Data([0x47, 0x40, 0x00, 0x10, 0x00] + [UInt8](repeating: 0xFF, count: 183))
+        try packet.write(to: video)
+        try (Data([0, 0, 0, 1]) + packet).write(to: camera)
+        let media = Set([photo, video, camera, empty].map(\.standardizedFileURL))
+        #expect(Set(PathInput.expand([temp.url], recursive: true)) == media)
+        #expect(Set(PathInput.expand([temp.url], recursive: true, extensions: ["ts"])) == Set([video, empty].map(\.standardizedFileURL)))
+        #expect(PathInput.expand([source, module], recursive: true) == [source, module])
+    }
+
     /// Y2: a link given by name is optimised as the file it points at, relative or absolute.
     @Test func aLinkExpandsToItsTarget() throws {
         let temp = TempDir()

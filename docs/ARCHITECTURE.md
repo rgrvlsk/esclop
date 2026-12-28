@@ -151,7 +151,9 @@ holds the rest, in folders by feature:
   `ClipboardRules` stores rules in the `clipboardRules` setting, keyed by origin and input
   UTType. `SizeEstimator` (an actor) caches estimates per file and choice, two at a time,
   cancelled when the popover closes: real encodes into a scratch folder for images and PDFs up
-  to 25 MB, a bitrate model calibrated by the card's result for video and audio.
+  to 25 MB, a bitrate model calibrated by the card's result for video and audio. While the
+  popover is open `KeptOutputs` keeps the files of those encodes, and the choice that is
+  clicked is placed from there when the content, the request and every setting still match.
   `CropGeometry` is the crop editor's arithmetic; `CropSize.rect` carries a free crop to the
   engines. Copy goes through `Strings`, which reads `Localizable.xcstrings` (English base,
   Catalan) by locale; `ESCLOP_LANGUAGE` overrides the system language.
@@ -225,7 +227,8 @@ holds the rest, in folders by feature:
   executor gets for `JobOperation.upload` (the CLI's `esclop upload` and MCP's `esclop_upload`
   route there, starting the app if needed) and `AppPipelineHost` uses for `upload` steps. Cards
   carry an `UploadState` (uploading, uploaded, failed) shown in their capsule; uploads take a
-  turn at the work gate. `UploadSettings` is the Settings pane.
+  turn at their own `WorkGate`, so they never hold up a file to optimise (an `upload` step keeps
+  its pipeline's turn at the work gate). `UploadSettings` is the Settings pane.
 - `Onboarding`: `OnboardingModel` (steps, the `finishedOnboarding` flag in the app's defaults,
   clipboard access from `NSPasteboard.accessBehavior`, open at login through `SMAppService`),
   `OnboardingView` (its pages reuse `SettingRow` and the Agents pane's section) and
@@ -283,7 +286,8 @@ Planned: a crop window.
   L'Esclop's own executables. Licences are checked against `engine/deny.toml`'s allowlist.
 - CI (`.github/workflows/ci.yml`) checks secrets and private paths, runs script checks and
   Swift build/tests, and builds the engine and tools on every pull request and main-branch push
-  (`binaries.yml`), then runs the licence gate and tests with real tools. A tag `v*` runs `release.yml`
+  (`binaries.yml`), then runs the licence gate and tests with real tools. The engine's lints, tests
+  and PDF fuzz smoke run beside them (`engine-checks.yml`). A tag `v*` runs `release.yml`
   with the same build and `Scripts/package-release.sh`
   (CLI tarball, repository and SwiftPM source, `cargo vendor`, third-party source, checksums) and a draft GitHub
   release. See `docs/release.md`.

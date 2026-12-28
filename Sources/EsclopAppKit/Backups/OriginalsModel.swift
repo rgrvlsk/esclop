@@ -32,7 +32,11 @@ final class OriginalsModel {
     /// app, the CLI or an agent.
     @ObservationIgnored private var watcher: FolderWatcher?
     /// Counts the loads, so one that ends after a newer one does not put an older list back.
-    @ObservationIgnored private var loads = 0
+    @ObservationIgnored private(set) var loads = 0
+    /// The newest load is still reading.
+    @ObservationIgnored private var loading = false
+    /// The backups changed since that load began: read them once more after it.
+    @ObservationIgnored private var changed = false
 
     init(app: AppModel) {
         self.app = app
@@ -42,27 +46,44 @@ final class OriginalsModel {
     var totalBytes: Int { items.reduce(0) { $0 + $1.entry.bytes } }
     var retentionDays: Int { EsclopSettings.backupRetentionDays.value(in: app.settings) }
 
-    /// Reads the backups and the log off the main actor.
-    func load() async {
-        loads += 1
-        let (store, log, load) = (store, app.service.results, loads)
-        let read = await Task.detached(priority: .userInitiated) {
-            let present = store.entries().filter { FileManager.default.fileExists(atPath: $0.backup.path) }
-            return Self.items(present, log: log)
-        }.value
-        guard load == loads else { return }
-        items = read
-        loaded = true
+    /// What a load reads. Tests swap it for one that waits.
+    @ObservationIgnored var read: @Sendable (BackupStore, ResultsLog) -> [OriginalItem] = { store, log in
+        let present = store.entries(workers: OriginalsModel.workers).filter { FileManager.default.fileExists(atPath: $0.backup.path) }
+        return OriginalsModel.items(present, log: log)
     }
 
-    /// While the window is open. ponytail: each burst of events (0.3 s apart) reads every
-    /// manifest and the log again, and a big batch with the window open overlaps loads (`loads`
-    /// drops the stale ones). Skip a load while one runs, then run one more, if that shows.
+    /// The threads one load reads with. ponytail: more finish little sooner and take the cores
+    /// from a batch that runs meanwhile.
+    nonisolated static let workers = 4
+
+    /// Reads the backups and the log off the main actor. It never waits for a load under way: one
+    /// can hang on a volume that stopped answering, and this one may no longer need that volume.
+    func load() async {
+        loads += 1
+        (loading, changed) = (true, false)
+        let (read, store, log, load) = (read, store, app.service.results, loads)
+        let list = await Task.detached(priority: .userInitiated) { read(store, log) }.value
+        guard load == loads else { return }
+        items = list
+        loaded = true
+        loading = false
+        if changed { Task { await follow() } }
+    }
+
+    /// Reads the list again after a change on disk. While a load runs it only notes the change,
+    /// however many come: each would otherwise start a load that makes the one before it stale,
+    /// and a batch over many originals would never show a list.
+    func follow() async {
+        if loading { changed = true } else { await load() }
+    }
+
+    /// While the window is open. ponytail: each load reads every manifest and the log again, one
+    /// load after another while a batch runs. Keep the manifests by date if that ever shows.
     func watch() {
         let root = store.root
         _ = try? Paths.ensure(root)
         let watcher = FolderWatcher(everyChange: true) { [weak self] _, _ in
-            Task { @MainActor in await self?.load() }
+            Task { @MainActor in await self?.follow() }
         }
         watcher.start([root])
         self.watcher = watcher
@@ -76,7 +97,7 @@ final class OriginalsModel {
     nonisolated static func items(_ entries: [BackupEntry], log: ResultsLog) -> [OriginalItem] {
         // ponytail: the whole log, once per load; it keeps eight days of results.
         let logged = Dictionary(log.recent(limit: .max).compactMap { result in result.backup.map { ($0.standardizedFileURL.path, result) } }, uniquingKeysWith: { newest, _ in newest })
-        return entries.map { entry in
+        return entries.concurrentMap(workers: workers) { entry in
             if let result = logged[entry.backup.standardizedFileURL.path], entry.matches(result) {
                 return OriginalItem(entry: entry, result: result, inPlace: isInPlace(entry))
             }
@@ -86,7 +107,7 @@ final class OriginalsModel {
             // size, so what is there always goes to the Trash. ponytail: its restored card then
             // calls that file an edited version; give the no-output case its own words if
             // templates overwriting files get common.
-            let bytesAfter = entry.output == nil ? -1 : AppModel.size(of: output)
+            let bytesAfter = entry.output == nil ? -1 : FileStatus(output)?.size ?? 0
             // The backup is made before the encode, so its time would call the result an edit
             // after a long encode (with the names cleared, or older than the log keeps). The
             // manifest is written again once the result is in place (`BackupStore.setOutput`):
@@ -112,8 +133,9 @@ final class OriginalsModel {
     /// The same for a result: `AppModel.putBack` skips an original already back.
     nonisolated static func isInPlace(original: URL, bytes: Int, output: URL?) -> Bool {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: original.path), AppModel.size(of: original) == bytes else { return false }
-        guard let output, output.standardizedFileURL != original.standardizedFileURL else { return true }
+        guard FileStatus(original)?.size == bytes, fm.fileExists(atPath: original.path) else { return false }
+        // Equal as they are, as in most entries: no need to standardise both.
+        guard let output, output != original, output.standardizedFileURL != original.standardizedFileURL else { return true }
         return !fm.fileExists(atPath: output.path)
     }
 
