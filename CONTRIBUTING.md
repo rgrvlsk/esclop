@@ -12,6 +12,9 @@ Scripts/bundle-app.sh       # make bundle: dist/L'Esclop.app (needs Xcode for th
 Scripts/licence-gate.sh Binaries   # make gate: every bundled Mach-O has a licence record
 Scripts/package-release.sh --dry-run   # make release-dry-run: every release artefact into dist/
 ```
+The app's tests open real windows, which stay behind the desktop picture
+(`Tests/BackgroundWindows`). `ESCLOP_SHOW_TEST_WINDOWS=1 Scripts/test.sh --filter <test>` shows them.
+
 Record user-visible changes under `## [Unreleased]` in `CHANGELOG.md`.
 
 To look at the running app without the screen recording permission, start it with

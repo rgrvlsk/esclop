@@ -14,6 +14,10 @@ struct EngineEnvironment: Sendable {
     let backups: BackupStore
     let images: EngineClient
     let workRoot: URL
+    /// The files of the options popover's estimates (the app only).
+    var kept: KeptOutputs?
+    /// This engine makes estimates: what it produces is kept.
+    var keepsOutputs = false
 
     func value<V>(_ setting: Setting<V>) -> V { setting.value(in: settings) }
 }

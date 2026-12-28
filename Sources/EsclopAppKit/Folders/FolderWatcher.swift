@@ -26,6 +26,8 @@ final class FolderWatcher: @unchecked Sendable {
     private let handler: Handler
     /// Report every change, removals included (the pipelines folder), not only new files.
     private let everyChange: Bool
+    /// What tells files in subfolders apart. Set in `start`, while no stream runs.
+    private var subfolders = Subfolders(of: [])
     /// A watched folder itself appeared, moved or went away (FSEvents' root change).
     private let rootChanged: (@Sendable () -> Void)?
 
@@ -43,6 +45,8 @@ final class FolderWatcher: @unchecked Sendable {
     /// watched. A folder that is not there yet can be in the list: its creation is a root change.
     /// The stream reports from this call on, so what lands while it is being made is not missed.
     /// A start that a later start or `stop` replaces never calls `started`.
+    /// The folders come with symlinks resolved (`WatchPlan.canonical`): FSEvents names a file by
+    /// its real folder, and unless `everyChange` is on, files in its subfolders are dropped.
     // ponytail: streams are made one at a time, so a start waits behind one macOS is still asking
     // about, and it reports from its own call: files that landed between the two are missed.
     // Carry the older event id, but not across a pause, if that is ever seen.
@@ -53,6 +57,7 @@ final class FolderWatcher: @unchecked Sendable {
         let request = generation
         let since = FSEventsGetCurrentEventId()
         let paths = folders.map(\.path)
+        subfolders = Subfolders(of: paths)
         maker.async { [self] in
             let made = Made(stream: make(paths, since: since))
             DispatchQueue.main.async {
@@ -105,6 +110,45 @@ final class FolderWatcher: @unchecked Sendable {
         if DispatchQueue.getSpecific(key: Self.queueKey) != true { queue.sync {} }
     }
 
+    /// Tells, by path alone, the files that are surely in a subfolder of a watched folder.
+    /// FSEvents reports whole trees and `WatchPlan` skips those files: a build or an unzip brings
+    /// thousands, so they go before anything reads the disk. Dropping a file takes two proofs: its
+    /// folder is below a watched one, and has no watched folder's name. Anything else, an
+    /// unknown spelling included, is for `WatchPlan` to decide: a wrong drop would lose a file.
+    struct Subfolders {
+        private let prefixes: [String]
+        private let names: Set<String>
+
+        init(of folders: [String]) {
+            let folders = folders.map { folder in
+                var folder = Self.plain(folder)[...]
+                while folder.utf8.last == UInt8(ascii: "/") { folder = folder.dropLast() }
+                return folder
+            }
+            prefixes = folders.map { $0 + "/" }
+            // A path that is not in its plain form proves nothing.
+            names = Set(folders.map(Self.name)).union(["", ".", ".."])
+        }
+
+        func contain(_ file: String) -> Bool {
+            let file = Self.plain(file)
+            guard let slash = file.utf8.lastIndex(of: UInt8(ascii: "/")) else { return false }
+            let folder = file[..<slash]
+            return prefixes.contains(where: folder.hasPrefix) && !names.contains(Self.name(folder))
+        }
+
+        /// FSEvents says /private/tmp where `WatchPlan.canonical` says /tmp.
+        private static func plain(_ path: String) -> String {
+            path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
+        }
+
+        /// The last component. Case and Unicode form do not matter, as on most Mac disks.
+        private static func name(_ folder: Substring) -> String {
+            let start = folder.utf8.lastIndex(of: UInt8(ascii: "/")).map(folder.utf8.index(after:)) ?? folder.startIndex
+            return folder[start...].folding(options: .caseInsensitive, locale: nil)
+        }
+    }
+
     /// Created, renamed into place or written; a file, not removed.
     static func isNewFile(_ flags: FSEventStreamEventFlags) -> Bool {
         let flags = Int(flags)
@@ -135,7 +179,7 @@ final class FolderWatcher: @unchecked Sendable {
         }
         var files: [URL] = []
         var renamed = Set<URL>()
-        for index in changes where isNewFile(flags[index]) {
+        for index in changes where isNewFile(flags[index]) && !watcher.subfolders.contain(list[index]) {
             // A rename fires for both the old and the new name; only a path that exists is new.
             guard FileManager.default.fileExists(atPath: list[index]) else { continue }
             let file = URL(fileURLWithPath: list[index])
