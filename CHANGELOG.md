@@ -13,6 +13,7 @@ into the body of its GitHub release.
 
 ### Fixed
 
+- A file that is edited or replaced while L'Esclop works on it is no longer overwritten with the result of its older version. The new version stays, and in a watched folder it is then optimised itself.
 - Many files written to a subfolder of a watched folder, as an install, a build or an unzip does, no longer make L'Esclop stop responding.
 
 ## [0.2.3] - 2026-12-20

@@ -184,6 +184,9 @@ struct FileRun {
     let progress: @Sendable (PipelineProgress) -> Void
 
     var current: URL
+    /// The input as this run last read or wrote it: a copy, move or rename back onto its name
+    /// never replaces a version someone else put there meanwhile.
+    var inputVersion: FileVersion?
     var context: TemplateContext
     var report: PipelineFileReport
     var stopped = false
@@ -194,6 +197,7 @@ struct FileRun {
         self.pipeline = pipeline
         self.source = source.standardizedFileURL
         inputIdentity = FileIdentity(self.source)
+        inputVersion = FileVersion(self.source)
         self.index = index
         self.count = count
         self.options = options
@@ -361,6 +365,7 @@ struct FileRun {
             guard dest != current else { return (.unchanged, "already there") }
             try place(at: dest, move: false)
             current = dest
+            wrote(dest)
             return (.done, "copied to \(dest.path)")
 
         case let .move(to):
@@ -368,6 +373,7 @@ struct FileRun {
             guard dest != current else { return (.unchanged, "already there") }
             try place(at: dest, move: true)
             current = dest
+            wrote(dest)
             return (.done, "moved to \(dest.path)")
 
         case let .rename(to):
@@ -378,6 +384,7 @@ struct FileRun {
             guard dest != current else { return (.unchanged, nil) }
             try place(at: dest, move: true)
             current = dest
+            wrote(dest)
             return (.done, "renamed to \(name)")
 
         case let .delete(path):
@@ -437,9 +444,12 @@ struct FileRun {
             return try await engineStep(.inPlace) { url, req in try await ops.normalizeLoudness(url, lufs: lufs, request: req, progress: engineProgress) }
 
         case let .runScript(path, code):
+            // A script may write the input, as part of the run.
+            defer { wrote(source) }
             return try await runScript(path: path, code: code, kind: kind)
 
         case let .runShortcut(name):
+            defer { wrote(source) }
             return try await runShortcut(name, kind: kind)
 
         case let .copyToClipboard(format, relativeTo):
@@ -486,6 +496,7 @@ struct FileRun {
         if processingInput { report.originalBackup = result.backup }
         report.results.append(result)
         current = result.output
+        wrote(current)
         let saved = result.bytesBefore > 0 ? " (\(Int((result.savedFraction * 100).rounded()))% smaller)" : ""
         return (.done, "\(result.output.lastPathComponent)\(saved)")
     }
@@ -556,6 +567,7 @@ struct FileRun {
         try options.protectedOriginals?.checkWrite(to: dest)
         if move { try options.protectedOriginals?.checkWrite(to: current) }
         var isDir: ObjCBool = false
+        let isInput = dest.standardizedFileURL == source
         guard fm.fileExists(atPath: dest.path, isDirectory: &isDir) else {
             return move ? try fm.moveItem(at: current, to: dest) : try fm.copyItem(at: current, to: dest)
         }
@@ -578,6 +590,7 @@ struct FileRun {
         do {
             try fm.copyItem(at: current, to: staging)
             if isOriginalInput(dest) { original = try options.backups?.backUp(source, output: source) }
+            if isInput { try inputVersion?.checkStillThere(dest) }
             _ = try fm.replaceItemAt(dest, withItemAt: staging)
             if let original { report.originalBackup = original.backup }
         } catch {
@@ -586,6 +599,11 @@ struct FileRun {
             throw error
         }
         if move { try fm.removeItem(at: current) }
+    }
+
+    /// The run itself wrote the input: that is the version to compare with from now on.
+    mutating func wrote(_ url: URL) {
+        if url.standardizedFileURL == source { inputVersion = FileVersion(source) }
     }
 
     func isOriginalInput(_ url: URL) -> Bool {

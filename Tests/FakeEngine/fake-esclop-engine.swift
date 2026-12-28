@@ -35,6 +35,17 @@ func emit(_ object: [String: Any]) {
     outputLock.unlock()
 }
 
+/// FAKE_ENGINE_EDIT names a script that changes the source while its job runs, as a person's editor
+/// would. It runs once, after the input was read and before the answer.
+func editSource() {
+    guard let script = ProcessInfo.processInfo.environment["FAKE_ENGINE_EDIT"], rename(script, script + ".ran") == 0 else { return }
+    let shell = Process()
+    shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+    shell.arguments = [script + ".ran"]
+    try? shell.run()
+    shell.waitUntilExit()
+}
+
 func fail(_ id: String, _ code: String, _ message: String) {
     emit(["id": id, "ok": false, "error": ["code": code, "message": message]])
 }
@@ -103,6 +114,7 @@ func success(_ id: String, input: String?, output: String, width: Int, height: I
         "bytes_before": input.map(size) ?? 0, "bytes_after": size(output),
         "width": width, "height": height, "format": format,
     ]
+    editSource()
     for (key, value) in extra { result[key] = value }
     emit(["id": id, "ok": true, "result": result])
 }
@@ -123,6 +135,7 @@ func handle(_ id: String, _ op: String, _ input: String?, _ output: String?, _ p
         }
         if size(output) >= size(input) {
             try? FileManager.default.removeItem(atPath: output)
+            editSource()
             return fail(id, "already_smaller", "already as small as it gets")
         }
         success(id, input: input, output: output, width: image.width, height: image.height, format: "png")
@@ -136,6 +149,7 @@ func handle(_ id: String, _ op: String, _ input: String?, _ output: String?, _ p
         }
         if size(output) >= size(input) {
             try? FileManager.default.removeItem(atPath: output)
+            editSource()
             return fail(id, "already_smaller", "already as small as it gets")
         }
         success(id, input: input, output: output, width: image.width, height: image.height, format: "jpeg")

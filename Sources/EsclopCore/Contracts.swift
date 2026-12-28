@@ -342,6 +342,10 @@ public enum EsclopError: Error, Codable, Equatable, Sendable, CustomStringConver
     /// the file.
     public static let noReadPermission = "L’Esclop has no permission to read this file."
 
+    /// Someone changed or replaced the file after it was read for the job: the result is dropped,
+    /// never put over the newer version. One sentence for people, translated by the app.
+    public static let changedMeanwhile = EsclopError.other("The file changed while L’Esclop was working on it, so the new version was left as it is.")
+
     /// "This file isn’t a video L'Esclop can read. It may be damaged."
     public static func unreadableMessage(_ kind: MediaKind) -> String {
         switch kind {

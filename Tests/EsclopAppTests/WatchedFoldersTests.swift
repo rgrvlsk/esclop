@@ -364,6 +364,14 @@ import Testing
     }
 }
 
+/// The files the watcher waited for, and whether they had arrived whole.
+final class Waits: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    func add(_ name: String, _ whole: Bool) { lock.withLock { stored.append("\(name) \(whole)") } }
+    var all: [String] { lock.withLock { stored } }
+}
+
 final class Flag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
@@ -588,6 +596,78 @@ final class Flag: @unchecked Sendable {
         #expect(await eventually { rig.harness.requests.requests.count == 2 })
         #expect(await eventually { rig.folders.inFlight.isEmpty })
         rig.folders.stop()
+    }
+
+    /// A file edited while its job runs gets one more pass, which waits until it is still, and the
+    /// first run shows nothing: the early screenshot, an ordinary file, and one in a batch.
+    @Test func aFileEditedDuringItsJobRunsAgainOnce() async throws {
+        let rig = try Rig()
+        rig.takesScreenshots(burstWindow: .milliseconds(300))
+        let waits = Waits()
+        rig.folders.settle = { url, whole in
+            waits.add(url.lastPathComponent, whole)
+            return await FileSettle.wait(for: url, interval: .milliseconds(20), quiet: 0)
+        }
+        func edit() {
+            rig.harness.meanwhile.edit { try? Data(repeating: 0x43, count: 130_000).write(to: $0, options: .atomic) }
+        }
+        edit()
+        _ = try rig.shoot("Screenshot 1.png")
+        #expect(await eventually { rig.harness.model.recent.count == 1 })
+        #expect(rig.harness.model.recent.first?.bytesBefore == 130_000, "the newer version")
+        #expect(rig.harness.requests.requests.count == 2)
+        #expect(waits.all == ["Screenshot 1.png false"], "it started early, and then waited as a file that may be growing")
+        #expect(rig.harness.model.cards.count == 1, "one card, the result's")
+        #expect(rig.harness.model.failedCards.isEmpty)
+        #expect(!rig.harness.announcements.texts.contains { $0.contains("changed while") })
+
+        edit()
+        rig.folders.received([rig.land("export.png")])
+        #expect(await eventually { rig.harness.model.recent.count == 2 })
+        #expect(rig.harness.requests.requests.count == 4)
+        #expect(rig.harness.model.recent.first?.bytesBefore == 130_000)
+        #expect(rig.harness.model.cards.count == 2)
+
+        edit()
+        rig.folders.received((1 ... 4).map { rig.land("batch \($0).png") })
+        #expect(await eventually { rig.harness.model.recent.count == 6 })
+        #expect(rig.harness.model.batch?.rows.count == 4)
+        #expect(rig.harness.model.batch?.rows.allSatisfy { $0.result != nil } == true)
+        rig.folders.stop()
+    }
+
+    /// Edited again during the second pass: that is the last one until a new event.
+    @Test func aFileThatKeepsChangingIsLeftAloneAfterItsSecondPass() async throws {
+        let rig = try Rig()
+        // The edits are events too: they wait in a burst that never closes.
+        rig.folders.burstWindow = .seconds(3600)
+        rig.folders.settle = { _, _ in .steady }
+        for size in [110_000, 120_000, 130_000] {
+            rig.harness.meanwhile.edit { try? Data(repeating: 0x43, count: size).write(to: $0) }
+        }
+        let file = rig.land("log.png")
+        rig.folders.optimiseAnyway([file])
+        #expect(await eventually { rig.harness.requests.requests.count == 2 })
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(rig.harness.requests.requests.count == 2)
+        #expect(AppModel.size(of: file) == 120_000, "never replaced")
+        #expect(rig.harness.model.cards.isEmpty && rig.harness.model.recent.isEmpty)
+        rig.folders.stop()
+    }
+
+    /// A run the person started says what happened and does not start again by itself.
+    @Test func aFileEditedDuringAManualJobSaysSo() async throws {
+        let harness = Harness()
+        harness.meanwhile.edit { try? Data(repeating: 0x43, count: 130_000).write(to: $0) }
+        let file = harness.temp.file("a.png", bytes: 100_000)
+        let report = await harness.model.run(harness.job(file))
+        #expect(report.failures.map(\.error) == [.changedMeanwhile])
+        #expect(harness.requests.requests.count == 1)
+        #expect(harness.model.failedCards.count == 1)
+        #expect(AppModel.size(of: file) == 130_000)
+        let words = CardPresentation.message(for: EsclopError.changedMeanwhile)
+        #expect(words == EsclopError.changedMeanwhile.description)
+        #expect(Strings.text(words, locale: Locale(identifier: "ca")).hasPrefix("El fitxer ha canviat mentre"))
     }
 
     /// While L'Esclop works, a new file can be a pipeline's own, not yet noted as written.

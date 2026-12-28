@@ -167,8 +167,7 @@ public final class WatchedFolders {
         let firstSeen = Date()
         let screenshots = WatchPlan.canonical(screenshotFolder()).path
         // One spelling per file (/var or /private/var), whoever reports it.
-        // ponytail: a file replaced while its job runs is not looked at again; queue one more pass
-        // for files with events during their job if that is ever seen.
+        // A file that changes while its job runs is looked at again by `process`.
         for reported in files {
             let file = reported.resolvingSymlinksInPath()
             guard !inFlight.contains(file.path) else { continue }
@@ -293,18 +292,30 @@ public final class WatchedFolders {
     }
 
     /// Settles one file, decides it again (it may have been optimised or replaced meanwhile) and
-    /// runs its job; the file stays in flight until the job is done. `settled`: it was waited for.
+    /// runs its job; the file stays in flight until the job is done. A file that changed while its
+    /// job ran is still the new version, and gets one more pass: it settles as a file that may be
+    /// growing, and then runs. After that only a new event brings it back. `settled`: it was
+    /// waited for.
     private func process(_ file: URL, batch: BurstBatch?, settled: Bool = false) async {
         defer { inFlight.remove(file.path); arrivedWhole.remove(file.path) }
-        let settled = settled ? .steady : await settle(file, arrivedWhole.contains(file.path))
-        guard !model.paused else { return }
+        let outcome = settled ? .steady : await settle(file, arrivedWhole.contains(file.path))
+        guard await run(file, settled: outcome, batch: batch) else { return }
+        // Not what L'Esclop wrote any more, if an earlier step of a workflow did.
+        model.forgetWritten(file)
+        _ = await run(file, settled: await settle(file, false), batch: batch)
+    }
+
+    /// True when the file changed while its job ran.
+    private func run(_ file: URL, settled: FileSettle.Outcome, batch: BurstBatch?) async -> Bool {
+        guard !model.paused else { return false }
         if settled == .unreadable {
-            return model.notice(
+            model.notice(
                 Strings.format("Could not read %@", file.lastPathComponent),
                 Strings.text("L’Esclop is not allowed to open it, so it left it alone.")
             )
+            return false
         }
-        guard settled == .steady else { return }
+        guard settled == .steady else { return false }
         var decision = WatchPlan.decide(
             file, targets: targets, size: Self.size(of: file), isMarked: OptimisedMark.isMarked(file), restored: RestoredMark.holds(file),
             justWritten: model.wasJustWritten(file), ignored: Self.isIgnored(file),
@@ -322,13 +333,15 @@ public final class WatchedFolders {
             if let batch, batch.batch == nil { batch.batch = model.openBatch(origin: .watchedFolder) }
             return batch?.batch
         }
+        let report: JobReport
         switch decision {
         case .optimise:
             let job = model.factory.job(for: file, origin: .watchedFolder)
-            await model.run(job, batch: job.request.showResultUI ? shared() : nil)
-        case let .pipeline(name, _): await model.runPipeline(name, onWatched: file, batch: shared)
-        case .skip: return
+            report = await model.run(job, batch: job.request.showResultUI ? shared() : nil, watched: true)
+        case let .pipeline(name, _): report = await model.runPipeline(name, onWatched: file, batch: shared)
+        case .skip: return false
         }
+        return report.failures.contains { $0.error == .changedMeanwhile }
     }
 
     static func tooManyTitle(_ kind: MediaKind, count: Int) -> String {

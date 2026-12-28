@@ -186,6 +186,40 @@ func options(_ tmp: TempDir, scripts: Bool = false) -> PipelineRunOptions {
     #expect(report.files[0].finalFile?.path == "\(sorted)/2026/photo-0042.png")
 }
 
+/// A copy back onto the input's name replaces the version the run read, not one saved since.
+@Test func aCopyBackNeverReplacesANewerInput() async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png")
+    let steps: [PipelineStep] = [.optimise(location: .temporary), .copy(to: png.path)]
+    var options = options(tmp)
+    options.allowDelete = true
+    options.backups = BackupStore(root: tmp.url.appendingPathComponent("backups"))
+    let newer = Data(repeating: 0x62, count: 700)
+    var engine = FakeEngine(recorder: Recorder())
+    engine.meanwhile = { try newer.write(to: png) }
+    let report = await PipelineRunner(engine: engine).run(steps: steps, on: [png], options: options)
+    #expect(report.files[0].cause == .changedMeanwhile)
+    #expect(try Data(contentsOf: png) == newer)
+    #expect(options.backups?.entries().isEmpty == true)
+    // Left alone, the same pipeline replaces it and keeps the original.
+    let calm = await PipelineRunner(engine: FakeEngine(recorder: Recorder())).run(steps: steps, on: [png], options: options)
+    #expect(calm.files[0].status == .completed, "\(calm.files[0].log)")
+    #expect(try Data(contentsOf: png).count == 350)
+    #expect(try calm.files[0].originalBackup.map { try Data(contentsOf: $0) } == newer)
+}
+
+/// What the run's own steps write to the input is no change of someone else's.
+@Test func aPipelineMayReplaceWhatItWrote() async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png")
+    var options = options(tmp)
+    options.allowDelete = true
+    let steps: [PipelineStep] = [.optimise(location: .inPlace), .downscale(factor: 0.5, location: .temporary), .copy(to: png.path)]
+    let report = await PipelineRunner(engine: FakeEngine(recorder: Recorder())).run(steps: steps, on: [png], options: options)
+    #expect(report.files[0].status == .completed, "\(report.files[0].log)")
+    #expect(try Data(contentsOf: png).count == 250)
+}
+
 @Test func counterGoesUpPerFile() async throws {
     let tmp = try TempDir()
     let a = try tmp.file("a.png"), b = try tmp.file("b.png")

@@ -185,10 +185,11 @@ enum ResultWriter {
     }
 
     /// Moves `produced` where the request says and returns the result. Backs up the original
-    /// before anything overwrites it, marks the output, copies the original's dates.
+    /// before anything overwrites it, marks the output, copies the original's dates. `read` is the
+    /// version of the source the result was made from: any other version is never replaced.
     static func place(
         _ produced: Produced, source: URL, kind: MediaKind, request: OptimisationRequest,
-        started: Date, env: EngineEnvironment
+        started: Date, read: FileVersion? = nil, env: EngineEnvironment
     ) throws -> OptimisationResult {
         let fm = FileManager.default
         let bytesBefore = fileSize(source)
@@ -252,6 +253,9 @@ enum ResultWriter {
             if inPlace, kind == .image {
                 try copyFinderDetails(from: source, to: staging)
             }
+            // The last thing before the swap. The source is still the version read, so the backup
+            // made above holds that version too.
+            if inPlace { try read?.checkStillThere(source) }
             if fm.fileExists(atPath: destination.path) {
                 _ = try fm.replaceItemAt(destination, withItemAt: staging)
             } else {
@@ -266,6 +270,13 @@ enum ResultWriter {
 
         // In place with a new extension: the converted file replaces the original.
         if location == .inPlace, !replacesSource, fm.fileExists(atPath: sourcePath) {
+            do {
+                try read?.checkStillThere(source)
+            } catch {
+                try? fm.removeItem(at: destination)
+                if let backup { try? env.backups.delete(backup) }
+                throw error
+            }
             try fm.removeItem(at: source)
         }
 

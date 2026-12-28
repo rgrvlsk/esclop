@@ -10831,6 +10831,16 @@
         }
       }
     },
+    "The file changed while L’Esclop was working on it, so the new version was left as it is.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El fitxer ha canviat mentre L’Esclop hi treballava, així que la versió nova s’ha deixat tal com està."
+          }
+        }
+      }
+    },
     "The file is already as small as it gets.": {
       "localizations": {
         "ca": {
