@@ -322,14 +322,15 @@ final class SentProgress: @unchecked Sendable {
 /// An app stand-in whose job holds until it is stopped, as a long ffmpeg run does.
 final class HoldingApp: AppRequestHandler, @unchecked Sendable {
     private let lock = NSLock()
-    private var started: [UUID] = []
+    private var started: [OptimisationJob] = []
     private var stopped: [UUID] = []
 
-    var startedJobs: [UUID] { lock.withLock { started } }
+    var jobs: [OptimisationJob] { lock.withLock { started } }
+    var startedJobs: [UUID] { jobs.map(\.id) }
     var stoppedJobs: [UUID] { lock.withLock { stopped } }
 
     func perform(_ job: OptimisationJob, events: @escaping @Sendable (JobEvent) -> Void) async throws {
-        lock.withLock { started.append(job.id) }
+        lock.withLock { started.append(job) }
         while !lock.withLock({ stopped.contains(job.id) }) {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -343,6 +344,34 @@ final class HoldingApp: AppRequestHandler, @unchecked Sendable {
 }
 
 @Suite struct ToolCancellation {
+    /// The app hears which version of each file to send: the agent's copy, or the file as it was
+    /// when the upload was asked for.
+    @Test(arguments: [true, false]) func theAppHearsWhichVersionToSend(workflow: Bool) async throws {
+        let temp = TempDir()
+        let ports = IPCPorts(prefix: "dev.esclop.test.asked.\(UUID().uuidString.prefix(6))")
+        let app = HoldingApp()
+        let appServer = AppServer(handler: app, ports: ports)
+        try appServer.start()
+        defer { appServer.stop() }
+        let service = makeService(temp, origin: .mcp, allow: [.allowUploads], app: AppClient(ports: ports))
+        let file = temp.file("photo.png")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + [UInt8](repeating: 0, count: 100)).write(to: file)
+        let call = Task {
+            try await service.perform(OptimisationJob(
+                request: OptimisationRequest(sources: [file], origin: .mcp, location: .sameFolder), operation: workflow ? .pipeline("upload(to: \"Fake\")") : .upload(target: nil)
+            ))
+        }
+        let deadline = Date().addingTimeInterval(60)
+        while app.jobs.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        let request = try #require(app.jobs.first).request
+        let source = try #require(request.sources.first)
+        #expect(source.lastPathComponent == (workflow ? "photo-esclop.png" : "photo.png"))
+        #expect(request.askedVersions?[source.path] == FileVersion(source))
+        #expect(request.asked(for: source).sourceVersion == FileVersion(source))
+        service.stop([try #require(app.jobs.first).id])
+        _ = try? await call.value
+    }
+
     /// A client that cancels a tool call (notifications/cancelled) stops the job the app runs for it.
     @Test func aCancelledCallStopsTheAppsJob() async throws {
         let temp = TempDir()
@@ -388,6 +417,8 @@ final class HoldingApp: AppRequestHandler, @unchecked Sendable {
             app: AppClient(ports: ports), useApp: true
         ))
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        // Connected first: this transport drops what the client says before that, and the client would wait for ever.
+        try await serverTransport.connect()
         let serving = Task { try await EsclopMCPServer(service: service).serve(transport: serverTransport) }
         let client = Client(name: "esclop-tests", version: "1")
         _ = try await client.connect(transport: clientTransport)

@@ -212,6 +212,19 @@ import Testing
         }
     }
 
+    /// Stopped while its last page is optimised, an export leaves that page neither.
+    @Test func anExportCancelledOnItsLastPageLeavesNone() async throws {
+        try await withEdit("sleep 0.5") { world, engine in
+            let pdf = world.file("doc.pdf"), folder = world.file("pages"), edit = world.file("edit.sh.ran")
+            try Fixture.pdf(pdf)
+            let export = Task { try await engine.extractPDFPages(pdf, format: .png, dpi: 72, to: folder) }
+            while !FileManager.default.fileExists(atPath: edit.path) { try await Task.sleep(for: .milliseconds(5)) }
+            export.cancel()
+            await #expect(throws: CancellationError.self) { try await export.value }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        }
+    }
+
     /// A step on another hard link of the input backs up that link: the input's own backup is
     /// still to be made when a later step writes over the input.
     @Test func aStepOnAHardLinkOfTheInputLeavesItsBackupToMake() async throws {

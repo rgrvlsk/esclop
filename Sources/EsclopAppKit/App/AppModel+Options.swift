@@ -139,7 +139,7 @@ extension AppModel {
         let target = result.output.deletingLastPathComponent().appendingPathComponent(trimmed).appendingPathExtension(result.output.pathExtension)
         guard !FileManager.default.fileExists(atPath: target.path) else { return false }
         do {
-            try FileManager.default.moveItem(at: result.output, to: target)
+            try FileManager.default.moveToFree(result.output, to: target)
         } catch {
             return false
         }
@@ -340,8 +340,18 @@ extension AppModel {
         QuickLookPresenter.shared.show(card.shownFile)
     }
 
+    /// An upload app gets a copy, as from a workflow: it reads the file when it likes, and by then
+    /// the original may be back.
     public func open(_ card: ResultCard, with app: URL) {
-        NSWorkspace.shared.open([card.shownFile], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        let file = card.shownFile, openWithApp = openWithApp
+        guard AppPipelineHost.isUploadApp(app) else { return openWithApp(file, app) }
+        let asked = FileVersion(file)
+        Task {
+            switch await UploadCopy.make(of: file, version: asked, in: UploadCopy.handedOver) {
+            case let .success(copy): openWithApp(copy.file, app)
+            case let .failure(error): failed(Strings.format("%@ was not uploaded", file.lastPathComponent), error)
+            }
+        }
     }
 
     /// Apps that open the file, the default first.
@@ -395,6 +405,9 @@ extension AppModel {
         job.operation = .pipeline(name)
         // Asked for on a card on screen: its result shows, whatever "Show floating results" says.
         job.request.showResultUI = true
+        // The file the card shows now, not one put back before the job starts.
+        let file = card.shownFile
+        if sendsFiles(job), let version = FileVersion(file) { job.request.askedVersions = [file.path: version] }
         Task { await run(job) }
     }
 }

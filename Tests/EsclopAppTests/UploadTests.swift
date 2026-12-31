@@ -678,6 +678,81 @@ struct SilentServer {
         #expect(try Data(contentsOf: copy) == theirs)
     }
 
+    /// Making that copy never takes the place of a file that appeared under its name.
+    @Test func aDropsCopyReplacesNothing() async throws {
+        let temp = TempDir()
+        let input = temp.png("shot.png"), copy = temp.url.appendingPathComponent("shot-optimised.png")
+        let mine = Data("mine".utf8)
+        try mine.write(to: copy)
+        await #expect(throws: (any Error).self) { try await AppModel.copy(input, to: copy) }
+        #expect(try Data(contentsOf: copy) == mine)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.path).sorted() == ["shot-optimised.png", "shot.png"])
+    }
+
+    /// A workflow that uploads sends the file it was asked for, however long it waits: from a card
+    /// and from an agent (whose copy the app gets with its version).
+    @Test(arguments: [true, false]) func aQueuedWorkflowUploadsOnlyWhatItWasAskedFor(agent: Bool) async throws {
+        let gate = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: gate, uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        try EsclopSettings.allowUploads.set(true, in: harness.settings.store)
+        try harness.model.service.context.pipelines.save(PipelineParser.parse("upload(to: \"Fake\")", name: "Send"))
+        let file = harness.temp.png("result.png"), theirs = try Data(contentsOf: file) + Data("with its place".utf8)
+        let model = harness.model
+        if agent {
+            var job = harness.job(file, origin: .mcp)
+            job.operation = .pipeline("Send")
+            job.request.askedVersions = [file.path: try #require(FileVersion(file))]
+            job = try JSONDecoder().decode(OptimisationJob.self, from: JSONEncoder().encode(job))
+            // Even before the app has the job.
+            try theirs.write(to: file, options: .atomic)
+            let report = await model.run(job)
+            #expect(report.failures.map(\.error) == [.changedMeanwhile])
+        } else {
+            await model.run(harness.job(file))
+            let card = try #require(model.cards.first)
+            await gate.acquire()
+            model.runPipeline("Send", on: card)
+            try #require(await queued(1, at: gate))
+            // Allowed as a picture, so that only its version stops it.
+            try theirs.write(to: file, options: .atomic)
+            await gate.release()
+            #expect(await eventually { model.cards.count == 2 && model.cards.last?.isWorking == false })
+        }
+        #expect(uploader.started.isEmpty)
+    }
+
+    /// The Share tab's upload app gets a copy too; any other app the file itself.
+    @Test func anUploadAppGetsACopyFromTheCard() async throws {
+        let harness = Harness()
+        let file = harness.temp.png("shared.png"), bytes = try Data(contentsOf: file)
+        let card = ResultCard(jobID: UUID(), source: file, origin: .app, bytesBefore: 1000, phase: .unchanged(bytes: 1000))
+        var opened: [URL] = []
+        harness.model.openWithApp = { file, _ in opened.append(file) }
+        harness.model.open(card, with: URL(fileURLWithPath: "/System/Applications/Preview.app"))
+        #expect(opened == [card.shownFile])
+        harness.model.open(card, with: URL(fileURLWithPath: "/Applications/Dropshare.app"))
+        #expect(await eventually { opened.count == 2 })
+        try Data("other".utf8).write(to: file, options: .atomic)
+        let given = try #require(opened.last)
+        #expect(try Data(contentsOf: given) == bytes && given.lastPathComponent == "shared.png")
+        try FileManager.default.removeItem(at: given.deletingLastPathComponent())
+    }
+
+    /// Undo while the result uploads: the original's card shows no link of the result.
+    @Test func undoStopsTheUpload() async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        await harness.model.run(harness.job(harness.temp.file("undo.png")))
+        let card = try #require(harness.model.cards.first), result = try #require(card.result)
+        harness.model.upload(card)
+        try #require(await eventually { uploader.active == 1 })
+        #expect(await harness.model.restore(result))
+        uploader.answer()
+        #expect(await eventually { uploader.active == 0 })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(card.upload == nil && card.link == nil)
+    }
+
     /// A result changed from its card while it uploads: the link is of the new one, never the old.
     @Test func aCardShowsNoLinkOfItsEarlierFile() async throws {
         let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))

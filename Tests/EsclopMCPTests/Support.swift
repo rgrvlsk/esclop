@@ -66,12 +66,12 @@ final class FakeEngine: OptimisationEngine, @unchecked Sendable {
     func supports(_ url: URL) -> Bool { true }
 }
 
-func makeService(_ temp: TempDir, origin: RequestOrigin, allow: [AgentPermission] = [], engine: any OptimisationEngine = FakeEngine()) -> EsclopService {
+func makeService(_ temp: TempDir, origin: RequestOrigin, allow: [AgentPermission] = [], engine: any OptimisationEngine = FakeEngine(), app: AppClient? = nil) -> EsclopService {
     let settings = InMemorySettingsProvider(values: Dictionary(uniqueKeysWithValues: allow.map { ($0.rawValue, JSONValue.bool(true)) }))
     let locations = EsclopLocations(support: temp.url.appendingPathComponent("support", isDirectory: true))
     return EsclopService(ServiceContext(
         origin: origin, engine: engine, engineName: "fake", settings: settings,
         pipelines: PipelineStore(directory: locations.pipelines, useTrash: false), locations: locations,
-        app: AppClient(ports: IPCPorts(prefix: "dev.esclop.test.none.\(UUID().uuidString.prefix(6))")), useApp: false
+        app: app ?? AppClient(ports: IPCPorts(prefix: "dev.esclop.test.none.\(UUID().uuidString.prefix(6))")), useApp: app != nil
     ))
 }

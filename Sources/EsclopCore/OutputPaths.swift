@@ -27,6 +27,18 @@ package struct FileIdentity: Hashable, Codable, Sendable {
     package func isOnVolume(of other: FileIdentity) -> Bool { volume == other.volume }
 }
 
+package extension FileManager {
+    /// Moves a file to a name that must be free, and stays free of any other file until the move:
+    /// `moveItem` looks first and then renames, which replaces what appeared in between.
+    /// It still does the moves the system cannot make this way: to another volume, or on a file
+    /// system that does not know them.
+    func moveToFree(_ file: URL, to target: URL) throws {
+        if renamex_np(file.path, target.path, UInt32(RENAME_EXCL)) == 0 { return }
+        if errno == EEXIST { throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: target.path]) }
+        try moveItem(at: file, to: target)
+    }
+}
+
 /// Which content a file held at one moment: the same file, size and modification date. Extended
 /// attributes do not count, so a Finder tag or L'Esclop's own mark is no change.
 // ponytail: no hash; an edit that keeps the size and puts the exact date back passes.
@@ -94,7 +106,7 @@ package struct Occupant: Sendable {
             try version.checkStillThere(url)
             _ = try fm.replaceItemAt(url, withItemAt: staged)
         } else {
-            try fm.moveItem(at: staged, to: url)
+            try fm.moveToFree(staged, to: url)
         }
         return placed
     }
@@ -300,6 +312,22 @@ public struct MadeFile: Sendable {
         self.version = version
     }
 
+    /// Copies `file` to `copy`, whole or not at all, and never over a file that is there or that
+    /// appears meanwhile.
+    package static func copy(of file: URL, to copy: URL) throws -> MadeFile {
+        let fm = FileManager.default
+        let staging = copy.deletingLastPathComponent().appendingPathComponent(".\(copy.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        do {
+            try fm.copyItem(at: file, to: staging)
+            let version = FileVersion(staging)
+            try fm.moveToFree(staging, to: copy)
+            return MadeFile(url: copy, version: version)
+        } catch {
+            try? fm.removeItem(at: staging)
+            throw error
+        }
+    }
+
     /// Takes the file back, unless another one is there by now.
     package func withdraw() { Occupant.withdraw(version, at: url) }
 }
@@ -326,10 +354,10 @@ public enum StagedFiles {
         var published: [MadeFile] = []
         do {
             for url in staged {
-                // moveItem refuses an existing destination, so a file that appears meanwhile stays too.
+                // A file that appears meanwhile stays too.
                 let target = OutputLocation.unique(folder.appendingPathComponent(url.lastPathComponent))
                 let version = FileVersion(url)
-                try fm.moveItem(at: url, to: target)
+                try fm.moveToFree(url, to: target)
                 published.append(MadeFile(url: target, version: version))
             }
         } catch {

@@ -213,6 +213,17 @@ public struct OptimisationRequest: Codable, Identifiable, Sendable {
     /// The only version of the source this request is for, when whoever asks has seen one: no result
     /// of another is placed anywhere. nil: the version there when the work begins.
     package var sourceVersion: FileVersion?
+    /// The same for each of `sources`, by path, as they were when the person or agent asked: a job
+    /// can wait for its turn, or for the app to start.
+    package var askedVersions: [String: FileVersion]?
+
+    /// The request for one of its sources, held to the version it was asked for.
+    package func asked(for source: URL) -> OptimisationRequest {
+        guard let version = askedVersions?[source.path] else { return self }
+        var one = self
+        one.sourceVersion = version
+        return one
+    }
     /// Also try a PNG without transparency as JPEG and keep the JPEG when it is much smaller.
     /// nil follows the "adaptive image format" setting.
     public var adaptiveImageFormat: Bool?

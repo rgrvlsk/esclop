@@ -63,6 +63,12 @@ public struct AppPipelineHost: PipelineHost {
         ("dropshare", "Dropshare", ["net.mkswap.Dropshare5", "net.mkswap.Dropshare5-setapp", "net.mkswap.Dropshare-setapp"]),
     ]
 
+    /// Whether `app` is one of `uploadApps`, by its bundle id or its name.
+    static func isUploadApp(_ app: URL) -> Bool {
+        let id = Bundle(url: app)?.bundleIdentifier, name = app.deletingPathExtension().lastPathComponent
+        return uploadApps.contains { entry in id.map(entry.bundleIDs.contains) == true || name.caseInsensitiveCompare(entry.title) == .orderedSame }
+    }
+
     public func perform(_ action: PipelineHostAction, file: URL, options: PipelineRunOptions) async throws -> PipelineHostOutcome {
         switch (action, desktop) {
         case let (.uploadTo(target), _):
@@ -106,6 +112,9 @@ public struct AppPipelineHost: PipelineHost {
             // A name, never a path: a pipeline must not reach an app outside where apps live.
             guard !app.contains("/"), let url = await desktop.app(named: app, toOpen: file) else {
                 throw EsclopError.invalidArgument(Strings.format("There is no app called “%@” on this Mac.", app))
+            }
+            if let entry = Self.uploadApps.first(where: { _ in Self.isUploadApp(url) }) {
+                return try await perform(.upload(app: entry.name), file: file, version: version, on: desktop)
             }
             try version?.checkStillThere(file)
             try await desktop.open(file, with: url)

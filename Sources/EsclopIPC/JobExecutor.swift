@@ -82,7 +82,9 @@ public struct JobExecutor: Sendable {
                 continue
             }
             do {
-                let result = try await process(source, job: job) { events(.progress($0)) }
+                var one = job
+                one.request = job.request.asked(for: source)
+                let result = try await process(source, job: one) { events(.progress($0)) }
                 report.results.append(result)
                 events(.result(result))
             } catch let failed as PipelineStepFailure {

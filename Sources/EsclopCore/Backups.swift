@@ -194,10 +194,10 @@ public struct BackupStore: Sendable {
                     } catch {
                         throw EsclopError.other(Self.untrashableEdit)
                     }
-                    try fm.moveItem(at: staging, to: original)
+                    try fm.moveToFree(staging, to: original)
                 }
             } else {
-                try fm.moveItem(at: staging, to: original)
+                try fm.moveToFree(staging, to: original)
             }
         } catch {
             try? fm.removeItem(at: staging)

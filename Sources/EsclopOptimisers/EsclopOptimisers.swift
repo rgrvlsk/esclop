@@ -154,11 +154,12 @@ public struct EsclopEngine: OptimisationEngine {
         var written = try PDFEngine(env: env).extractPages(source, pages: pages, format: format, dpi: dpi, to: folder)
         for index in written.indices {
             // A cancelled export leaves no pages, as one that fails.
-            if Task.isCancelled {
-                for page in written { page.withdraw() }
-                throw CancellationError()
-            }
+            if Task.isCancelled { break }
             written[index] = await optimiseNewImage(written[index])
+        }
+        if Task.isCancelled {
+            for page in written { page.withdraw() }
+            throw CancellationError()
         }
         return written
     }
@@ -197,7 +198,7 @@ public struct EsclopEngine: OptimisationEngine {
         ], locator: env.tools)
         try Paths.ensure(folder)
         let target = OutputLocation.unique(folder.appendingPathComponent("\(name ?? source.deletingPathExtension().lastPathComponent) cover.\(ext)"))
-        try FileManager.default.moveItem(at: staged, to: target)
+        try FileManager.default.moveToFree(staged, to: target)
         return target
     }
 

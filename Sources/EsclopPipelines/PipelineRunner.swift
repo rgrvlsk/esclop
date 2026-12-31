@@ -624,10 +624,10 @@ struct FileRun {
         // removes only the version it copied.
         if !exists, move, let file = FileIdentity(current), FileIdentity(dest.deletingLastPathComponent())?.isOnVolume(of: file) == true {
             try read?.checkStillThere(current)
-            try fm.moveItem(at: current, to: dest)
+            try fm.moveToFree(current, to: dest)
             // Another version, saved in between, goes back where it was.
             if let read, FileVersion(dest) != read {
-                try? fm.moveItem(at: dest, to: current)
+                try? fm.moveToFree(dest, to: current)
                 throw EsclopError.changedMeanwhile
             }
             input.wrote(read, at: dest)
@@ -638,7 +638,7 @@ struct FileRun {
             // Only the case of the name differs (`a.PNG` to `a.png`): rename, never replace.
             // ponytail: a hard link to the same file also lands here and its move fails with
             // "file exists"; nothing is lost. Compare the names too if that case ever matters.
-            if move { try fm.moveItem(at: current, to: dest) }
+            if move { try fm.moveToFree(current, to: dest) }
             return read
         }
         // Replacing a file is deleting it: the same switch as the delete step.

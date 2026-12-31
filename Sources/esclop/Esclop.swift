@@ -114,7 +114,7 @@ struct FileInputs: ParsableArguments {
                 var file = try await download(address)
                 if let folder {
                     let kept = OutputLocation.unique(folder.appendingPathComponent(file.lastPathComponent))
-                    try FileManager.default.moveItem(at: file, to: kept)
+                    try FileManager.default.moveToFree(file, to: kept)
                     // The download's own folder, once empty.
                     rmdir(file.deletingLastPathComponent().path)
                     file = kept

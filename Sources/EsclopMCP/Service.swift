@@ -119,11 +119,17 @@ public struct EsclopService: Sendable {
         job.request.origin = context.origin
         var usesScripts = false
         var uploads = false
+        let isUpload = if case .upload = job.operation { true } else { false }
         if case let .pipeline(pipeline) = job.operation {
             usesScripts = try pipelineRunner.usesScripts(pipeline)
             uploads = try pipelineRunner.usesUploads(pipeline)
         }
         try policy.check(job, pipelineUsesScripts: usesScripts, pipelineUploads: uploads)
+        // What goes away is each file as it is now, whatever its path holds when its turn comes.
+        var asked: [String: FileVersion] = [:]
+        if uploads || isUpload {
+            for source in job.request.sources { asked[source.path] = FileVersion(source) }
+        }
         if case .upload = job.operation, context.useApp, !context.app.isAppRunning {
             // Only the app holds the upload keys: start it rather than fail.
             try await context.app.launchApp()
@@ -131,8 +137,13 @@ public struct EsclopService: Sendable {
         if case .pipeline = job.operation, policy.applies, !policy.allowed(.allowOverwriteOriginals) {
             // Pipeline steps choose their own locations (optimise works in place). An agent that may
             // not overwrite originals runs the pipeline on copies written where it asked.
-            job.request.sources = try job.request.sources.map { try workingCopy(of: $0, location: job.request.location) }
+            job.request.sources = try job.request.sources.map { source in
+                guard let copy = try workingCopy(of: source, location: job.request.location) else { return source }
+                asked[copy.url.path] = copy.version
+                return copy.url
+            }
         }
+        if !asked.isEmpty { job.request.askedVersions = asked }
 
         var report: JobReport
         if routesThroughApp {
@@ -158,14 +169,13 @@ public struct EsclopService: Sendable {
         return report
     }
 
-    /// A copy of `source` for an agent's pipeline run, placed where `location` says.
-    func workingCopy(of source: URL, location: OutputLocation) throws -> URL {
-        guard FileManager.default.fileExists(atPath: source.path) else { return source }
+    /// A copy of `source` for an agent's pipeline run, placed where `location` says; nil when there
+    /// is nothing to copy, or it would be the source itself.
+    func workingCopy(of source: URL, location: OutputLocation) throws -> MadeFile? {
+        guard FileManager.default.fileExists(atPath: source.path) else { return nil }
         let target = try OutputPlanner.destination(for: source, location: location, suffix: "esclop")
-        guard target.standardizedFileURL != source.standardizedFileURL else { return source }
-        // Never replaces anything: copyItem fails when the target exists.
-        try FileManager.default.copyItem(at: source, to: target)
-        return target
+        guard target.standardizedFileURL != source.standardizedFileURL else { return nil }
+        return try MadeFile.copy(of: source, to: target)
     }
 
     /// Cancels jobs the app is running.

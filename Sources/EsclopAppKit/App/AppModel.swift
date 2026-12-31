@@ -265,6 +265,10 @@ public final class AppModel {
     @ObservationIgnored var onPauseChange: (() -> Void)?
     /// Opens the compare window on a result.
     @ObservationIgnored public var onCompare: ((OptimisationResult) -> Void)?
+    /// Opens a file with an app.
+    @ObservationIgnored var openWithApp: (URL, URL) -> Void = { file, app in
+        NSWorkspace.shared.open([file], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+    }
     /// Gives the floating panel's keys back to the app in front (`returnKeys(from:)`).
     @ObservationIgnored var onReturnKeys: (() -> Void)?
     /// Opens the pipeline editor, on a pipeline when one is named.
@@ -307,11 +311,12 @@ public final class AppModel {
         let executor = executor(
             for: job.request.origin, desktop: job.request.origin == .mcp ? nil : desktop, sourceApp: copy?.app
         ) { [weak self] link in await self?.pipelineLink(link, since: await linksSince?.value, batch: batch) }
+        let sends = sendsFiles(job)
         var tasks: [(URL, Task<Result<OptimisationResult, PipelineStepFailure>, Never>)] = []
         for source in job.request.sources {
             if let batch {
                 let row = batch.row(for: source, bytes: Self.size(of: source))
-                tasks.append((source, startRow(row, in: batch, job: job, executor: executor, linksSince: linksSince, watched: watched, events: events, onResult: onResult)))
+                tasks.append((source, startRow(row, in: batch, job: job, sends: sends, executor: executor, linksSince: linksSince, watched: watched, events: events, onResult: onResult)))
                 continue
             }
             let card: ResultCard?
@@ -322,8 +327,7 @@ public final class AppModel {
                 card = job.request.showResultUI ? addCard(for: source, job: job, displayName: displayName, context: context) : nil
             }
             let cardless = card == nil ? UUID() : nil
-            // What an upload was asked for: taken before its task waits for its turn.
-            let asked = if case .upload = job.operation { FileVersion(source) } else { FileVersion?.none }
+            let asked = versionAsked(of: source, job: job, sends: sends)
             let task = Task { await self.process(source, asked: asked, job: job, executor: executor, card: card, cardless: cardless, linksSince: linksSince, watched: watched, events: events, onResult: onResult) }
             card?.cancelWork = { task.cancel() }
             if let cardless { cardlessWork.append(WorkingFile(id: cardless, name: displayName ?? source.lastPathComponent) { task.cancel() }) }
@@ -333,6 +337,7 @@ public final class AppModel {
                 var again = job
                 again.request.id = UUID()
                 again.request.sources = [source]
+                again.request.askedVersions = nil
                 Task { await self.run(again, displayName: displayName, context: context, copy: copy, onResult: onResult) }
             }
             tasks.append((source, task))
@@ -355,6 +360,21 @@ public final class AppModel {
         }
     }
 
+    /// Whether the job sends its files away: an upload, or a workflow with a step that does.
+    func sendsFiles(_ job: OptimisationJob) -> Bool {
+        switch job.operation {
+        case .upload: true
+        case let .pipeline(name): (try? service.context.pipelines.resolve(name))?.sendsFiles ?? false
+        default: false
+        }
+    }
+
+    /// The version of `source` the job is for, taken before its task waits for its turn: the one
+    /// whoever asked saw, or for a job that sends files the one there now. nil: any.
+    private func versionAsked(of source: URL, job: OptimisationJob, sends: Bool) -> FileVersion? {
+        job.request.askedVersions?[source.path] ?? (sends ? FileVersion(source) : nil)
+    }
+
     // MARK: Batches
 
     /// Files from this many on go to the batch window.
@@ -371,13 +391,13 @@ public final class AppModel {
 
     /// Runs one file of a batch; its row can stop it and run it again.
     private func startRow(
-        _ row: BatchRow, in batch: Batch, job: OptimisationJob, executor: JobExecutor, linksSince: Task<Int, Never>?, watched: Bool = false,
+        _ row: BatchRow, in batch: Batch, job: OptimisationJob, sends: Bool, executor: JobExecutor, linksSince: Task<Int, Never>?, watched: Bool = false,
         events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) -> Task<Result<OptimisationResult, PipelineStepFailure>, Never> {
         let source = row.source
         var single = job
         single.request.sources = [source]
-        let asked = if case .upload = job.operation { FileVersion(source) } else { FileVersion?.none }
+        let asked = versionAsked(of: source, job: job, sends: sends)
         let task = Task {
             await self.process(source, asked: asked, job: single, executor: executor, card: nil, row: row, batch: batch, linksSince: linksSince, watched: watched, events: events, onResult: onResult)
         }
@@ -390,8 +410,9 @@ public final class AppModel {
             row.editInTrash = false
             var again = single
             again.request.id = UUID()
+            again.request.askedVersions = nil
             change(&again)
-            _ = self.startRow(row, in: batch, job: again, executor: executor, linksSince: linksSince, events: { _ in }, onResult: onResult)
+            _ = self.startRow(row, in: batch, job: again, sends: self.sendsFiles(again), executor: executor, linksSince: linksSince, events: { _ in }, onResult: onResult)
         }
         return task
     }
@@ -406,6 +427,7 @@ public final class AppModel {
             // `putBack` marks the latest batch's rows; this one may be from a batch Clear forgot.
             row.editInTrash = try await putBack(result)
             row.state = .restored(result)
+            forgetUpload(of: row)
         } catch is RestoreUnderWay {
             return
         } catch {
@@ -475,6 +497,7 @@ public final class AppModel {
             guard let done = row.result, !keys.isDisjoint(with: Self.restoreKeys(of: done)) else { continue }
             row.editInTrash = editInTrash
             row.state = .restored(done)
+            forgetUpload(of: row)
         }
     }
 
@@ -558,8 +581,9 @@ public final class AppModel {
         let dropOriginal = dropCopies.removeValue(forKey: source.standardizedFileURL.path)
         let read = FileVersion(source)
         var job = job
-        // The copy as it was made for this drop: someone may have saved under its name since.
-        if let dropOriginal { job.request.sourceVersion = dropOriginal.version }
+        // The version asked for, or the copy as it was made for this drop: someone may have saved
+        // under its name since.
+        job.request.sourceVersion = dropOriginal?.version ?? asked
         var madeNothing = false
         if Task.isCancelled {
             outcome = .failure(.cancelled)
@@ -631,7 +655,7 @@ public final class AppModel {
                 }
             }
             onResult?(result)
-        case let .failure(error) where watched && error == .changedMeanwhile && partial == nil && FileVersion(source) != read:
+        case let .failure(error) where watched && error == .changedMeanwhile && partial == nil && FileVersion(source) != (asked ?? read):
             // The folder's next look at the file shows it, not this one.
             card?.cancelWork = nil
             if let card { dismiss(card) }
@@ -1227,6 +1251,8 @@ public final class AppModel {
             let card = shown ?? ResultCard(jobID: result.requestID ?? result.id, source: result.source, origin: result.origin ?? .app, bytesBefore: result.bytesBefore, phase: .restored(result))
             if shown == nil { add(card) }
             card.phase = .restored(result)
+            // An upload of the result, or its link, is not of the original this card now shows.
+            forgetUpload(of: card)
             card.loupe = nil
             card.editInTrash = editInTrash
             // The original is back as it was: no crop or scale left to make again, and a copy

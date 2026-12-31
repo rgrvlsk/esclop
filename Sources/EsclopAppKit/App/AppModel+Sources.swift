@@ -527,14 +527,7 @@ extension AppModel {
     /// the default same-folder name, whatever `sameFolderNameTemplate` says.
     /// Returns the version put there.
     nonisolated static func copy(_ file: URL, to copy: URL) async throws -> FileVersion? {
-        let staging = copy.deletingLastPathComponent().appendingPathComponent(".\(copy.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
-        do {
-            try FileManager.default.copyItem(at: file, to: staging)
-            return try Occupant(copy).replace(with: staging)
-        } catch {
-            try? FileManager.default.removeItem(at: staging)
-            throw error
-        }
+        try MadeFile.copy(of: file, to: copy).version
     }
 
     /// The saved pipelines with this trigger, by name: read once per copy or drop.
