@@ -168,10 +168,11 @@ extension AppModel {
     /// `copied` is everything the copy put on the clipboard, in order (`urls` when nil). When the
     /// last file is done, the results go back in the places of their originals, once. `pipeline`
     /// is the pipeline that runs on a file instead of the plain optimisation, if any; `adjust` changes
-    /// each job (Finder's Convert to WebP).
+    /// each job (Finder's Convert to WebP). `known`: by the path in `urls`, what the file each job
+    /// works on is known as (`OptimisationRequest.knownVersion`).
     func optimise(
         _ urls: [URL], origin: RequestOrigin, aggressive: Bool = false, copy: ClipboardCopy?, copied: [URL]? = nil,
-        originals: [URL: URL] = [:], versions: [String: FileVersion]? = nil, held: [String: HeldPipeline] = [:], adjust: @escaping (inout OptimisationJob) -> Void = { _ in }, pipeline: (URL) -> Pipeline? = { _ in nil }
+        originals: [URL: URL] = [:], versions: [String: FileVersion]? = nil, known: [String: FileVersion] = [:], held: [String: HeldPipeline] = [:], adjust: @escaping (inout OptimisationJob) -> Void = { _ in }, pipeline: (URL) -> Pipeline? = { _ in nil }
     ) {
         let copyBack = origin == .clipboard && EsclopSettings.autoCopyToClipboard.value(in: settings)
         if copyBack, let copy { holdOnClipboard(copied ?? urls, at: copy.changeCount) }
@@ -186,6 +187,7 @@ extension AppModel {
         let jobs = zip(urls, urls.map(pipeline)).map { url, triggered -> (url: URL, triggered: Pipeline?, job: OptimisationJob) in
             let source = originals[url] ?? url
             var job = factory.job(for: source, origin: origin, aggressive: aggressive)
+            job.request.knownVersion = known[url.path]
             if uploadsAutomatically(job, held: nil) { job.request.askedVersions = [source.path: asked(source)] }
             guard let triggered else { return (url, nil, job) }
             var piped = job
@@ -195,8 +197,12 @@ extension AppModel {
             if origin == .clipboard {
                 // Copying is not a request to change the original: the pipeline runs on a copy, which
                 // goes back on the clipboard. Without one, the plain optimisation (a copy too) runs.
+                // The copy is of the file as it is known, or in doubt from the start.
+                let isKnown = known[url.path].map { FileVersion(url) == $0 }
+                piped.request.knownVersion = nil
+                if isKnown == false { piped.request.staysHere = true }
                 do {
-                    let copy = try Self.workingCopy(of: url, asked: sends ? asked(url) : nil)
+                    let copy = try Self.workingCopy(of: url, asked: sends ? asked(url) : isKnown == true ? known[url.path] : nil)
                     piped.request.sources = [copy.url]
                     piped.request.askedVersions = sends ? [copy.url.path: copy.version ?? .never] : nil
                 } catch {
@@ -359,13 +365,21 @@ extension AppModel {
             let media = files.filter { MediaKind.of($0) != nil }
             guard !media.isEmpty else { return notice(Strings.text("Nothing to optimise"), Strings.text("The copied files are not images, videos, PDFs or audio.")) }
             if pipeline == nil, aggressive, now.marked {
-                await optimiseAgain(media, copied: files, copy: copy)
+                await optimiseAgain(media, copied: files, copy: copy, written: now.written)
             } else {
-                optimise(media, origin: .clipboard, aggressive: aggressive, copy: copy, copied: files, pipeline: { _ in pipeline })
+                var known: [String: FileVersion] = [:]
+                if now.marked {
+                    let results = await ownResults(for: media, versions: versions).results
+                    for file in media {
+                        let there = versions[file.path] ?? .asked(file)
+                        known[file.path] = Self.isKnown(results[file], there: there, written: now.written[file.path]) ? there : .never
+                    }
+                }
+                optimise(media, origin: .clipboard, aggressive: aggressive, copy: copy, copied: files, known: known, pipeline: { _ in pipeline })
             }
         case let .path(url):
             // A path L'Esclop wrote there says nothing about which file it was.
-            optimise([url], origin: .clipboard, aggressive: aggressive, copy: copy, adjust: Self.keepingHere(now.marked ? [url.path] : []), pipeline: { _ in pipeline })
+            optimise([url], origin: .clipboard, aggressive: aggressive, copy: copy, known: now.marked ? [url.path: .never] : [:], pipeline: { _ in pipeline })
         case let .image(data, type), let .base64Image(data, type):
             optimiseImageData(data, type: type, aggressive: aggressive, copy: copy, pipeline: { _ in pipeline })
         case let .address(address):
@@ -395,71 +409,84 @@ extension AppModel {
 
     /// Harder starts from the original without undoing a conversion on disk. A later
     /// copy of the same output must still point to a usable file.
-    private func optimiseAgain(_ media: [URL], copied: [URL], copy: ClipboardCopy) async {
-        // A batch can be larger than the 30 entries kept in the menu.
-        var results = Dictionary(recent.map { ($0.output.standardizedFileURL, $0) }, uniquingKeysWith: { newest, _ in newest })
-        // The originals as they are now, before the log is read and the others are copied.
+    private func optimiseAgain(_ media: [URL], copied: [URL], copy: ClipboardCopy, written: [String: FileVersion]) async {
         var copy = copy
-        func see(_ results: [OptimisationResult]) { copy.versions.merge(PathInput.versions(of: results.map(\.source))) { first, _ in first } }
-        see(media.compactMap { results[$0.standardizedFileURL] })
-        if media.contains(where: { results[$0.standardizedFileURL] == nil }) {
-            for result in await service.recentResults(limit: .max) where results[result.output.standardizedFileURL] == nil {
-                results[result.output.standardizedFileURL] = result
-            }
+        // The originals as they are now, before the log is read and the others are copied.
+        let (results, named) = await ownResults(for: media, versions: copy.versions) { found in
+            copy.versions.merge(PathInput.versions(of: found.map(\.source))) { first, _ in first }
         }
-        let matches = media.compactMap { results[$0.standardizedFileURL] }.filter { $0.backup != nil || $0.output != $0.source }
-        guard !matches.isEmpty else {
-            // The file itself, which L'Esclop put on the clipboard: only as the log knows it.
-            let unverified = Set(media.filter { file in
-                results[file.standardizedFileURL].map { Self.isVerified($0, there: copy.versions[file.path] ?? .asked(file)) } != true
-            }.map(\.path))
-            return optimise(media, origin: .clipboard, aggressive: true, copy: copy, copied: copied, adjust: Self.keepingHere(unverified))
-        }
-        // An original with no backup may be another file by now, also since the click for one only the
-        // log knew. Harder still works on it, but what it makes is not uploaded on its own.
-        for result in matches where result.backup == nil && copy.versions[result.source.path] == nil {
-            copy.versions[result.source.path] = .asked(result.source)
-        }
-        var unverified = Set<String>()
+        func startsElsewhere(_ file: URL) -> Bool { results[file].map { $0.backup != nil || $0.output != $0.source } ?? named.contains(file) }
+        // Beside results, a file L'Esclop left as it was stays so; alone, it is what was asked for.
+        let media = media.contains(where: startsElsewhere) ? media.filter(startsElsewhere) : media
         let backups = BackupStore(root: service.context.locations.backups)
         var items: [URL] = []
         var originals: [URL: URL] = [:]
-        for result in matches where originals[result.output] == nil {
+        // Harder works on whatever is there; what it makes is uploaded on its own only when that is
+        // still what the clipboard and the result stand for.
+        var known: [String: FileVersion] = [:]
+        for file in media where known[file.path] == nil {
+            let there = copy.versions[file.path] ?? .asked(file), result = results[file]
+            let isKnown = Self.isKnown(result, there: there, written: written[file.path])
+            guard let result, result.backup != nil || result.output != result.source else {
+                known[file.path] = isKnown ? there : .never
+                items.append(file)
+                continue
+            }
             do {
                 let pixels = Self.isCopiedImage(result.source)
                 if result.backup != nil || pixels {
                     // A job and its card may later change their input. Never hand them the managed backup.
-                    let there = result.backup == nil ? copy.versions[result.source.path] : nil
+                    let from = result.backup == nil ? copy.versions[result.source.path] ?? .asked(result.source) : nil
                     let made = try await Task.detached {
                         let input = result.backup == nil ? result.source : try backups.validatedBackup(for: result)
-                        return try Self.workingCopy(of: input, copiedImage: pixels, asked: there)
+                        return try Self.workingCopy(of: input, copiedImage: pixels, asked: from)
                     }.value
-                    originals[result.output] = made.url
+                    originals[file] = made.url
                     copy.versions[made.url.path] = made.version ?? .never
+                    known[file.path] = isKnown && (from == nil || from == result.madeFrom) ? made.version ?? .never : .never
                 } else {
-                    originals[result.output] = result.source
+                    originals[file] = result.source
+                    known[file.path] = isKnown ? result.madeFrom ?? .never : .never
                 }
-                if let input = originals[result.output], !Self.isVerified(result, there: copy.versions[result.source.path]) { unverified.insert(input.path) }
             } catch {
+                known[file.path] = .never
                 notice(Strings.format("Could not optimise %@", result.source.lastPathComponent), CardPresentation.message(for: error))
                 continue
             }
             if let card = cards.first(where: { $0.result?.id == result.id }) { dismiss(card) }
-            items.append(result.output)
+            items.append(file)
         }
         guard !items.isEmpty else { return }
-        optimise(items, origin: .clipboard, aggressive: true, copy: copy, copied: copied, originals: originals, adjust: Self.keepingHere(unverified))
+        optimise(items, origin: .clipboard, aggressive: true, copy: copy, copied: copied, originals: originals, known: known)
     }
 
-    /// Jobs on any of `paths` are not uploaded on their own.
-    private static func keepingHere(_ paths: Set<String>) -> (inout OptimisationJob) -> Void {
-        { job in if job.request.sources.contains(where: { paths.contains($0.path) }) { job.request.staysHere = true } }
+    /// The result each of `files` is, from Recent or else the log: the one that put this very version
+    /// there. One from before 0.2.4 does not say which it put; the newest under that name stands in.
+    /// `named`: the files another version of which was a result. `found` hears of those in Recent
+    /// before the log is read.
+    private func ownResults(for files: [URL], versions: [String: FileVersion], found: ([OptimisationResult]) -> Void = { _ in }) async -> (results: [URL: OptimisationResult], named: Set<URL>) {
+        var others = Set<URL>()
+        func find(in results: [OptimisationResult]) -> [URL: OptimisationResult] {
+            let named = Dictionary(grouping: results) { $0.output.standardizedFileURL }
+            return files.reduce(into: [:]) { mine, file in
+                let these = named[file.standardizedFileURL] ?? [], there = versions[file.path] ?? .asked(file)
+                if !these.isEmpty { others.insert(file) }
+                mine[file] = these.first { $0.placed == there } ?? these.first.flatMap { $0.placed == nil ? $0 : nil }
+            }
+        }
+        // A batch can be larger than the 30 entries kept in the menu.
+        let recent = find(in: recent)
+        found(Array(recent.values))
+        guard files.contains(where: { recent[$0] == nil }) else { return (recent, others) }
+        let logged = find(in: await service.recentResults(limit: .max))
+        return (recent.merging(logged) { first, _ in first }, others)
     }
 
-    /// Whether another run of `result` may be uploaded on its own: it starts from its backup, or from
-    /// the very file the result was made from, `there` now, and no earlier run was in doubt.
-    nonisolated static func isVerified(_ result: OptimisationResult, there: FileVersion?) -> Bool {
-        result.staysHere != true && (result.backup != nil || there == result.madeFrom)
+    /// Whether the file on the clipboard, `there` now, is the one L'Esclop wrote there and the one
+    /// `result` put in place, and no earlier run was in doubt.
+    nonisolated private static func isKnown(_ result: OptimisationResult?, there: FileVersion, written: FileVersion?) -> Bool {
+        guard let result, result.staysHere != true else { return false }
+        return result.placed == there && written == there
     }
 
     /// A file L'Esclop saved from copied pixels (it is optimised in place; the backup is the copy).

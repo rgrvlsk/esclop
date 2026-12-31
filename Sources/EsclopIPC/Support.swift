@@ -156,13 +156,14 @@ public struct ResultsLog: Sendable {
     private struct Line: Codable {
         var result: OptimisationResult
 
-        private enum CodingKeys: String, CodingKey { case madeFrom, staysHere }
+        private enum CodingKeys: String, CodingKey { case placed, madeFrom, staysHere }
 
         init(result: OptimisationResult) { self.result = result }
 
         init(from decoder: any Decoder) throws {
             result = try OptimisationResult(from: decoder)
             let container = try decoder.container(keyedBy: CodingKeys.self)
+            result.placed = try? container.decodeIfPresent(FileVersion.self, forKey: .placed)
             result.madeFrom = try? container.decodeIfPresent(FileVersion.self, forKey: .madeFrom)
             result.staysHere = try? container.decodeIfPresent(Bool.self, forKey: .staysHere)
         }
@@ -170,6 +171,7 @@ public struct ResultsLog: Sendable {
         func encode(to encoder: any Encoder) throws {
             try result.encode(to: encoder)
             var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeIfPresent(result.placed, forKey: .placed)
             try container.encodeIfPresent(result.madeFrom, forKey: .madeFrom)
             try container.encodeIfPresent(result.staysHere, forKey: .staysHere)
         }

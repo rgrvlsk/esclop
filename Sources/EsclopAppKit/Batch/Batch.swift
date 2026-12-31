@@ -43,8 +43,8 @@ public final class BatchRow: Identifiable {
     public var restoreError: String?
     /// The restore moved a version edited after optimising to the Trash (`putBack`).
     public var editInTrash = false
-    /// The original as the last restore put it back.
-    @ObservationIgnored var restoredVersion: FileVersion?
+    /// The original as L'Esclop last knew it: put back by a restore, or left unchanged.
+    @ObservationIgnored var sourceVersion: FileVersion?
     /// An automatic upload of the row's result (`uploadAutomatically`).
     public var upload: ResultCard.UploadState?
     @ObservationIgnored var uploadTask: Task<Void, Never>?

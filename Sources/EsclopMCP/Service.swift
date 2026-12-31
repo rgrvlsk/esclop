@@ -134,7 +134,7 @@ public struct EsclopService: Sendable {
             usesScripts = try runner.usesScripts(pipeline)
             uploads = try runner.usesUploads(pipeline)
             sends = try runner.resolve(pipeline).sendsFiles
-            job.request.askedPipeline = runner.held?.encoded
+            job.request.askedPipeline = try runner.held?.encoded()
         }
         try policy.check(job, pipelineUsesScripts: usesScripts, pipelineUploads: uploads)
         // What goes away is each file as it is now, whatever its path holds when its turn comes.
@@ -186,7 +186,8 @@ public struct EsclopService: Sendable {
         }
         report.results = report.results.map { var result = $0; result.origin = result.origin ?? job.request.origin; return result }
         report.failures = notCopied + report.failures
-        results.append(report.results)
+        // The app logs its own, with the versions of the files, which do not come back over the wire.
+        if report.route != "app" { results.append(report.results) }
         return report
     }
 

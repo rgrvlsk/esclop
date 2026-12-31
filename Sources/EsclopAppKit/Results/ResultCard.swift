@@ -79,8 +79,8 @@ public final class ResultCard: Identifiable {
     public var restoring = false
     /// Undo moved a version edited after optimising to the Trash: the restored card says so.
     public var editInTrash = false
-    /// The original as the last restore put it back.
-    @ObservationIgnored var restoredVersion: FileVersion?
+    /// The original as L'Esclop last knew it: put back by a restore, or left unchanged.
+    @ObservationIgnored var sourceVersion: FileVersion?
     /// Its job's `staysHere`, for the runs that start from the card.
     @ObservationIgnored var staysHere: Bool?
     /// The detail's name is being edited: the card's keys stand aside, and come back after.

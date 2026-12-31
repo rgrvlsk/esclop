@@ -455,7 +455,7 @@ public final class AppModel {
         row.restoreError = nil
         do {
             // `putBack` marks the latest batch's rows; this one may be from a batch Clear forgot.
-            (row.editInTrash, row.restoredVersion) = try await putBack(result)
+            (row.editInTrash, row.sourceVersion) = try await putBack(result)
             row.state = .restored(result)
             forgetUpload(of: row)
         } catch is RestoreUnderWay {
@@ -557,7 +557,7 @@ public final class AppModel {
         for row in batch?.rows ?? [] {
             guard let done = row.result, !keys.isDisjoint(with: Self.restoreKeys(of: done)) else { continue }
             row.editInTrash = editInTrash
-            row.restoredVersion = version
+            row.sourceVersion = version
             row.state = .restored(done)
             forgetUpload(of: row)
         }
@@ -576,7 +576,7 @@ public final class AppModel {
         card.phase = .restored(result)
         card.loupe = nil
         card.editInTrash = editInTrash
-        card.restoredVersion = version
+        card.sourceVersion = version
         // The original is back as it was: no crop or scale left to make again, and a copy
         // saved from the result is not it (Show in Finder shows the original).
         card.crop = nil
@@ -674,6 +674,14 @@ public final class AppModel {
         // The version asked for, or the copy as it was made for this drop: someone may have saved
         // under its name since.
         job.request.sourceVersion = dropOriginal?.version ?? asked
+        if let known = job.request.knownVersion {
+            if read == known {
+                job.request.sourceVersion = job.request.sourceVersion ?? read
+            } else {
+                job.request.staysHere = true
+                card?.staysHere = true
+            }
+        }
         var madeNothing = false
         if Task.isCancelled {
             outcome = .failure(.cancelled)
@@ -770,6 +778,9 @@ public final class AppModel {
                 let kept = error == .metadataKept
                 card?.phase = .unchanged(bytes: bytes, metadataKept: kept)
                 row?.state = .unchanged
+                let version = job.request.staysHere == true ? .never : job.request.sourceVersion ?? read
+                card?.sourceVersion = version
+                row?.sourceVersion = version
                 // VoiceOver hears that nothing changed, as it hears a saving.
                 if row == nil {
                     announce(kept ? Strings.text("Unchanged · metadata kept (removing it would enlarge or damage the file)") : Strings.format("Already optimised · %@", Figures.bytes(bytes)))
@@ -1264,15 +1275,13 @@ public final class AppModel {
                 besideOriginal = result.backup == nil && result.output.standardizedFileURL != result.source.standardizedFileURL
                 if result.backup == nil {
                     replaced = result
-                    // Another file by now, or nobody can tell: the new result is not uploaded on its own.
-                    if !Self.isVerified(result, there: asked) { card.staysHere = true }
                 } else if !(await restore(result)) {
                     // A failed restore shows a notice and the card keeps its result as it was;
                     // encoding the optimised file again would not start from the original.
                     card.restoring = false
                     return
                 } else {
-                    asked = card.restoredVersion ?? .never
+                    asked = card.sourceVersion ?? .never
                     // The restored card that says so lasts only until the run starts.
                     if card.editInTrash { notice(Strings.text("Your edited version is in the Trash"), Strings.text("It changed after optimising. The new result starts from the original.")) }
                 }
@@ -1291,6 +1300,8 @@ public final class AppModel {
             // Its card is on screen, whatever "Show floating results" says; Retry shows it too.
             job.request.showResultUI = true
             job.request.staysHere = card.staysHere
+            // Another file by now, or nobody can tell: the new result is not uploaded on its own.
+            job.request.knownVersion = (replaced == nil ? card.sourceVersion : replaced?.madeFrom) ?? .never
             if besideOriginal, job.request.location == .inPlace {
                 job.request.location = .sameFolder
                 job.request.locationFromSettings = false

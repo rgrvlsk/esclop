@@ -228,6 +228,8 @@ func firstError(_ text: String) -> PipelineDiagnostic? {
     let e = try #require(firstError("downscale(factor: 2)"))
     #expect(e.column == 19)
     #expect(e.message.contains("only scales down"))
+    // `Double` reads these; nobody means them, and JSON cannot carry them to the app.
+    for text in ["nan", "inf", "1e999"] { #expect(firstError("downscale(factor: \(text))") != nil) }
     let pct = try #require(firstError("downscale(factor: 50%)"))
     #expect(pct.replacement == "0.5")
 }

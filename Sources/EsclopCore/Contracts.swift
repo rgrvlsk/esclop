@@ -219,6 +219,9 @@ public struct OptimisationRequest: Codable, Identifiable, Sendable {
     /// Its results are never uploaded on their own: nobody can tell that the source is still the
     /// file the person means.
     package var staysHere: Bool?
+    /// The source as an earlier result, a card or the clipboard knows it. Another file there by the
+    /// time the job starts is worked on, but the result stays here (`staysHere`).
+    package var knownVersion: FileVersion?
     /// The job's pipeline as it was when asked for, encoded, for the app to run and check instead of
     /// what its name stands for by then. Only on the way to the app.
     package var askedPipeline: Data?
@@ -294,7 +297,7 @@ public struct OptimisationResult: Codable, Identifiable, Sendable {
     /// whatever ran before it, or the file it ended with is gone. nil for any other result.
     public var leftNothing: Bool?
     /// The version put at `output`: the one an upload of this result sends, and the only one
-    /// Restore replaces. Not in the log or on the wire: it is for the process that made it.
+    /// Restore replaces. In the log, not on the wire.
     package var placed: FileVersion?
     /// The version of `source` another run starts from, when there is no backup: the one it was made
     /// from, or the one left there when `output` is the same file. In the log (`ResultsLog`), not on the wire; nil in lines written before 0.2.4.

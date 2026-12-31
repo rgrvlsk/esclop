@@ -179,7 +179,8 @@ package struct HeldPipeline: Sendable {
         (self.name, self.pipeline) = (name, pipeline)
     }
 
-    package var encoded: Data? { (try? pipeline.get()).flatMap { try? JSONCoding.wireEncoder().encode($0) } }
+    /// Throws rather than leave the app to look the name up again.
+    package func encoded() throws -> Data { try JSONCoding.wireEncoder().encode(pipeline.get()) }
 
     package var sendsFiles: Bool { (try? pipeline.get())?.sendsFiles ?? false }
     package var usesUploads: Bool { (try? pipeline.get())?.usesUploads ?? false }
