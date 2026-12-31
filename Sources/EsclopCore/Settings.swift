@@ -382,6 +382,12 @@ public struct AnySetting: Sendable, Identifiable {
     public func isSet(in store: SettingsStore = .shared) -> Bool { isSetter(store) }
     /// Throws when `json` is not a valid value for this setting; writes nothing.
     public func validate(_ json: JSONValue) throws { try validator(json) }
+
+    /// A list without the items its schema does not name.
+    func withoutUnknownItems(_ json: JSONValue) -> JSONValue {
+        guard case let .array(allowed)? = schema.objectValue?["items"]?.objectValue?["enum"], case let .array(items) = json else { return json }
+        return .array(items.filter { $0.stringValue == nil || allowed.contains($0) })
+    }
 }
 
 // MARK: - Registry

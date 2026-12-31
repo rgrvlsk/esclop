@@ -331,14 +331,14 @@ public final class AppModel {
         let linksSince = linkBaseline(for: job, held: held, copy: copy)
         // Made anew for a batch row that runs again: the agent permissions may be others by then.
         let origin = job.request.origin
-        let executorNow = { [weak self] (held: HeldPipeline?) -> JobExecutor? in
-            var executor = self?.executor(for: origin, desktop: origin == .mcp ? nil : desktop, sourceApp: copy?.app) { [weak self] link in
+        let executorNow = { [weak self, weak batch] (held: HeldPipeline?, linksSince: Task<Int, Never>?) -> JobExecutor? in
+            var executor = self?.executor(for: origin, desktop: origin == .mcp ? nil : desktop, sourceApp: copy?.app) { [weak self, weak batch] link in
                 await self?.pipelineLink(link, since: await linksSince?.value, batch: batch)
             }
             executor?.hold(held)
             return executor
         }
-        guard let executor = executorNow(held) else { return JobReport(route: "app") }
+        guard let executor = executorNow(held, linksSince) else { return JobReport(route: "app") }
         var tasks: [(URL, Task<Result<OptimisationResult, PipelineStepFailure>, Never>)] = []
         for source in job.request.sources {
             if let batch {
@@ -360,12 +360,22 @@ public final class AppModel {
             if let cardless { cardlessWork.append(WorkingFile(id: cardless, name: displayName ?? source.lastPathComponent) { task.cancel() }) }
             card?.retry = { [weak self, weak card] in
                 guard let self else { return }
-                if let card { self.dismiss(card) }
                 var again = job
                 again.request.id = UUID()
                 again.request.sources = [source]
                 let held = self.pipelineHeld(for: again)
                 again.request.askedVersions = [source.path: .asked(source)]
+                do {
+                    var executor = self.executor(for: again.request.origin)
+                    executor.hold(held)
+                    try self.checkPermissions(for: again, executor: executor, isRetry: true)
+                } catch {
+                    guard let card else { return }
+                    card.phase = .failed(CardPresentation.message(for: error))
+                    self.announce(card.presentation.accessibilityLabel)
+                    return
+                }
+                if let card { self.dismiss(card) }
                 Task { [again] in await self.run(again, displayName: displayName, context: context, copy: copy, held: held, onResult: onResult) }
             }
             tasks.append((source, task))
@@ -423,7 +433,7 @@ public final class AppModel {
 
     /// Runs one file of a batch; its row can stop it and run it again.
     private func startRow(
-        _ row: BatchRow, in batch: Batch, job: OptimisationJob, held: HeldPipeline?, executor: JobExecutor, executorNow: @escaping (HeldPipeline?) -> JobExecutor?,
+        _ row: BatchRow, in batch: Batch, job: OptimisationJob, held: HeldPipeline?, executor: JobExecutor, executorNow: @escaping (HeldPipeline?, Task<Int, Never>?) -> JobExecutor?,
         linksSince: Task<Int, Never>?, watched: Bool = false, events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) -> Task<Result<OptimisationResult, PipelineStepFailure>, Never> {
         let source = row.source
@@ -434,27 +444,40 @@ public final class AppModel {
             await self.process(source, asked: asked, job: single, held: held, executor: executor, card: nil, row: row, batch: batch, linksSince: linksSince, watched: watched, events: events, onResult: onResult)
         }
         row.cancel = { task.cancel() }
+        holdRetry(of: row, in: batch, job: single, executorNow: executorNow, linksSince: linksSince, onResult: onResult)
+        return task
+    }
+
+    /// What Try Again and a selection's new choice run on a row: `job` with their change, which the
+    /// row holds from then on, also when the permissions refuse it.
+    private func holdRetry(
+        of row: BatchRow, in batch: Batch, job: OptimisationJob, executorNow: @escaping (HeldPipeline?, Task<Int, Never>?) -> JobExecutor?,
+        linksSince: Task<Int, Never>?, onResult: ((OptimisationResult) -> Void)?
+    ) {
+        let source = row.source
         row.runAgain = { [weak self, weak row, weak batch] change in
             guard let self, let row, let batch, row.isFinished else { return }
-            row.state = .waiting
-            self.forgetUpload(of: row)
-            row.restoreError = nil
-            row.editInTrash = false
-            var again = single
+            var again = job
             again.request.id = UUID()
             again.request.askedVersions = [source.path: .asked(source)]
             change(&again)
             let held = self.pipelineHeld(for: again)
-            guard let executor = executorNow(held) else { return }
+            // A job that made no links before may make some now.
+            let linksSince = linksSince ?? self.linkBaseline(for: again, held: held, copy: nil)
+            guard let executor = executorNow(held, linksSince) else { return }
+            row.state = .waiting
+            self.forgetUpload(of: row)
+            row.restoreError = nil
+            row.editInTrash = false
             do {
-                try self.checkPermissions(for: again, executor: executor)
+                try self.checkPermissions(for: again, executor: executor, isRetry: true)
             } catch {
                 row.state = .failed(CardPresentation.message(for: error))
+                self.holdRetry(of: row, in: batch, job: again, executorNow: executorNow, linksSince: linksSince, onResult: onResult)
                 return
             }
             _ = self.startRow(row, in: batch, job: again, held: held, executor: executor, executorNow: executorNow, linksSince: linksSince, events: { _ in }, onResult: onResult)
         }
-        return task
     }
 
     /// Puts one batch file's original back, without a floating result. When that fails the row
@@ -658,13 +681,15 @@ public final class AppModel {
     }
 
     /// What an agent's job may do as the permissions stand now; anyone else's may do anything.
-    func checkPermissions(for job: OptimisationJob, executor: JobExecutor) throws {
+    func checkPermissions(for job: OptimisationJob, executor: JobExecutor, isRetry: Bool = false) throws {
         var usesScripts = false, uploads = false
         if case let .pipeline(pipeline) = job.operation, let runner = executor.pipelineRunner {
             usesScripts = try runner.usesScripts(pipeline)
             uploads = try runner.usesUploads(pipeline)
         }
-        try AgentPolicy(origin: job.request.origin, permissions: service.context.settings).check(job, pipelineUsesScripts: usesScripts, pipelineUploads: uploads)
+        let policy = AgentPolicy(origin: job.request.origin, permissions: service.context.settings)
+        try policy.check(job, pipelineUsesScripts: usesScripts, pipelineUploads: uploads)
+        if isRetry { try policy.checkRunsOnCopies(job) }
     }
 
     private func process(

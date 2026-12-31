@@ -1447,6 +1447,98 @@ struct SilentServer {
         }
     }
 
+    /// An agent's workflow started on the original itself, overwriting turned off since: Try Again
+    /// leaves the original alone, on a card and on a row. A copy made for the agent may still run.
+    @Test(arguments: ["card", "row"], [true, false]) func anAgentsWorkflowOnTheOriginalTriedAgain(way: String, onCopy: Bool) async throws {
+        let (harness, _) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        let model = harness.model, file = harness.temp.png("mine.png"), fm = FileManager.default
+        let taken = harness.temp.url.appendingPathComponent("moved.png")
+        try EsclopSettings.allowOverwriteOriginals.set(!onCopy, in: harness.settings.store)
+        try fm.createDirectory(at: taken, withIntermediateDirectories: false)
+        try model.service.context.pipelines.save(PipelineParser.parse("rename(to: \"moved.png\")", name: "Try"))
+        let ports = IPCPorts(prefix: "dev.esclop.app-tests.\(UUID().uuidString.prefix(8))")
+        let server = AppServer(handler: AppIPCHandler(model: model) {}, ports: ports)
+        try server.start()
+        defer { server.stop() }
+        var context = model.service.context
+        (context.origin, context.useApp, context.app) = (.mcp, true, AppClient(ports: ports, replyTimeout: 30))
+        var job = harness.job(file, origin: .mcp, location: .sameFolder)
+        job.operation = .pipeline("Try")
+        if way == "row" {
+            try EsclopSettings.batchWindowFrom.set(2, in: harness.settings.store)
+            job.request.sources.append(harness.temp.png("second.png"))
+        }
+        try #require(await EsclopService(context).perform(job).failures.count == job.request.sources.count)
+        try fm.removeItem(at: taken)
+        try EsclopSettings.allowOverwriteOriginals.set(false, in: harness.settings.store)
+        if way == "row" { try #require(model.batch?.rows.first).retry() } else { try #require(model.cards.first).retry?() }
+        #expect(await eventually { model.activeFiles == 0 && (way == "row" ? model.batch?.rows.first?.isFinished == true : model.cards.last?.isWorking == false) && fm.fileExists(atPath: taken.path) == onCopy })
+        #expect(fm.fileExists(atPath: file.path))
+        // Refused, it can be tried again.
+        if !onCopy { #expect(way == "row" ? model.batch?.rows.first?.canRetry == true : model.cards.first?.failure != nil) }
+    }
+
+    /// A selection's new choice refused by the permissions is what Try Again runs, not the workflow
+    /// or upload that came before it.
+    @Test(arguments: [true, false]) func aRefusedChoiceIsTheOneTriedAgain(workflow: Bool) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, file = harness.temp.png("mine.png")
+        try EsclopSettings.allowOverwriteOriginals.set(true, in: harness.settings.store)
+        try EsclopSettings.allowUploads.set(true, in: harness.settings.store)
+        try model.service.context.pipelines.save(PipelineParser.parse("upload(to: \"Fake\")", name: "Send"))
+        var job = harness.job(file, origin: .mcp, location: .inPlace)
+        job.operation = workflow ? .pipeline("Send") : .upload(target: "Fake")
+        let batch = model.openBatch(origin: .mcp)
+        try #require(await model.run(job, batch: batch).failures.isEmpty)
+        let row = try #require(batch.rows.first)
+        try #require(uploader.started.count == 1)
+        try EsclopSettings.allowOverwriteOriginals.set(false, in: harness.settings.store)
+        await model.rerun([row], as: .jpeg)
+        try #require(row.isFinished && row.canRetry && harness.requests.requests.isEmpty)
+        try EsclopSettings.allowOverwriteOriginals.set(true, in: harness.settings.store)
+        row.retry()
+        #expect(await eventually { row.isFinished && harness.requests.requests.count == 1 })
+        #expect(harness.requests.requests.last?.format == .jpeg)
+        #expect(uploader.started.count == 1)
+    }
+
+    /// A row whose workflow got its upload step since: the link does not replace a newer copy.
+    @Test func aRetrysLinkLeavesANewerCopy() async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        let model = harness.model, file = harness.temp.png("mine.png"), store = model.service.context.pipelines
+        try FileManager.default.createDirectory(at: harness.temp.url.appendingPathComponent("taken.png"), withIntermediateDirectories: false)
+        try store.save(PipelineParser.parse("rename(to: \"taken.png\")", name: "Later"))
+        var job = harness.job(file)
+        job.operation = .pipeline("Later")
+        let batch = model.openBatch(origin: .dropZone)
+        try #require(await model.run(job, batch: batch).failures.count == 1)
+        try store.save(PipelineParser.parse("upload(to: \"Fake\")", name: "Later"), overwrite: true)
+        let row = try #require(batch.rows.first)
+        row.retry()
+        try #require(await eventually { uploader.active == 1 })
+        harness.pasteboard.clearContents()
+        harness.pasteboard.setString("newer", forType: .string)
+        uploader.answer()
+        try #require(await eventually { row.isFinished && model.activeFiles == 0 })
+        await harness.clipboardSettles()
+        #expect(harness.pasteboard.string(forType: .string) == "newer")
+    }
+
+    /// A batch another one replaced goes away with its rows.
+    @Test(arguments: [RequestOrigin.dropZone, .mcp]) func aReplacedBatchIsLetGo(origin: RequestOrigin) async throws {
+        let harness = Harness(), model = harness.model
+        weak var old: Batch?
+        do {
+            let batch = model.openBatch(origin: origin)
+            old = batch
+            await model.run(harness.job(harness.temp.png("a.png"), origin: origin, location: .sameFolder), batch: batch)
+        }
+        _ = model.openBatch(origin: origin)
+        await harness.clipboardSettles()
+        #expect(await eventually { old == nil })
+    }
+
     /// What an earlier version may have stored: an agent's results never go up on their own.
     @Test func anAgentsResultNeverGoesUpOnItsOwn() async throws {
         let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))

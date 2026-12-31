@@ -172,6 +172,7 @@ import Testing
         var held = request
         held.sourceVersion = .asked(file)
         held.askedVersions = [file.path: .asked(file)]
+        held.workingCopies = [file.path]
         held.staysHere = true
         held.knownVersion = .asked(file)
         held.askedPipeline = Data([1])

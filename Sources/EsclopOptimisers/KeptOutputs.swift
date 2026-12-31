@@ -34,6 +34,7 @@ public final class KeptOutputs: @unchecked Sendable {
             // Which version it must be is the job's to check; its content is in the key.
             request.sourceVersion = nil
             request.askedVersions = nil
+            request.workingCopies = nil
             request.staysHere = nil
             request.knownVersion = nil
             request.askedPipeline = nil

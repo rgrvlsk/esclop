@@ -116,6 +116,7 @@ extension AppModel {
                 if staysHere { job.request.staysHere = true }
                 // A selection is a new operation, like reprocessing a card. Only Retry
                 // should replay a workflow (including scripts and uploads).
+                if case .upload = job.operation { job.operation = .optimise }
                 if case .pipeline = job.operation {
                     job.operation = .optimise
                     if besideOriginal, job.request.location == .inPlace {

@@ -316,6 +316,9 @@ final class EventLog: @unchecked Sendable {
             #expect(throws: EsclopError.self) { try policy("allowUploads").checkSettingsChange(descriptor) }
             #expect(throws: Never.self) { try policy("allowSettingsChanges", "allowUploads").checkSettingsChange(descriptor) }
         }
+        // A workflow that uploads when a trigger runs it is an automatic upload as well.
+        #expect(throws: EsclopError.self) { try policy("allowSettingsChanges").checkPipelineWrite(replacing: false, usesScripts: false, sendsByItself: true) }
+        #expect(throws: Never.self) { try policy("allowUploads").checkPipelineWrite(replacing: false, usesScripts: false, sendsByItself: true) }
         let plain = try settings.descriptor(forKey: "batchWindowFrom")
         #expect(throws: Never.self) { try policy("allowSettingsChanges").checkSettingsChange(plain) }
     }

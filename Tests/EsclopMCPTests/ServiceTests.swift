@@ -135,6 +135,11 @@ import Testing
         #expect(throws: Never.self) { try service.writePipeline(name: "agent", source: "---\ntriggers: mcp\n---\noptimise", replace: false) }
 
         let allowed = makeService(temp, origin: .mcp, allow: [.allowSettingsChanges])
+        // One that uploads needs that permission too, to run by itself.
+        try allowed.context.pipelines.save(text: "upload(to: \"R2\")", name: "sends", overwrite: true)
+        #expect(throws: EsclopError.self) { try allowed.attach(.dropZone, to: "sends") }
+        #expect(throws: EsclopError.self) { try allowed.writePipeline(name: "sends-too", source: "---\ntriggers: dropZone\n---\nupload(to: \"R2\")", replace: false) }
+        #expect(throws: Never.self) { try allowed.attach(.mcp, to: "sends") }
         let attached = try allowed.attach(.folder(temp.url.path), to: "p")
         #expect(attached.triggers == [.folder(temp.url.path)])
         #expect(throws: EsclopError.self) { try service.deletePipeline("p") }

@@ -79,6 +79,8 @@ public enum SettingsFile {
                 read.unknown.append(key)
                 continue
             }
+            // Kept by earlier versions, though nothing used them: no reason to refuse the file.
+            let value = setting.withoutUnknownItems(value)
             do {
                 try setting.validate(value)
             } catch {

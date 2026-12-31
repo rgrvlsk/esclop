@@ -72,6 +72,15 @@ public struct AgentPolicy: Sendable {
         }
     }
 
+    /// A workflow asked for while overwriting was on runs on the original itself. Tried again with it
+    /// off, it may not: its steps choose their own places.
+    package func checkRunsOnCopies(_ job: OptimisationJob) throws {
+        guard applies, case .pipeline = job.operation, !permissions.isAllowed(.allowOverwriteOriginals) else { return }
+        for source in job.request.sources where job.request.workingCopies?.contains(source.path) != true {
+            throw refusal(.allowOverwriteOriginals, "This pipeline was started on \(source.path) itself, and overwriting originals is off for agents by now")
+        }
+    }
+
     public func checkSettingsChange(_ descriptor: SettingDescriptor) throws {
         guard applies else { return }
         guard descriptor.agentWritable else {
@@ -87,8 +96,12 @@ public struct AgentPolicy: Sendable {
         }
     }
 
-    public func checkPipelineWrite(replacing: Bool, usesScripts: Bool) throws {
+    /// `sendsByItself`: it has steps that send files away and a trigger that runs it.
+    public func checkPipelineWrite(replacing: Bool, usesScripts: Bool, sendsByItself: Bool = false) throws {
         guard applies else { return }
+        if sendsByItself, !permissions.isAllowed(.allowUploads) {
+            throw refusal(.allowUploads, "This pipeline sends files away and would run on its own, and uploading files is off for agents")
+        }
         if usesScripts, !permissions.isAllowed(.allowRunScripts) {
             throw refusal(.allowRunScripts, "This pipeline has a runScript or runShortcut step, and script steps are off for agents. Use built-in steps instead")
         }

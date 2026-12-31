@@ -152,10 +152,12 @@ public struct EsclopService: Sendable {
         if case .pipeline = job.operation, policy.applies, !policy.allowed(.allowOverwriteOriginals) {
             // Pipeline steps choose their own locations (optimise works in place). An agent that may
             // not overwrite originals runs the pipeline on copies written where it asked.
+            var copies: [String] = []
             job.request.sources = try job.request.sources.compactMap { source in
                 do {
                     guard let copy = try workingCopy(of: source, location: job.request.location, asked: asked[source.path]) else { return source }
                     asked[copy.url.path] = copy.version
+                    copies.append(copy.url.path)
                     return copy.url
                 } catch let error as EsclopError where error == .changedMeanwhile || error == .fileNotFound(source.path) {
                     // Not there, or no longer what was asked for: the others go on.
@@ -163,6 +165,7 @@ public struct EsclopService: Sendable {
                     return nil
                 }
             }
+            job.request.workingCopies = copies
             if job.request.sources.isEmpty, !notCopied.isEmpty { return JobReport(failures: notCopied) }
         }
         if !asked.isEmpty { job.request.askedVersions = asked }
@@ -253,7 +256,7 @@ public struct EsclopService: Sendable {
         if exists, !replace {
             throw EsclopError.invalidArgument("A pipeline named \(name) already exists. Pass replace to overwrite it (the old one goes to the Trash).")
         }
-        try policy.checkPipelineWrite(replacing: exists, usesScripts: parsed.usesScripts)
+        try policy.checkPipelineWrite(replacing: exists, usesScripts: parsed.usesScripts, sendsByItself: parsed.sendsFiles && !parsed.automationTriggers.isEmpty)
         if policy.applies, !parsed.automationTriggers.isEmpty {
             try policy.checkAutomationChange()
         }
@@ -286,7 +289,7 @@ public struct EsclopService: Sendable {
             try context.pipelines.install(preset: name)
         }
         let pipeline = try loadPipeline(name)
-        if policy.applies, pipeline.usesScripts { try policy.checkPipelineWrite(replacing: false, usesScripts: true) }
+        try policy.checkPipelineWrite(replacing: false, usesScripts: pipeline.usesScripts, sendsByItself: pipeline.sendsFiles && trigger != .cli && trigger != .mcp)
         try context.pipelines.attach(trigger, to: pipeline.name)
         return try loadPipeline(pipeline.name)
     }

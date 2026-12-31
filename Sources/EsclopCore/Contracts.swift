@@ -216,6 +216,8 @@ public struct OptimisationRequest: Codable, Identifiable, Sendable {
     /// The same for each of `sources`, by path, as they were when the person or agent asked: a job
     /// can wait for its turn, or for the app to start.
     package var askedVersions: [String: FileVersion]?
+    /// Which of `sources`, by path, are copies made for an agent's workflow, not the person's files.
+    package var workingCopies: [String]?
     /// Its results are never uploaded on their own: nobody can tell that the source is still the
     /// file the person means.
     package var staysHere: Bool?
