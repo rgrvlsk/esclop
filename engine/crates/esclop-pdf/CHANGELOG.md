@@ -6,6 +6,17 @@ All notable changes to esclop-pdf are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Images reserve the most their own path allocates instead of five decoded copies, so more
+  scanned pages are recompressed at once. The output is the same.
+- A JPEG 2000 page reserves what its decoder takes, and gives that back before it is encoded.
+- With a page for every thread, each resizes on its own thread instead of a shared pool.
+- After a quality that misses the fidelity gate by far, a draft encode rules out the next ones.
+
+### Fixed
+- The 16 GB limit on decoded data counts each image and stream once, by its decoded size: long
+  colour scans were refused near 130 A4 pages at 300 dpi.
+
 ## [0.1.0]
 
 The PDF engine of L'Esclop 0.1.1 as a library, with the same output.

@@ -6,8 +6,8 @@ use crate::error::{Failure, Result};
 use crate::images::ImagePlan;
 use crate::{Ctx, KeptReason, Options, Report, Stage, budget, deflate, fonts, images, inline, integrity, placement};
 use lopdf::{Document, LoadOptions, Object, ObjectId, SaveOptions, Stream};
-use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(test)]
@@ -261,63 +261,60 @@ pub fn rewrite(input: Vec<u8>, settings: &Settings, ctx: Ctx) -> Result<(Vec<u8>
         batches.last_mut().expect("one batch").push(id);
     }
     for batch in batches {
-        let replaced: Vec<(ObjectId, Stream)> = batch
-            .par_iter()
-            .map(|id| -> Result<Option<(ObjectId, Stream)>> {
-                if ctx.is_cancelled() {
-                    return Err(Failure::cancelled());
+        let replaced: Vec<(ObjectId, Stream)> = on_threads(&batch, |id| -> Result<Option<(ObjectId, Stream)>> {
+            if ctx.is_cancelled() {
+                return Err(Failure::cancelled());
+            }
+            let Ok(Object::Stream(s)) = doc.get_object(*id) else { return Ok(None) };
+            let new = if s.dict.get(b"Subtype").and_then(|t| t.as_name()).ok() == Some(b"Image") {
+                if !images {
+                    return Ok(None);
                 }
-                let Ok(Object::Stream(s)) = doc.get_object(*id) else { return Ok(None) };
-                let new = if s.dict.get(b"Subtype").and_then(|t| t.as_name()).ok() == Some(b"Image") {
-                    if !images {
-                        return Ok(None);
-                    }
-                    // Masks are never resampled, and a /Matte mask must keep its image's size.
-                    let image_dpi = dpi.filter(|_| !matted.contains(id));
-                    let drawn_dpi = drawn.get(id).map(|p| p.dpi);
-                    // ponytail: planned, not applied: an image the SSIM gate keeps at full size
-                    // still gets the low-dpi cap, and the reply's quality is the cap. Decide
-                    // after `checked_scale` if that image turns up larger than the default.
-                    let downsampled = images::planned_scale(image_dpi, drawn_dpi) < 1.0;
-                    let plan = ImagePlan {
-                        jpeg_quality: if downsampled { jpeg_quality } else { kept_size_quality },
-                        dpi: image_dpi,
-                        drawn_dpi,
-                        is_mask: masks.contains(id),
-                        // Without downsampling a JPEG is passed through (re-coded losslessly).
-                        reencode_jpeg: dpi.is_some(),
-                        // Each image may lose its share of the page's SSIM budget (see `placement`).
-                        min_ssim: image_gate(min_ssim, image_floor, drawn.get(id).map(|p| p.allowance)),
-                    };
-                    let new = match images::recompress(&doc, s, &plan, &budget) {
-                        Ok(n) => n,
-                        Err(e) if budget.exhausted() => return Err(e),
-                        Err(_) => None,
-                    };
-                    if new.as_ref().is_some_and(|(n, changed)| *changed && n.content.len() < s.content.len()) {
-                        lossy.fetch_add(1, Ordering::Relaxed);
-                    }
-                    if new.as_ref().is_some_and(|(n, _)| n.content.len() < s.content.len()) {
-                        images_rewritten.fetch_add(1, Ordering::Relaxed);
-                    }
-                    new.map(|(n, _)| n)
-                } else {
-                    let new = recompress_stream(s, &budget)?;
-                    if new.as_ref().is_some_and(|n| n.content.len() < s.content.len()) {
-                        streams_recompressed.fetch_add(1, Ordering::Relaxed);
-                    }
-                    new
+                // Masks are never resampled, and a /Matte mask must keep its image's size.
+                let image_dpi = dpi.filter(|_| !matted.contains(id));
+                let drawn_dpi = drawn.get(id).map(|p| p.dpi);
+                // ponytail: planned, not applied: an image the SSIM gate keeps at full size
+                // still gets the low-dpi cap, and the reply's quality is the cap. Decide
+                // after `checked_scale` if that image turns up larger than the default.
+                let downsampled = images::planned_scale(image_dpi, drawn_dpi) < 1.0;
+                let plan = ImagePlan {
+                    jpeg_quality: if downsampled { jpeg_quality } else { kept_size_quality },
+                    dpi: image_dpi,
+                    drawn_dpi,
+                    is_mask: masks.contains(id),
+                    // Without downsampling a JPEG is passed through (re-coded losslessly).
+                    reencode_jpeg: dpi.is_some(),
+                    // Each image may lose its share of the page's SSIM budget (see `placement`).
+                    min_ssim: image_gate(min_ssim, image_floor, drawn.get(id).map(|p| p.allowance)),
                 };
-                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if n.is_multiple_of(16) {
-                    ctx.progress(0.05 + 0.85 * n as f32 / total as f32, Stage::Compress);
+                let new = match images::recompress(&doc, s, &plan, &budget) {
+                    Ok(n) => n,
+                    Err(e) if budget.exhausted() => return Err(e),
+                    Err(_) => None,
+                };
+                if new.as_ref().is_some_and(|(n, changed)| *changed && n.content.len() < s.content.len()) {
+                    lossy.fetch_add(1, Ordering::Relaxed);
                 }
-                Ok(new.filter(|n| n.content.len() < s.content.len()).map(|n| (*id, n)))
-            })
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .flatten()
-            .collect();
+                if new.as_ref().is_some_and(|(n, _)| n.content.len() < s.content.len()) {
+                    images_rewritten.fetch_add(1, Ordering::Relaxed);
+                }
+                new.map(|(n, _)| n)
+            } else {
+                let new = recompress_stream(s, &budget)?;
+                if new.as_ref().is_some_and(|n| n.content.len() < s.content.len()) {
+                    streams_recompressed.fetch_add(1, Ordering::Relaxed);
+                }
+                new
+            };
+            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if n.is_multiple_of(16) {
+                ctx.progress(0.05 + 0.85 * n as f32 / total as f32, Stage::Compress);
+            }
+            Ok(new.filter(|n| n.content.len() < s.content.len()).map(|n| (*id, n)))
+        })?
+        .into_iter()
+        .flatten()
+        .collect();
         ctx.check()?;
         for (id, s) in replaced {
             doc.objects.insert(id, Object::Stream(s));
@@ -617,10 +614,49 @@ fn matte_parents(doc: &Document) -> HashSet<ObjectId> {
     out
 }
 
+/// `work` on every item, on as many threads as rayon has, results in order; stops at an error.
+/// Not on rayon's threads: the image resizer splits its work over those, and a rayon thread
+/// waiting for its parts may start another item, which would wait for the memory the first holds.
+/// With an item for every thread, each is a rayon pool of its own: handing every small resize to
+/// the shared one and waiting for it took four times as long as the resize.
+pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> Result<R> + Sync) -> Result<Vec<R>> {
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(Vec::with_capacity(items.len()));
+    let failed = Mutex::new(None);
+    let threads = rayon::current_num_threads();
+    let one_each = items.len() >= threads;
+    std::thread::scope(|s| {
+        for _ in 0..threads.min(items.len()) {
+            s.spawn(|| {
+                let alone = rayon::ThreadPoolBuilder::new().num_threads(1).use_current_thread();
+                let _alone = one_each.then(|| alone.build());
+                while let Some((i, item)) = {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    items.get(i).map(|t| (i, t))
+                } {
+                    match work(item) {
+                        Ok(r) => done.lock().unwrap_or_else(|e| e.into_inner()).push((i, r)),
+                        Err(e) => {
+                            failed.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e);
+                            next.store(items.len(), Ordering::Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    if let Some(e) = failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(e);
+    }
+    let mut done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+    done.sort_unstable_by_key(|(i, _)| *i);
+    Ok(done.into_iter().map(|(_, r)| r).collect())
+}
+
 /// Flate or unfiltered streams other than images, recompressed. Metadata streams stay as they
 /// are (PDF/A wants XMP readable without decoding), and so do streams with predictors or other
 /// filters.
-fn recompress_stream(s: &Stream, budget: &budget::Budget) -> Result<Option<Stream>> {
+pub(crate) fn recompress_stream(s: &Stream, budget: &budget::Budget) -> Result<Option<Stream>> {
     let d = &s.dict;
     let ty = d.get(b"Type").and_then(|t| t.as_name()).ok();
     if matches!(ty, Some(b"Metadata" | b"XRef" | b"ObjStm")) || d.has(b"DecodeParms") {
@@ -633,7 +669,11 @@ fn recompress_stream(s: &Stream, budget: &budget::Budget) -> Result<Option<Strea
     // Room for twenty times the stored size: a stream that inflates more is already compact
     // and stays as stored.
     let room = (s.content.len() * 20).clamp(1 << 20, budget::MAX_STREAM);
-    let Some(_hold) = budget.hold(room * 2)? else { return Ok(None) };
+    if room * 2 > budget::MAX_STREAM {
+        return Ok(None);
+    }
+    // Inflating doubles its buffer as it goes: old and new together while it grows.
+    let _hold = budget.hold(room * 2 + deflate::zlib_need(0));
     // No filter (or an empty `/Filter []`, which lopdf decodes to nothing): the stored bytes are
     // the data.
     // Strict inflate, not lopdf's: lopdf stopped 5 kB short of a valid 165 kB font program
@@ -646,6 +686,7 @@ fn recompress_stream(s: &Stream, budget: &budget::Budget) -> Result<Option<Strea
             Err(_) => return Ok(None),
         }
     };
+    budget.count(data.len())?;
     if data.is_empty() && !s.content.is_empty() {
         return Ok(None);
     }
