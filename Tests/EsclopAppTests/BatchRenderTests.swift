@@ -90,7 +90,8 @@ import Testing
         window.contentView = NSHostingView(rootView: BatchHeader(batch: batch, app: harness.model, figures: figures))
         window.orderFrontRegardless()
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(100))
+        // The header sees a change only once it has drawn, which a busy Mac may put off.
+        window.contentView?.layoutSubtreeIfNeeded()
         figures.refresh()
         batch.pause()
         #expect(await eventually { figures.shown.info == BatchPresentation(batch: batch) })
