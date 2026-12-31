@@ -49,6 +49,37 @@ import Testing
         }
     }
 
+    /// A step may name any place: for an agent that may not overwrite, a file there stays, unless
+    /// the run made it. The person's own workflows replace it, as before.
+    @Test func anAgentsStepsReplaceNothing() async throws {
+        let world = try await TestWorld()
+        defer { Task { await world.finish() } }
+        let file = world.file("shot.png"), taken = world.file("taken.png"), out = world.file("out.png"), second = world.file("second.png")
+        try Fixture.png(file)
+        try Fixture.png(taken, width: 400, height: 300)
+        let bytes = try Data(contentsOf: taken)
+        let size = try Data(contentsOf: file).count
+        for step in [PipelineStep.targetSize(bytes: size * 2, location: .path(taken.path)), .downscale(factor: 0.5, location: .path(taken.path))] {
+            let options = PipelineRunOptions(origin: .mcp, allowDelete: false, temporaryDirectory: world.file("temporary"))
+            let refused = await PipelineRunner(engine: world.engine).run(steps: [step], on: [file], options: options)
+            #expect(refused.files.first?.status != .completed)
+            #expect(try Data(contentsOf: taken) == bytes)
+            #expect(world.backups.entries().isEmpty)
+            // Over what the same run wrote.
+            let twice = await PipelineRunner(engine: world.engine).run(
+                steps: [out, second, out].map { .downscale(factor: 0.9, location: .path($0.path)) }, on: [file], options: options
+            )
+            #expect(twice.files.first?.status == .completed)
+            for made in [out, second] { try FileManager.default.removeItem(at: made) }
+            for entry in world.backups.entries() { try world.backups.delete(entry) }
+        }
+        let mine = await PipelineRunner(engine: world.engine).run(
+            steps: [.downscale(factor: 0.5, location: .path(taken.path))], on: [file], options: PipelineRunOptions(origin: .app, temporaryDirectory: world.file("temporary"))
+        )
+        #expect(mine.files.first?.status == .completed)
+        #expect(try Data(contentsOf: taken) != bytes)
+    }
+
     /// In place with a new extension the source is removed instead of replaced: not a newer one.
     @Test func aConversionLeavesTheNewerVersionToo() async throws {
         try await withEdit("mv newer.png shot.png") { world, engine in

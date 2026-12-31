@@ -6,6 +6,7 @@
 import AppKit
 import EsclopCore
 import EsclopIPC
+import EsclopMCP
 import EsclopOptimisers
 import EsclopPipelines
 import Foundation
@@ -406,8 +407,9 @@ extension AppModel {
         job.request.showResultUI = true
         // The file the card shows now, not one put back before the job starts.
         let file = card.shownFile
-        if sendsFiles(job) { job.request.askedVersions = [file.path: .asked(file)] }
-        Task { await run(job) }
+        let held = pipelineHeld(for: job)
+        if sendsFiles(job, held: held) { job.request.askedVersions = [file.path: .asked(file)] }
+        Task { [job] in await run(job, held: held) }
     }
 }
 

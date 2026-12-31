@@ -604,7 +604,7 @@ import UniformTypeIdentifiers
         #expect(world.backups.entries().count == 1)
         let again = world.file("agent.png")
         try Fixture.png(again)
-        await #expect(throws: EsclopError.notPermitted(ResultWriter.agentOverwriteMessage)) {
+        await #expect(throws: EsclopError.notPermitted(EsclopError.agentOverwriteMessage)) {
             try await world.engine.optimise(again, request: world.request(again, origin: .mcp, location: .path("%d/%f.%e")), progress: { _ in })
         }
     }

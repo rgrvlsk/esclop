@@ -9,6 +9,7 @@
 import AppKit
 import EsclopCore
 import EsclopIPC
+import EsclopMCP
 import EsclopOptimisers
 import Foundation
 
@@ -32,7 +33,7 @@ extension AppModel {
         card.uploadTarget = target
         // Stays on screen while it goes.
         card.machine.refreshed(at: now(), hideAfter: nil)
-        card.uploadTask = upload(card.shownFile, to: target, on: card, since: since, copy: copy) { [weak self, weak card] in
+        card.uploadTask = upload(card.shownFile, of: card.result, to: target, on: card, since: since, copy: copy) { [weak self, weak card] in
             guard let self, let card else { return }
             card.uploadTask = nil
             self.settle(card)
@@ -56,7 +57,7 @@ extension AppModel {
     /// or without one the file as it is now (an upload fails if it changes first), never what its path holds when the turn comes.
     @discardableResult
     func upload(
-        _ file: URL, to target: String?, on view: (any ShowsUpload)?, batch: Batch? = nil, since: Int? = nil,
+        _ file: URL, of result: OptimisationResult?, to target: String?, on view: (any ShowsUpload)?, batch: Batch? = nil, since: Int? = nil,
         copy: Result<UploadCopy, EsclopError>? = nil, finished: @escaping @MainActor () -> Void = {}
     ) -> Task<Void, Never> {
         let uploader = uploader, gate = uploadGate
@@ -66,6 +67,7 @@ extension AppModel {
         if let batch, let since, batch.linksSince == nil { batch.linksSince = since }
         let asked = FileVersion(file)
         let task = Task { [weak self] in
+            defer { self?.uploadsUnderWay[turn] = nil }
             let sent: Result<UploadCopy, EsclopError> = if let copy { copy } else { await UploadCopy.make(of: file, version: asked) }
             await gate.acquire()
             let outcome: Result<URL, EsclopError>
@@ -121,6 +123,7 @@ extension AppModel {
             finished()
         }
         view?.uploadTask = task
+        if let result { uploadsUnderWay[turn] = (Self.restoreKeys(of: result), task) }
         return task
     }
 
@@ -161,21 +164,18 @@ extension AppModel {
     /// The clipboard's change count as a job starts, for the links it may make later (automatic
     /// uploads, a pipeline's upload step): a copied file's is its copy's. nil when the job makes
     /// none. Read off the main actor; the task starts as the job does.
-    func linkBaseline(for job: OptimisationJob, copy: ClipboardCopy?) -> Task<Int, Never>? {
+    func linkBaseline(for job: OptimisationJob, held: HeldPipeline?, copy: ClipboardCopy?) -> Task<Int, Never>? {
         if let count = copy?.changeCount { return Task { count } }
-        let pipelineUploads: Bool = if case let .pipeline(name) = job.operation {
-            (try? service.context.pipelines.resolve(name))?.usesUploads ?? false
-        } else { false }
-        guard pipelineUploads || uploadsAutomatically(job) else { return nil }
+        guard held?.usesUploads == true || uploadsAutomatically(job, held: held) else { return nil }
         let clipboard = clipboard
         return Task { await clipboard.run { $0.changeCount() } }
     }
 
     /// Whether this job's results are uploaded on their own (`uploadAutomatically`).
-    func uploadsAutomatically(_ job: OptimisationJob) -> Bool {
+    func uploadsAutomatically(_ job: OptimisationJob, held: HeldPipeline?) -> Bool {
         if case .upload = job.operation { return false }
         // A pipeline with its own upload step has uploaded already.
-        if case let .pipeline(name) = job.operation, (try? service.context.pipelines.resolve(name))?.usesUploads ?? false { return false }
+        if held?.usesUploads == true { return false }
         let sources = EsclopSettings.uploadAutomatically.value(in: settings)
         return sources.contains(job.request.origin.rawValue) && !uploadTargets.isEmpty
     }

@@ -307,6 +307,17 @@ public enum PathInput {
         return out
     }
 
+    /// The files as they are now, by path, also by the path a link of theirs leads to (`resolvingLink`).
+    package static func versions(of files: [URL]) -> [String: FileVersion] {
+        var versions: [String: FileVersion] = [:]
+        for file in files {
+            let version = FileVersion.asked(file)
+            versions[file.path] = version
+            versions[resolvingLink(file).path] = version
+        }
+        return versions
+    }
+
     /// A link becomes the file it points at, so the result replaces that file and the link keeps
     /// pointing at it (the link's own size made every link "already as small"). Only when the
     /// target's name says its kind: a result named from `store/abc123` would be a new file beside

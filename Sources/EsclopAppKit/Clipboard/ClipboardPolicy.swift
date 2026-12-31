@@ -22,6 +22,8 @@ public struct ClipboardCopy: Equatable, Sendable {
     public var changeCount: Int
     public var app: String?
     public var types: Set<String>
+    /// The copied files as they were then (`PathInput.versions`), for what sends them away.
+    package var versions: [String: FileVersion] = [:]
 
     public init(changeCount: Int, app: String? = nil, types: Set<String> = []) {
         self.changeCount = changeCount
@@ -31,6 +33,13 @@ public struct ClipboardCopy: Equatable, Sendable {
 }
 
 public enum ClipboardAction: Equatable, Sendable {
+    /// With the copied files' versions, unless it has them.
+    package func withVersions() -> ClipboardAction {
+        guard case .optimiseFiles(let urls, let copied, var copy) = self, copy.versions.isEmpty else { return self }
+        copy.versions = PathInput.versions(of: urls)
+        return .optimiseFiles(urls, copied: copied, copy)
+    }
+
     case ignore(Reason)
     case optimiseImage(Data, UTType, ClipboardCopy)
     /// The files to optimise, and every file copied, in order: the results go back in their places.

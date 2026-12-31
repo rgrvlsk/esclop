@@ -444,3 +444,8 @@ public protocol OptimisationEngine: Sendable {
     func stripMetadata(_ source: URL, request: OptimisationRequest) async throws -> OptimisationResult
     func supports(_ url: URL) -> Bool
 }
+
+package extension EsclopError {
+    static let agentOverwriteMessage =
+        "agents may not overwrite originals. Choose another output location, or allow it in Settings → Agents (esclop://settings/agents/allowOverwriteOriginals)"
+}

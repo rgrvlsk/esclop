@@ -408,6 +408,20 @@ final class HoldingApp: AppRequestHandler, @unchecked Sendable {
         _ = try? await call.value
     }
 
+    /// Cropping a PDF is no way over a file that is there, for an agent that may not overwrite:
+    /// also when the file came after the request was allowed.
+    @Test func anAgentsPDFReplacesNothing() async throws {
+        let temp = TempDir()
+        let taken = temp.file("taken.pdf"), before = try Data(contentsOf: taken)
+        let executor = makeService(temp, origin: .mcp).executor
+        #expect(!executor.mayOverwrite)
+        let request = OptimisationRequest(sources: [temp.file("in.pdf")], origin: .mcp, location: .path(taken.path))
+        await #expect(throws: EsclopError.notPermitted(EsclopError.agentOverwriteMessage)) {
+            _ = try await executor.process(request.sources[0], job: OptimisationJob(request: request, operation: .uncropPDF)) { _ in }
+        }
+        #expect(try Data(contentsOf: taken) == before)
+    }
+
     /// A client that cancels a tool call (notifications/cancelled) stops the job the app runs for it.
     @Test func aCancelledCallStopsTheAppsJob() async throws {
         let temp = TempDir()

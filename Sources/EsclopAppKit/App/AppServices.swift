@@ -32,6 +32,8 @@ public final class AppServices {
     private var volumeObservers: [NSObjectProtocol] = []
     private var isStarted = false
     private var heldFiles: [URL] = []
+    /// Those as they were when they were opened.
+    private var heldVersions: [String: FileVersion] = [:]
     /// The hourly sweep of old backups and temporary files (`BackupPruner.prune`).
     private var sweep: Task<Void, Never>?
     let watcher: ClipboardWatcher
@@ -96,6 +98,8 @@ public final class AppServices {
             // On the clipboard queue, where the keeper's state lives.
             onCopy: { [keeper = model.clipboard] copy in keeper.noteCopy(copy) },
             onAction: { [weak model] action in
+                // Here: the main actor may be busy.
+                let action = action.withVersions()
                 Task { @MainActor in model?.handleClipboard(action) }
             }
         )
@@ -245,7 +249,7 @@ public final class AppServices {
     func releaseHeldFiles() {
         isStarted = true
         if !heldFiles.isEmpty { open(heldFiles) }
-        heldFiles = []
+        (heldFiles, heldVersions) = ([], [:])
     }
 
     /// Handles `esclop://` links (`esclop://settings/...` opens the Settings window there) and
@@ -254,7 +258,14 @@ public final class AppServices {
     public func open(_ urls: [URL]) {
         let files = urls.filter(\.isFileURL)
         // Open With on a closed app sends the files before launch finishes: they wait for `start`.
-        if !files.isEmpty { if isStarted { model.optimiseDropped(files, harder: false) } else { heldFiles += files } }
+        if !files.isEmpty {
+            if isStarted {
+                model.optimiseDropped(files, harder: false, keepOriginals: false, versions: heldVersions)
+            } else {
+                heldFiles += files
+                heldVersions.merge(PathInput.versions(of: files)) { first, _ in first }
+            }
+        }
         for url in urls where !url.isFileURL && !settingsWindow.open(url) && !pipelinesWindow.open(url) && !compareWindow.open(url) && !dropZone.open(url) {
 
             log.info("Ignored a link L'Esclop does not handle: \(url.absoluteString, privacy: .private)")

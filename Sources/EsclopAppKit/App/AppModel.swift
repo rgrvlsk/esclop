@@ -265,6 +265,8 @@ public final class AppModel {
     @ObservationIgnored var onPauseChange: (() -> Void)?
     /// Opens the compare window on a result.
     @ObservationIgnored public var onCompare: ((OptimisationResult) -> Void)?
+    /// The uploads of results, by turn, with the results' `restoreKeys`.
+    @ObservationIgnored var uploadsUnderWay: [UUID: (keys: Set<UUID>, task: Task<Void, Never>)] = [:]
     /// Opens a file with an app.
     @ObservationIgnored var openWithApp: (URL, URL) -> Void = { file, app in
         NSWorkspace.shared.open([file], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
@@ -300,6 +302,18 @@ public final class AppModel {
         events: @escaping @Sendable (JobEvent) -> Void = { _ in },
         onResult: ((OptimisationResult) -> Void)? = nil
     ) async -> JobReport {
+        await run(job, displayName: displayName, context: context, reusing: existing, batch: batch, copy: copy, held: nil, watched: watched, events: events, onResult: onResult)
+    }
+
+    /// `held`: the job's pipeline as it was when someone asked for the job; nil: as it is now.
+    @discardableResult
+    func run(
+        _ job: OptimisationJob, displayName: String? = nil, context: CardContext? = nil, reusing existing: ResultCard? = nil,
+        batch: Batch? = nil, copy: ClipboardCopy? = nil, held: HeldPipeline?, watched: Bool = false,
+        events: @escaping @Sendable (JobEvent) -> Void = { _ in },
+        onResult: ((OptimisationResult) -> Void)? = nil
+    ) async -> JobReport {
+        let held = held ?? pipelineHeld(for: job)
         let batch = batch ?? (existing == nil && job.request.showResultUI && job.request.sources.count >= batchThreshold
             ? openBatch(origin: job.request.origin) : nil)
         // A fork shows as a result of its own beside a single floating result, not in a batch.
@@ -307,16 +321,16 @@ public final class AppModel {
         let desktop = AppDesktop(model: self, original: single.map { ($0, Self.size(of: $0)) })
         // The clipboard as the job starts: a link it makes later goes on it only if nothing was
         // copied after (an automatic upload's, a pipeline's upload step's).
-        let linksSince = linkBaseline(for: job, copy: copy)
-        let executor = executor(
+        let linksSince = linkBaseline(for: job, held: held, copy: copy)
+        var executor = executor(
             for: job.request.origin, desktop: job.request.origin == .mcp ? nil : desktop, sourceApp: copy?.app
         ) { [weak self] link in await self?.pipelineLink(link, since: await linksSince?.value, batch: batch) }
-        let sends = sendsFiles(job)
+        executor.hold(held)
         var tasks: [(URL, Task<Result<OptimisationResult, PipelineStepFailure>, Never>)] = []
         for source in job.request.sources {
             if let batch {
                 let row = batch.row(for: source, bytes: Self.size(of: source))
-                tasks.append((source, startRow(row, in: batch, job: job, sends: sends, executor: executor, linksSince: linksSince, watched: watched, events: events, onResult: onResult)))
+                tasks.append((source, startRow(row, in: batch, job: job, held: held, executor: executor, linksSince: linksSince, watched: watched, events: events, onResult: onResult)))
                 continue
             }
             let card: ResultCard?
@@ -327,8 +341,8 @@ public final class AppModel {
                 card = job.request.showResultUI ? addCard(for: source, job: job, displayName: displayName, context: context) : nil
             }
             let cardless = card == nil ? UUID() : nil
-            let asked = versionAsked(of: source, job: job, sends: sends)
-            let task = Task { await self.process(source, asked: asked, job: job, executor: executor, card: card, cardless: cardless, linksSince: linksSince, watched: watched, events: events, onResult: onResult) }
+            let asked = versionAsked(of: source, job: job, held: held)
+            let task = Task { [executor] in await self.process(source, asked: asked, job: job, held: held, executor: executor, card: card, cardless: cardless, linksSince: linksSince, watched: watched, events: events, onResult: onResult) }
             card?.cancelWork = { task.cancel() }
             if let cardless { cardlessWork.append(WorkingFile(id: cardless, name: displayName ?? source.lastPathComponent) { task.cancel() }) }
             card?.retry = { [weak self, weak card] in
@@ -337,8 +351,9 @@ public final class AppModel {
                 var again = job
                 again.request.id = UUID()
                 again.request.sources = [source]
-                again.request.askedVersions = self.sendsFiles(again) ? [source.path: .asked(source)] : nil
-                Task { await self.run(again, displayName: displayName, context: context, copy: copy, onResult: onResult) }
+                let held = self.pipelineHeld(for: again)
+                again.request.askedVersions = self.sendsFiles(again, held: held) ? [source.path: .asked(source)] : nil
+                Task { [again] in await self.run(again, displayName: displayName, context: context, copy: copy, held: held, onResult: onResult) }
             }
             tasks.append((source, task))
         }
@@ -360,19 +375,22 @@ public final class AppModel {
         }
     }
 
-    /// Whether the job sends its files away: an upload, or a workflow with a step that does.
-    func sendsFiles(_ job: OptimisationJob) -> Bool {
-        switch job.operation {
-        case .upload: true
-        case let .pipeline(name): (try? service.context.pipelines.resolve(name))?.sendsFiles ?? false
-        default: false
-        }
+    /// The job's pipeline as it is now; nil when it runs none.
+    func pipelineHeld(for job: OptimisationJob) -> HeldPipeline? {
+        if case let .pipeline(name) = job.operation { HeldPipeline(name, in: service.context.pipelines) } else { nil }
+    }
+
+    /// Whether the job sends its files away: an upload, a workflow with a step that does, or one
+    /// whose results are uploaded on their own.
+    func sendsFiles(_ job: OptimisationJob, held: HeldPipeline?) -> Bool {
+        if case .upload = job.operation { return true }
+        return held?.sendsFiles == true || uploadsAutomatically(job, held: held)
     }
 
     /// The version of `source` the job is for, taken before its task waits for its turn: the one
     /// whoever asked saw, or for a job that sends files the one there now. nil: any.
-    private func versionAsked(of source: URL, job: OptimisationJob, sends: Bool) -> FileVersion? {
-        job.request.askedVersions?[source.path] ?? (sends ? .asked(source) : nil)
+    private func versionAsked(of source: URL, job: OptimisationJob, held: HeldPipeline?) -> FileVersion? {
+        job.request.askedVersions?[source.path] ?? (sendsFiles(job, held: held) ? .asked(source) : nil)
     }
 
     // MARK: Batches
@@ -391,15 +409,15 @@ public final class AppModel {
 
     /// Runs one file of a batch; its row can stop it and run it again.
     private func startRow(
-        _ row: BatchRow, in batch: Batch, job: OptimisationJob, sends: Bool, executor: JobExecutor, linksSince: Task<Int, Never>?, watched: Bool = false,
+        _ row: BatchRow, in batch: Batch, job: OptimisationJob, held: HeldPipeline?, executor: JobExecutor, linksSince: Task<Int, Never>?, watched: Bool = false,
         events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) -> Task<Result<OptimisationResult, PipelineStepFailure>, Never> {
         let source = row.source
         var single = job
         single.request.sources = [source]
-        let asked = versionAsked(of: source, job: job, sends: sends)
+        let asked = versionAsked(of: source, job: job, held: held)
         let task = Task {
-            await self.process(source, asked: asked, job: single, executor: executor, card: nil, row: row, batch: batch, linksSince: linksSince, watched: watched, events: events, onResult: onResult)
+            await self.process(source, asked: asked, job: single, held: held, executor: executor, card: nil, row: row, batch: batch, linksSince: linksSince, watched: watched, events: events, onResult: onResult)
         }
         row.cancel = { task.cancel() }
         row.runAgain = { [weak self, weak row, weak batch] change in
@@ -412,7 +430,10 @@ public final class AppModel {
             again.request.id = UUID()
             again.request.askedVersions = nil
             change(&again)
-            _ = self.startRow(row, in: batch, job: again, sends: self.sendsFiles(again), executor: executor, linksSince: linksSince, events: { _ in }, onResult: onResult)
+            let held = self.pipelineHeld(for: again)
+            var executor = executor
+            executor.hold(held)
+            _ = self.startRow(row, in: batch, job: again, held: held, executor: executor, linksSince: linksSince, events: { _ in }, onResult: onResult)
         }
         return task
     }
@@ -499,7 +520,9 @@ public final class AppModel {
             row.state = .restored(done)
             forgetUpload(of: row)
         }
-        // An upload of the result, or its link, is not of the original that is back.
+        // An upload of the result, or its link, is not of the original that is back; also one shown
+        // nowhere, or on a card that has gone.
+        for upload in uploadsUnderWay.values where !keys.isDisjoint(with: upload.keys) { upload.task.cancel() }
         for card in cards {
             guard let done = card.result, !keys.isDisjoint(with: Self.restoreKeys(of: done)) else { continue }
             forgetUpload(of: card)
@@ -548,14 +571,18 @@ public final class AppModel {
             allowDelete: policy.allowed(.allowOverwriteOriginals), temporaryDirectory: Paths.temporary, host: host,
             sourceApp: sourceApp, backups: BackupStore(root: context.locations.backups)
         )
-        return JobExecutor(engine: context.engine, pipelineRunner: runner, uploader: uploader, backups: context.locations.backups)
+        var executor = JobExecutor(engine: context.engine, pipelineRunner: runner, uploader: uploader, backups: context.locations.backups)
+        executor.mayOverwrite = policy.allowed(.allowOverwriteOriginals)
+        return executor
     }
 
     private func process(
-        _ source: URL, asked: FileVersion?, job: OptimisationJob, executor: JobExecutor, card: ResultCard?, cardless: UUID? = nil, row: BatchRow? = nil, batch: Batch? = nil,
+        _ source: URL, asked: FileVersion?, job: OptimisationJob, held: HeldPipeline?, executor: JobExecutor, card: ResultCard?, cardless: UUID? = nil, row: BatchRow? = nil, batch: Batch? = nil,
         linksSince: Task<Int, Never>? = nil, watched: Bool = false, events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) async -> Result<OptimisationResult, PipelineStepFailure> {
         let gate = if case .upload = job.operation { uploadGate } else { gate }
+        // As the job starts: turned on later, nobody asked for this version to go up.
+        let uploadsResult = uploadsAutomatically(job, held: held)
         activeFiles += 1
         defer {
             activeFiles -= 1
@@ -631,7 +658,7 @@ public final class AppModel {
         await gate.release()
         // Before anyone sees the result and can restore it.
         var uploadCopy: Result<UploadCopy, EsclopError>?
-        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsAutomatically(job) { uploadCopy = await UploadCopy.make(of: result.output, version: result.placed) }
+        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsResult, uploadsAutomatically(job, held: held) { uploadCopy = await UploadCopy.make(of: result.output, version: result.placed) }
 
         switch outcome {
         case let .success(result):
@@ -656,7 +683,7 @@ public final class AppModel {
                 if let card {
                     upload(card, to: nil, since: since, copy: uploadCopy)
                 } else {
-                    upload(result.output, to: nil, on: row, batch: batch, since: since, copy: uploadCopy)
+                    upload(result.output, of: result, to: nil, on: row, batch: batch, since: since, copy: uploadCopy)
                 }
             }
             onResult?(result)

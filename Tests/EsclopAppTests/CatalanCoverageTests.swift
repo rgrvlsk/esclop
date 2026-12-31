@@ -32,7 +32,7 @@ import Testing
 
     /// Refusals the engine words for agents and logs reach a card in the person's language.
     @Test func engineRefusalsOnACardHaveCatalan() {
-        let overwrite = CardPresentation.message(for: EsclopError.notPermitted(ResultWriter.agentOverwriteMessage))
+        let overwrite = CardPresentation.message(for: EsclopError.notPermitted(EsclopError.agentOverwriteMessage))
         #expect(Self.catalan[overwrite] != nil, "\(overwrite)")
         #expect(CardPresentation.message(for: EsclopError.notPermitted("Brief.pdf is password protected")) == "Brief.pdf is password protected.")
         #expect(Self.catalan["%@ is password protected."] != nil)

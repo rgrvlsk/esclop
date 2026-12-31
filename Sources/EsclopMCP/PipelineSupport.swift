@@ -147,6 +147,30 @@ public enum PipelineTriggers {
     }
 }
 
+/// A job's pipeline as it was when the job was asked for: someone may save another under its name
+/// while the job waits, one that uploads, say.
+package struct HeldPipeline: Sendable {
+    package let name: String
+    package let pipeline: Result<Pipeline, any Error>
+
+    package init(_ name: String, in store: PipelineStore) {
+        self.name = name
+        pipeline = Result { try store.resolve(name) }
+    }
+
+    package var sendsFiles: Bool { (try? pipeline.get())?.sendsFiles ?? false }
+    package var usesUploads: Bool { (try? pipeline.get())?.usesUploads ?? false }
+}
+
+package extension JobExecutor {
+    /// Runs `held` for its name, whatever the store has under it by then.
+    mutating func hold(_ held: HeldPipeline?) {
+        guard var runner = pipelineRunner as? StorePipelineRunner else { return }
+        runner.held = held
+        pipelineRunner = runner
+    }
+}
+
 /// `PipelineRunning` over the pipeline runner and store.
 public struct StorePipelineRunner: PipelineRunning {
     public let store: PipelineStore
@@ -159,6 +183,8 @@ public struct StorePipelineRunner: PipelineRunning {
     /// The app a copy came from, for `if(copiedBy:)`; nil outside a clipboard run.
     public let sourceApp: String?
     private let backups: BackupStore
+    /// Run instead of what the store has under its name by then.
+    package var held: HeldPipeline?
 
     public init(
         store: PipelineStore, allowRunScripts: Bool, allowDelete: Bool, temporaryDirectory: URL = Paths.temporary,
@@ -175,7 +201,7 @@ public struct StorePipelineRunner: PipelineRunning {
 
     /// A saved name, a built-in preset, or inline steps.
     public func resolve(_ pipeline: String) throws -> Pipeline {
-        do { return try store.resolve(pipeline) } catch let error as PipelineSyntaxError { throw error.esclopError }
+        do { return try held?.name == pipeline ? held!.pipeline.get() : store.resolve(pipeline) } catch let error as PipelineSyntaxError { throw error.esclopError }
     }
 
     public func usesScripts(_ pipeline: String) throws -> Bool {

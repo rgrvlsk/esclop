@@ -735,6 +735,97 @@ struct SilentServer {
         #expect(uploader.started.isEmpty)
     }
 
+    /// What goes up is the file as it was dropped or copied, whatever way it goes: with ⌥, from the
+    /// clipboard, and when an upload follows on its own.
+    @Test(arguments: ["drop", "option", "clipboard", "automatic", "automatic option", "automatic plain"])
+    func onlyWhatWasDroppedOrCopiedGoesUp(way: String) async throws {
+        let gate = WorkGate(limit: 1), automatic = way.hasPrefix("automatic")
+        let (harness, uploader) = try heldUploads(gate: gate, uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model
+        let file = harness.temp.png("shared.png"), theirs = try Data(contentsOf: file) + Data("with its place".utf8)
+        if automatic { try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store) }
+        var pipeline = try PipelineParser.parse(automatic ? "copy(to: \"export.png\")" : "upload(to: \"Fake\")", name: "Send")
+        if way == "clipboard" { pipeline.triggers = [.clipboard] }
+        try model.service.context.pipelines.save(pipeline)
+        let option = way.hasSuffix("option")
+        if automatic { await gate.acquire() }
+        switch way {
+        case "clipboard": model.handleClipboard(.optimiseFiles([file], copied: [file], ClipboardCopy(changeCount: 1)))
+        case "automatic plain": model.takeDrop(DropIntake(files: [file]), harder: true, keepOriginals: false, zone: nil)
+        default: model.takeDrop(DropIntake(files: [file]), harder: false, keepOriginals: option, zone: "Send")
+        }
+        if automatic { try #require(await queued(1, at: gate)) }
+        try theirs.write(to: file, options: .atomic)
+        if automatic { await gate.release() }
+        // An ⌥ drop refused before its copy is made shows a notice.
+        #expect(await eventually { !model.cards.isEmpty && model.cards.last?.isWorking == false && model.activeFiles == 0 })
+        await model.cards.last?.uploadTask?.value
+        #expect(!uploader.sent.values.contains(theirs))
+        if way != "automatic option" { #expect(uploader.started.isEmpty) }
+    }
+
+    /// A workflow saved again under its name while a job of it waits is not the one that job runs,
+    /// also from a batch row; run again, it is.
+    @Test func aQueuedWorkflowKeepsItsSteps() async throws {
+        let gate = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: gate, uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, store = model.service.context.pipelines
+        try store.save(PipelineParser.parse("copy(to: \"export.png\")", name: "Send"))
+        let files = [harness.temp.png("card.png")], many = (0 ..< 3).map { harness.temp.png("row\($0).png") }
+        await gate.acquire()
+        model.runPresetZone("Send", on: files)
+        var job = harness.job(many[0])
+        job.request.sources = many
+        job.operation = .pipeline("Send")
+        let batch = model.openBatch(origin: .app)
+        let running = Task { [job] in await model.run(job, batch: batch) }
+        try #require(await queued(4, at: gate))
+        try store.save(PipelineParser.parse("upload(to: \"Fake\")", name: "Send"), overwrite: true)
+        await gate.release()
+        #expect(await running.value.failures.isEmpty)
+        #expect(await eventually { model.activeFiles == 0 })
+        #expect(uploader.started.isEmpty)
+        try #require(batch.rows.first).runAgain? { _ in }
+        #expect(await eventually { uploader.started.count == 1 })
+    }
+
+    /// Undo also stops an upload that shows nowhere: a quiet workflow's, or one whose card has gone.
+    @Test func undoStopsAQuietUpload() async throws {
+        let uploads = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: uploads)
+        uploader.answer()
+        try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
+        await uploads.acquire()
+        let report = await harness.model.run(harness.job(harness.temp.file("quiet.png"), origin: .dropZone, showUI: false))
+        let result = try #require(report.results.first)
+        try #require(await queued(1, at: uploads))
+        #expect(harness.model.uploadsUnderWay.count == 1)
+        #expect(await harness.model.restore(result))
+        await uploads.release()
+        #expect(await eventually { harness.model.uploadsUnderWay.isEmpty })
+        #expect(uploader.started.isEmpty)
+    }
+
+    /// Retry sends the file as it is at the click.
+    @Test func retrySendsWhatWasAskedFor() async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer(failing: true)
+        let file = harness.temp.png("retry.png"), theirs = try Data(contentsOf: file) + Data("with its place".utf8)
+        try harness.model.service.context.pipelines.save(PipelineParser.parse("upload(to: \"Fake\")", name: "Send"))
+        var job = harness.job(file)
+        job.operation = .pipeline("Send")
+        await harness.model.run(job)
+        #expect(uploader.started.count == 1)
+        let card = try #require(harness.model.cards.first)
+        uploader.answer()
+        harness.model.perform(.retry, on: card)
+        try theirs.write(to: file, options: .atomic)
+        #expect(await eventually { harness.model.cards.last?.id != card.id && harness.model.cards.last?.isWorking == false })
+        #expect(uploader.started.count == 1)
+    }
+
     /// A card's file that is gone at the click is not whatever appears there later.
     @Test func aMissingFileIsNotReplacedByALaterOne() async throws {
         let gate = WorkGate(limit: 1)

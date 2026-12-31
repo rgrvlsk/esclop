@@ -230,13 +230,14 @@ enum ResultWriter {
         let inPlace = location == .inPlace || replacesSource
         if inPlace, !replacesSource { try request.protectedOriginals?.checkWrite(to: source) }
         if inPlace, request.origin == .mcp, !env.value(EsclopSettings.allowOverwriteOriginals) {
-            throw EsclopError.notPermitted(Self.agentOverwriteMessage)
+            throw EsclopError.notPermitted(EsclopError.agentOverwriteMessage)
         }
 
         // Seen before its backup. The source, in any spelling, counts as it was read; a pipeline's
         // input counts as the run knows it, whichever file this step works on.
         let isSource = replacesSource || FileIdentity(destination).map { $0 == FileIdentity(source) } == true
         let there = Occupant(destination, known: isSource ? read : request.pipelineInput?.known(at: destination))
+        try Self.checkMayReplace(there, for: request, env: env)
         var backup: BackupEntry?
         if inPlace {
             backup = try env.backups.backUp(source, requestID: request.id)
@@ -325,8 +326,14 @@ enum ResultWriter {
         return converted
     }
 
-    static let agentOverwriteMessage =
-        "agents may not overwrite originals. Choose another output location, or allow it in Settings → Agents (esclop://settings/agents/allowOverwriteOriginals)"
+    /// Agents (MCP) replace a file only when the person allowed it, except those the same pipeline
+    /// run works on or made: a step can name any place, whatever the request's own location is.
+    static func checkMayReplace(_ there: Occupant, for request: OptimisationRequest, env: EngineEnvironment) throws {
+        guard request.origin == .mcp, there.version != nil, !env.value(EsclopSettings.allowOverwriteOriginals),
+              request.pipelineInput?.known(at: there.url) == nil
+        else { return }
+        throw EsclopError.notPermitted(EsclopError.agentOverwriteMessage)
+    }
 
     static func markNote() -> String {
         let date = ISO8601DateFormatter().string(from: Date())

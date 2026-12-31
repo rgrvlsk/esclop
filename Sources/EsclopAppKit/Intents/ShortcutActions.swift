@@ -8,6 +8,7 @@
 
 import EsclopCore
 import EsclopIPC
+import EsclopMCP
 import Foundation
 
 @MainActor
@@ -83,9 +84,10 @@ public enum ShortcutActions {
         let asked = files.map(FileVersion.asked)
         let model = try await ready()
         try check(operation, files, options: options)
+        let held: HeldPipeline? = if case let .pipeline(name) = operation { HeldPipeline(name, in: model.service.context.pipelines) } else { nil }
         let jobs = zip(files, asked).map { file, version in
             var job = job(operation, for: file, options: options, factory: model.factory)
-            if model.sendsFiles(job) { job.request.askedVersions = [file.path: version] }
+            if model.sendsFiles(job, held: held) { job.request.askedVersions = [file.path: version] }
             return job
         }
         let batch = jobs.allSatisfy(\.request.showResultUI) && jobs.count >= model.batchThreshold ? model.openBatch(origin: .shortcuts) : nil
@@ -93,7 +95,7 @@ public enum ShortcutActions {
         for file in files { batch?.add(file, bytes: AppModel.size(of: file)) }
         let reports = await withTaskGroup(of: (Int, JobReport).self) { group in
             for (index, job) in jobs.enumerated() {
-                group.addTask { (index, await model.run(job, batch: batch)) }
+                group.addTask { (index, await model.run(job, batch: batch, held: held)) }
             }
             var reports = [JobReport?](repeating: nil, count: jobs.count)
             for await (index, report) in group { reports[index] = report }

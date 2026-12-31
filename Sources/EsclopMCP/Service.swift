@@ -96,7 +96,9 @@ public struct EsclopService: Sendable {
     public var policy: AgentPolicy { AgentPolicy(origin: context.origin, permissions: context.settings) }
     public var results: ResultsLog { ResultsLog(url: context.locations.recentResults) }
     public var executor: JobExecutor {
-        JobExecutor(engine: context.engine, pipelineRunner: pipelineRunner, backups: context.locations.backups)
+        var executor = JobExecutor(engine: context.engine, pipelineRunner: pipelineRunner, backups: context.locations.backups)
+        executor.mayOverwrite = policy.allowed(.allowOverwriteOriginals)
+        return executor
     }
 
     /// Stream B's runner over the saved pipelines, with this caller's permissions.
@@ -120,10 +122,14 @@ public struct EsclopService: Sendable {
         var usesScripts = false
         var uploads = false
         var sends = if case .upload = job.operation { true } else { false }
+        var executor = executor
         if case let .pipeline(pipeline) = job.operation {
-            usesScripts = try pipelineRunner.usesScripts(pipeline)
-            uploads = try pipelineRunner.usesUploads(pipeline)
-            sends = try pipelineRunner.resolve(pipeline).sendsFiles
+            var runner = pipelineRunner
+            runner.held = HeldPipeline(pipeline, in: context.pipelines)
+            executor.hold(runner.held)
+            usesScripts = try runner.usesScripts(pipeline)
+            uploads = try runner.usesUploads(pipeline)
+            sends = try runner.resolve(pipeline).sendsFiles
         }
         try policy.check(job, pipelineUsesScripts: usesScripts, pipelineUploads: uploads)
         // What goes away is each file as it is now, whatever its path holds when its turn comes.

@@ -63,6 +63,8 @@ public struct JobExecutor: Sendable {
     public var uploader: (any FileUploading)?
     public var pdf: PDFPageTools
     public var backups: URL
+    /// False for an agent without that permission: a file that is there is not replaced.
+    package var mayOverwrite = true
 
     public init(engine: any OptimisationEngine, pipelineRunner: (any PipelineRunning)? = nil, uploader: (any FileUploading)? = nil, backups: URL = Paths.backups) {
         self.engine = engine
@@ -115,6 +117,8 @@ public struct JobExecutor: Sendable {
         // there shows this failure too; skip links in `WatchPlan.decide` if that card is seen.
         if PathInput.isLink(source) { throw EsclopError.leftAsIs(PathInput.unnamedLink) }
         let request = job.request
+        // Not what was asked for: refused before any work.
+        if copy == nil { try request.sourceVersion?.checkStillThere(source) }
         switch job.operation {
         case .optimise:
             return try await engine.optimise(source, request: request, progress: progress)
@@ -173,6 +177,7 @@ public struct JobExecutor: Sendable {
         let isSource = isSameName(output, source)
         let isSameFile = FileIdentity(output).map { $0 == FileIdentity(source) } == true
         let there = Occupant(output, known: isSameFile ? read : nil)
+        if !mayOverwrite, there.version != nil { throw EsclopError.notPermitted(EsclopError.agentOverwriteMessage) }
         // Another file that a template names is kept too, as the engines keep it.
         var kept: URL?
         if there.version != nil { kept = try OutputPlanner.backup(isSource ? source : output, into: backups) }

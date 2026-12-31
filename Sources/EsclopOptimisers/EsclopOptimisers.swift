@@ -476,6 +476,7 @@ public struct EsclopEngine: OptimisationEngine {
                 try request.protectedOriginals?.checkWrite(to: destination)
                 try Paths.ensure(destination.deletingLastPathComponent())
                 let there = Occupant(destination, known: request.pipelineInput?.known(at: destination))
+                try ResultWriter.checkMayReplace(there, for: request, env: env)
                 let original = request.pipelineInput?.original(at: destination) ?? destination
                 let overInput = request.pipelineInput.map { isSameName($0.url, destination) } == true
                 let overwritten = there.version == nil ? nil : try env.backups.backUp(original, requestID: request.id)
@@ -515,6 +516,6 @@ public struct EsclopEngine: OptimisationEngine {
                 .standardizedFileURL.path == source.standardizedFileURL.path
         default: overwrites = false
         }
-        if overwrites { throw EsclopError.notPermitted(ResultWriter.agentOverwriteMessage) }
+        if overwrites { throw EsclopError.notPermitted(EsclopError.agentOverwriteMessage) }
     }
 }
