@@ -410,7 +410,12 @@ extension AppModel {
         guard !matches.isEmpty else {
             return optimise(media, origin: .clipboard, aggressive: true, copy: copy, copied: copied)
         }
-        see(matches)
+        // One only the log knew: what is there may have come since the click, so it counts only as the
+        // file the result was made from.
+        for result in matches where copy.versions[result.source.path] == nil {
+            let there = FileVersion(result.source)
+            copy.versions[result.source.path] = there?.canBeOriginal(of: result) == true ? there : .never
+        }
         let backups = BackupStore(root: service.context.locations.backups)
         var items: [URL] = []
         var originals: [URL: URL] = [:]

@@ -152,6 +152,11 @@ import Testing
         try Fixture.png(file)
         let request = OptimisationRequest(sources: [file], origin: .app)
         let key = try #require(KeptOutputs.Key(file, kind: .image, plan: Plan(operation: .optimise, request: request, env: rig.engine.env), env: rig.engine.env))
+        // A job whose result is uploaded finds it too: it only names the version it is for.
+        var held = request
+        held.sourceVersion = .asked(file)
+        held.askedVersions = [file.path: .asked(file)]
+        #expect(KeptOutputs.Key(file, kind: .image, plan: Plan(operation: .optimise, request: held, env: rig.engine.env), env: rig.engine.env) == key)
         let produced = Produced(url: file, steps: [], allowLarger: true)
         let started = rig.kept.closings
         rig.engine.dropKeptOutputs()

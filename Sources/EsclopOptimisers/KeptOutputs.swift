@@ -31,6 +31,9 @@ public final class KeptOutputs: @unchecked Sendable {
             request.locationFromSettings = nil
             request.showResultUI = false
             request.protectedOriginals = nil
+            // Which version it must be is the job's to check; its content is in the key.
+            request.sourceVersion = nil
+            request.askedVersions = nil
             // The origin counts only through these two.
             request.origin = .app
             request.stripMetadata = plan.strip

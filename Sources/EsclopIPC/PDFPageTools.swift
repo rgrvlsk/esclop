@@ -87,7 +87,8 @@ public struct PDFPageTools: Sendable {
         let staging = StagedFiles.name(beside: output.url)
         do {
             guard document.write(to: staging) else { throw EsclopError.other("Cannot write \(output.url.path)") }
-            if output.url.standardizedFileURL == source.standardizedFileURL { try read?.checkStillThere(source) }
+            // Also for a result elsewhere: it is of the version asked for, or none.
+            try read?.checkStillThere(source)
             return try output.replace(with: staging)
         } catch {
             try? FileManager.default.removeItem(at: staging)

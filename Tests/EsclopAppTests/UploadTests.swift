@@ -4,6 +4,7 @@ import AppKit
 import EsclopCore
 import EsclopIPC
 import EsclopMCP
+import EsclopOptimisers
 import EsclopPipelines
 @testable import EsclopAppKit
 import Foundation
@@ -1034,6 +1035,79 @@ struct SilentServer {
         #expect(uploader.started.isEmpty && copies(named: file.lastPathComponent).isEmpty)
         #expect(model.recent.contains { $0.id == result.id } == (way != "restore"))
         #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// Undo counts from the click: an upload whose turn comes while a large original is still being
+    /// copied back, or while others of the selection are, does not go.
+    @Test(arguments: ["card", "row", "quiet", "all", "originals"]) func undoStopsUploadsAtOnce(way: String) async throws {
+        let uploads = WorkGate(limit: 1), copying = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: uploads)
+        uploader.answer()
+        let model = harness.model
+        try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
+        await uploads.acquire()
+        await copying.acquire()
+        let batch = way == "row" || way == "all" ? model.openBatch(origin: .dropZone) : nil
+        var results: [OptimisationResult] = []
+        for index in 0 ..< (way == "all" || way == "originals" ? 2 : 1) {
+            results += await model.run(harness.job(harness.temp.file("undo \(way) \(index).png"), origin: .dropZone, showUI: way != "quiet"), batch: batch).results
+        }
+        try #require(await queued(results.count, at: uploads))
+        model.restoreBackup = { service, result in
+            await copying.acquire()
+            await copying.release()
+            return try await service.restoreBackup(of: result, deleteBackup: false)
+        }
+        let undo = Task {
+            switch way {
+            case "row": await model.restore(batch!.rows[0])
+            case "all": await model.restoreAll(batch!)
+            case "originals": _ = await model.restore(results)
+            default: _ = await model.restore(results[0])
+            }
+        }
+        try #require(await queued(1, at: copying))
+        await uploads.release()
+        #expect(await eventually { model.uploadsUnderWay.isEmpty })
+        await copying.release()
+        await undo.value
+        #expect(results.allSatisfy(model.isRestored) && model.undoIDs.isEmpty)
+        #expect(uploader.started.isEmpty)
+    }
+
+    /// Harder on a copied result only the log still knows: its original is uploaded only as the file
+    /// the result was made from.
+    @Test(arguments: [false, true]) func harderKnowsTheOriginalOfAnOldResult(replaced: Bool) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, source = harness.temp.file("old.png"), output = harness.temp.file("old-optimised.png", bytes: 40_000)
+        try EsclopSettings.uploadAutomatically.set(["clipboard"], in: harness.settings.store)
+        let result = OptimisationResult(source: source, output: output, kind: .image, bytesBefore: 100_000, bytesAfter: 40_000, startedAt: Date(), finishedAt: Date())
+        model.service.results.append([result])
+        model.writeClipboard(files: [output])
+        try #require(await eventually { Clipboard.isOwnWrite(harness.pasteboard) })
+        await harness.clipboardSettles()
+        model.forget(result)
+        if replaced { try Data(repeating: 0x43, count: 150_000).write(to: source, options: .atomic) }
+        await model.optimiseClipboard(aggressive: true)
+        #expect(await eventually { model.activeFiles == 0 && !model.cards.isEmpty && model.cards.allSatisfy { !$0.isWorking } && model.uploadsUnderWay.isEmpty })
+        #expect(uploader.started.count == (replaced ? 0 : 1))
+    }
+
+    /// A folder that took a card's file's name goes to no upload app.
+    @Test func aFolderIsNotHandedOver() async throws {
+        let harness = Harness(), model = harness.model, file = harness.temp.file("card.png"), fm = FileManager.default
+        await model.run(harness.job(file))
+        let card = try #require(model.cards.first)
+        try fm.removeItem(at: file)
+        try fm.createDirectory(at: file, withIntermediateDirectories: true)
+        try Data([1]).write(to: file.appendingPathComponent("private.txt"))
+        var given: [URL] = []
+        model.openWithApp = { file, _ in given.append(file) }
+        let count = model.cards.count
+        model.open(card, with: URL(fileURLWithPath: "/Applications/Dropshare.app"))
+        #expect(await eventually { model.cards.count > count }, "a notice says so")
+        #expect(given.isEmpty)
     }
 
     /// Stopped or undone at the very end, before the result shows: nothing goes up, and what was

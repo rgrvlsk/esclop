@@ -69,6 +69,12 @@ package struct FileVersion: Hashable, Codable, Sendable {
     /// appears at its path later is not what they asked for.
     package static func asked(_ url: URL) -> FileVersion { FileVersion(url) ?? never }
 
+    /// Whether this can be the file `result` was made from: its size, and no later than the start of
+    /// the run (results read back from the log carry whole seconds).
+    package func canBeOriginal(of result: OptimisationResult) -> Bool {
+        size == result.bytesBefore && Double(seconds) <= result.startedAt.timeIntervalSince1970 + 1
+    }
+
     /// Asked right before a result replaces `url`: throws `changedMeanwhile` when the file is no
     /// longer the version the result was made from.
     package func checkStillThere(_ url: URL) throws {

@@ -117,6 +117,7 @@ public struct AppPipelineHost: PipelineHost {
                 return try await perform(.upload(app: entry.name), file: file, version: version, on: desktop)
             }
             try version?.checkStillThere(file)
+            if Task.isCancelled { throw EsclopError.cancelled }
             try await desktop.open(file, with: url)
             return .handled(nil)
         case let .shelve(app):
@@ -153,6 +154,8 @@ public struct AppPipelineHost: PipelineHost {
             return .unavailable(Strings.format("%@ is not installed.", entry.title))
         }
         try version?.checkStillThere(file)
+        // Stopped while the file was copied or the app looked up: it is not handed over.
+        if Task.isCancelled { throw EsclopError.cancelled }
         try await desktop.open(file, with: app)
         return .handled(nil)
     }

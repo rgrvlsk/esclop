@@ -315,6 +315,25 @@ import UniformTypeIdentifiers
         #expect(desktop.calls.withLock { $0.opened.count } == 1)
     }
 
+    /// Stopped while the file is copied for it or the app is looked up: the app never gets it.
+    @Test(arguments: ["upload", "open", "shelf"]) func aStoppedWorkflowHandsNothingOver(way: String) async throws {
+        let dropshare = URL(fileURLWithPath: "/Applications/Dropshare.app")
+        let desktop = FakeDesktop(apps: ["Dropshare": dropshare], installed: ["net.mkswap.Dropshare5", "me.damir.dropover-mac"])
+        let action: PipelineHostAction = switch way { case "upload": .upload(app: "dropshare"); case "open": .open(app: "Dropshare"); default: .shelve(app: "dropover") }
+        let file = temp.png("stopped \(way).png")
+        desktop.meanwhile = { withUnsafeCurrentTask { $0?.cancel() } }
+        let run = Task { try await perform(action, on: desktop, file: file) }
+        await #expect(throws: EsclopError.cancelled) { try await run.value }
+        #expect(desktop.calls.withLock { $0.opened.isEmpty })
+        // The copy itself, stopped.
+        let copying = Task { () -> UploadCopy in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try UploadCopy.copy(of: file, version: FileVersion(file), in: temp.url.appendingPathComponent("copies"))
+        }
+        await #expect(throws: EsclopError.cancelled) { _ = try await copying.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.appendingPathComponent("copies").path).isEmpty)
+    }
+
     /// Dropshare from Setapp: either of its bundle ids, or the app found by its name, as Clop does.
     @Test func dropshareFromSetappIsFound() async throws {
         let setapp = FakeDesktop(installed: ["net.mkswap.Dropshare-setapp"])

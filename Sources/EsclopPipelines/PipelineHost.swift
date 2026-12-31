@@ -66,6 +66,10 @@ public struct CommandLinePipelineHost: PipelineHost {
             let version = options.fileVersion ?? .asked(file)
             let copy = isUploadApp(named: app) ? try UploadCopy.copy(of: file, version: version, in: UploadCopy.handedOver) : nil
             if copy == nil { try version.checkStillThere(file) }
+            if Task.isCancelled {
+                copy?.remove()
+                throw EsclopError.cancelled
+            }
             let out = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-a", app, (copy?.file ?? file).path], environment: nil, input: nil)
             guard out.status == 0 else {
                 copy?.remove()

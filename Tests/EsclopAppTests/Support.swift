@@ -108,18 +108,22 @@ struct ShrinkingEngine: OptimisationEngine {
             let output = request.location.destination(for: source, extension: source.pathExtension, temporaryRoot: temporaryRoot)
             try Paths.ensure(output.deletingLastPathComponent())
             try Data(repeating: 0x42, count: Int(Double(before) * factor)).write(to: output)
-            return OptimisationResult(
+            var result = OptimisationResult(
                 id: request.id, source: source, output: output, kind: MediaKind.of(source) ?? .image,
                 bytesBefore: before, bytesAfter: AppModel.size(of: output), startedAt: started, finishedAt: Date()
             )
+            result.placed = FileVersion(output)
+            return result
         }
         if request.location == .sameFolder {
             let output = try OutputPlanner.destination(for: source, location: .sameFolder, suffix: "optimised")
             try Data(repeating: 0x42, count: Int(Double(before) * factor)).write(to: output)
-            return OptimisationResult(
+            var result = OptimisationResult(
                 id: request.id, source: source, output: output, kind: MediaKind.of(source) ?? .image,
                 bytesBefore: before, bytesAfter: AppModel.size(of: output), startedAt: started, finishedAt: Date()
             )
+            result.placed = FileVersion(output)
+            return result
         }
         let store = BackupStore(root: backups)
         let entry = try store.backUp(source), backup = entry.backup

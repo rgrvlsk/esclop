@@ -81,6 +81,8 @@ public final class AppModel {
     @ObservationIgnored var restoredIDs = Set<UUID>()
     /// Results whose original is being put back now (`putBack`).
     @ObservationIgnored var restoringIDs = Set<UUID>()
+    /// Results someone asked to undo, from the click until all of them are back.
+    @ObservationIgnored var undoIDs = Set<UUID>()
     /// Reads Recent from the log at launch; Clear stops it, so cleared names never come back.
     @ObservationIgnored private var loadingRecent: Task<Void, Never>?
     /// An ⌥-drop's copies a pipeline runs on, by path, with the original each stands for.
@@ -465,11 +467,27 @@ public final class AppModel {
         // ponytail: polls like `waitWhilePaused`; rows end within an engine's cancel time. Cancels
         // each pass: files dropped meanwhile join this batch, and rows added ahead of their job
         // get their cancel only when it starts.
+        stopUploads(of: batch.restorable.compactMap(\.result).reduce(into: []) { $0.formUnion(Self.restoreKeys(of: $1)) })
         while batch.isRunning {
             batch.cancelAll()
             try? await Task.sleep(for: .milliseconds(50))
         }
-        for row in batch.restorable { await restore(row) }
+        let results = batch.restorable.compactMap(\.result)
+        await undoing(results) { for row in batch.restorable { await restore(row) } }
+    }
+
+    /// Someone asked to undo `results`: their uploads stop now, not when each original is back,
+    /// and none starts on its own meanwhile.
+    private func undoing(_ results: [OptimisationResult], _ work: () async -> Void) async {
+        let keys = results.reduce(into: Set<UUID>()) { $0.formUnion(Self.restoreKeys(of: $1)) }
+        undoIDs.formUnion(keys)
+        defer { undoIDs.subtract(keys) }
+        stopUploads(of: keys)
+        await work()
+    }
+
+    private func stopUploads(of keys: Set<UUID>) {
+        for upload in uploadsUnderWay.values where !keys.isDisjoint(with: upload.keys) { upload.task.cancel() }
     }
 
     /// The one restore every window uses: by the result itself, never by its path (an older
@@ -487,6 +505,8 @@ public final class AppModel {
         guard restoringIDs.isDisjoint(with: keys) else { throw RestoreUnderWay() }
         restoringIDs.formUnion(keys)
         defer { restoringIDs.subtract(keys) }
+        // Now, not when the original is back: a large one takes its time.
+        stopUploads(of: keys)
         let (service, restoreBackup) = (service, restoreBackup)
         let (outcome, version) = try await Task.detached { () -> (RestoreOutcome?, FileVersion?) in
             let there = FileVersion(result.source)
@@ -530,7 +550,7 @@ public final class AppModel {
         }
         // An upload of the result, or its link, is not of the original that is back; also one shown
         // nowhere, or on a card that has gone.
-        for upload in uploadsUnderWay.values where !keys.isDisjoint(with: upload.keys) { upload.task.cancel() }
+        stopUploads(of: keys)
         for card in cards {
             guard let done = card.result, !keys.isDisjoint(with: Self.restoreKeys(of: done)) else { continue }
             forgetUpload(of: card)
@@ -654,7 +674,8 @@ public final class AppModel {
                 if let partial {
                     events(.result(partial))
                     noteWritten([partial.output, partial.source] + [partial.backup].compactMap { $0 })
-                    record(partial)
+                    // Unless Originals has put it back already.
+                    if !isRestored(partial) { record(partial) }
                 }
                 failedStep = failed.step
                 outcome = .failure(Task.isCancelled ? .cancelled : failed.error)
@@ -693,9 +714,9 @@ public final class AppModel {
             if row == nil { announce(CardPresentation.announcement(for: result)) }
             if let link = result.link {
                 await copyToClipboard(links: [link])
-            } else if let uploadSince, !Task.isCancelled {
+            } else if let uploadSince, !Task.isCancelled, Self.restoreKeys(of: result).isDisjoint(with: restoringIDs.union(undoIDs)) {
                 // Every result, also a batch row's or one shown nowhere (a quiet pipeline), and none
-                // of a job that was stopped. Nothing waits between here and the result's record, so
+                // of a job that was stopped or a result being undone. Nothing waits between here and the result's record, so
                 // that Undo and Stop find the upload.
                 if let card {
                     upload(card, to: nil, since: uploadSince)
@@ -1343,15 +1364,17 @@ public final class AppModel {
             return await restore(result) ? 1 : 0
         }
         var back: [OptimisationResult] = [], failed: [String] = [], why: String?, edits = 0
-        for result in results {
-            do {
-                if try await putBack(result).editInTrash { edits += 1 }
-                back.append(result)
-            } catch is RestoreUnderWay {
-                continue
-            } catch {
-                failed.append(result.source.lastPathComponent)
-                why = why ?? CardPresentation.message(for: error)
+        await undoing(results) {
+            for result in results {
+                do {
+                    if try await putBack(result).editInTrash { edits += 1 }
+                    back.append(result)
+                } catch is RestoreUnderWay {
+                    continue
+                } catch {
+                    failed.append(result.source.lastPathComponent)
+                    why = why ?? CardPresentation.message(for: error)
+                }
             }
         }
         // Every one was under way from another window, which says how it went.

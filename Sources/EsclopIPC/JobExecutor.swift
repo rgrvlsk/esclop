@@ -171,7 +171,7 @@ public struct JobExecutor: Sendable {
     ) async throws -> OptimisationResult {
         guard MediaKind.of(source) == .pdf else { throw EsclopError.unsupportedFile("\(source.path) is not a PDF") }
         let started = Date()
-        let read = FileVersion(source)
+        let read = request.sourceVersion ?? FileVersion(source)
         let before = Self.size(of: source)
         let output = try OutputPlanner.destination(for: source, location: request.location, suffix: suffix)
         // By name: another hard link of the source is another file to keep, though it holds the

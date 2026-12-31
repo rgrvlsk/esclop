@@ -181,6 +181,14 @@ final class EventLog: @unchecked Sendable {
         let newer = try Data(contentsOf: temp.pdf("newer.pdf", pages: [CGSize(width: 800, height: 400)]))
         let backups = BackupStore(root: temp.url.appendingPathComponent("backups"))
         let executor = JobExecutor(engine: FakeEngine(), backups: backups.root)
+        // Beside it, and not the version asked for.
+        var beside = OptimisationRequest(sources: [pdf], origin: .cli, location: .sameFolder)
+        beside.sourceVersion = .never
+        await #expect(throws: EsclopError.changedMeanwhile) {
+            _ = try await executor.pdfOperation(pdf, request: beside, suffix: "cropped", step: "crop") { try executor.pdf.crop(pdf, spec: PDFCropSpec(aspectRatio: 0.75), to: $0, read: $1) }
+        }
+        #expect(!FileManager.default.fileExists(atPath: temp.url.appendingPathComponent("doc-cropped.pdf").path))
+
         let request = OptimisationRequest(sources: [pdf], origin: .cli, location: .inPlace)
         await #expect(throws: EsclopError.changedMeanwhile) {
             _ = try await executor.pdfOperation(pdf, request: request, suffix: "cropped", step: "crop") { output, read in

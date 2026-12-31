@@ -22,11 +22,16 @@ package struct UploadCopy: Sendable {
     package static func copy(of file: URL, version: FileVersion?, in folder: URL = folder) throws -> UploadCopy {
         let copy = UploadCopy(file: folder.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent(file.lastPathComponent), original: file)
         do {
-            guard let version, FileManager.default.fileExists(atPath: file.path) else { throw EsclopError.fileNotFound(file.path) }
+            // A folder that took the file's name since is not the file.
+            var isDirectory: ObjCBool = false
+            guard let version, FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory), !isDirectory.boolValue else { throw EsclopError.fileNotFound(file.path) }
+            try version.checkStillThere(file)
             try Paths.ensure(copy.file.deletingLastPathComponent())
             try FileManager.default.copyItem(at: file.resolvingSymlinksInPath(), to: copy.file)
-            // Afterwards, so that it holds for the whole of the copy.
+            // Afterwards too, so that it holds for the whole of the copy.
             try version.checkStillThere(file)
+            // Stopped while a large file was copied: nobody gets it.
+            if Task.isCancelled { throw EsclopError.cancelled }
             return copy
         } catch {
             copy.remove()
