@@ -119,8 +119,10 @@ struct ShrinkingEngine: OptimisationEngine {
                 bytesBefore: before, bytesAfter: AppModel.size(of: output), startedAt: started, finishedAt: Date()
             )
         }
-        let backup = try OutputPlanner.backup(source, into: backups)
+        let store = BackupStore(root: backups)
+        let entry = try store.backUp(source), backup = entry.backup
         try Data(repeating: 0x42, count: Int(Double(before) * factor)).write(to: source)
+        try store.setOutput(source, for: entry)
         return OptimisationResult(
             id: request.id, source: source, output: source, backup: backup, kind: MediaKind.of(source) ?? .image,
             bytesBefore: before, bytesAfter: AppModel.size(of: source), startedAt: started, finishedAt: Date()

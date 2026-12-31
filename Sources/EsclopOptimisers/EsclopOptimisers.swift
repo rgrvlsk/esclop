@@ -283,12 +283,10 @@ public struct EsclopEngine: OptimisationEngine {
            request.downscale == nil, fileSize(source) <= target
         {
             try checkPermission(request, source: source)
-            guard try await stripsWhenUnchanged(source, kind: kind, request: request) else {
-                return try alreadyUnder(source, target: target, kind: kind, request: request)
-            }
-            return try await stripUnchanged(source, kind: kind, request: request, limit: target, progress: progress)
+            return try alreadyUnder(source, target: target, kind: kind, request: request)
         }
 
+        let read = FileVersion(source)
         do {
             return try await dispatch(operation, kind, source, request: request, progress: progress, adjust: adjust)
         } catch EsclopError.alreadySmaller where operation != .strip {
@@ -296,17 +294,19 @@ public struct EsclopEngine: OptimisationEngine {
             // author and dates: the strip is the result, the same size or a little smaller.
             guard try await stripsWhenUnchanged(source, kind: kind, request: request) else { throw EsclopError.alreadySmaller }
             return try await stripUnchanged(
-                source, kind: kind, request: request, limit: request.targetBytes ?? fileSize(source) + fileSize(source) / 100, progress: progress
+                source, read: read, kind: kind, request: request, limit: request.targetBytes ?? fileSize(source) + fileSize(source) / 100,
+                progress: progress
             )
         }
     }
 
-    /// Strips a file that is otherwise left as it is. `metadataKept` when that takes more than
+    /// Strips a file that is otherwise left as it is, in the version `read` that was found so. `metadataKept` when that takes more than
     /// `limit` bytes.
     private func stripUnchanged(
-        _ source: URL, kind: MediaKind, request: OptimisationRequest, limit: Int, progress: @Sendable (OptimisationProgress) -> Void
+        _ source: URL, read: FileVersion?, kind: MediaKind, request: OptimisationRequest, limit: Int,
+        progress: @Sendable (OptimisationProgress) -> Void
     ) async throws -> OptimisationResult {
-        try await perform(source, request: request, operation: .strip, progress: progress) { _, work, _ in
+        try await perform(source, read: read, request: request, operation: .strip, progress: progress) { _, work, _ in
             let produced = switch kind {
             case .image: try await ImageEngine(env: env).stripMetadata(source, work: work)
             case .video: try await VideoEngine(env: env).stripMetadata(source, work: work)
@@ -400,14 +400,14 @@ public struct EsclopEngine: OptimisationEngine {
     }
 
     private func perform(
-        _ source: URL, request: OptimisationRequest, operation: Operation = .optimise,
+        _ source: URL, read: FileVersion? = nil, request: OptimisationRequest, operation: Operation = .optimise,
         progress: @Sendable (OptimisationProgress) -> Void,
         body: @escaping @Sendable (Plan, WorkFolder, ProgressSink) async throws -> Produced
     ) async throws -> OptimisationResult {
         guard fileExists(source) else { throw EsclopError.fileNotFound(source.path) }
         try checkPermission(request, source: source)
         // Before anything reads the file: a result is only for the version it was made from.
-        let read = FileVersion(source)
+        let read = read ?? FileVersion(source)
         let kind = try kind(of: source)
         let started = Date()
         let plan = Plan(operation: operation, request: request, env: env)
@@ -445,7 +445,9 @@ public struct EsclopEngine: OptimisationEngine {
     /// lands where asked.
     private func alreadyUnder(_ source: URL, target: Int, kind: MediaKind, request: OptimisationRequest) throws -> OptimisationResult {
         let started = Date()
+        let read = FileVersion(source)
         let bytes = fileSize(source)
+        guard bytes <= target else { throw EsclopError.changedMeanwhile }
         var output = source
         var backup: URL?
         if request.location != .inPlace {
@@ -467,6 +469,7 @@ public struct EsclopEngine: OptimisationEngine {
                     .appendingPathComponent(".\(destination.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
                 do {
                     try fm.copyItem(at: source, to: staging)
+                    try read?.checkStillThere(source)
                     // Apart: as the argument of `?.` it would not run without a pipeline.
                     let placed = try there.replace(with: staging)
                     request.pipelineInput?.wrote(placed, at: destination)

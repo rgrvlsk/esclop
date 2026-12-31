@@ -682,7 +682,7 @@ struct ImageEngine: Sendable {
 
     // MARK: Metadata
 
-    /// What a JPEG, PNG or WebP has beside what shows its picture.
+    /// What a picture has beside what shows its picture.
     enum PrivateData: String {
         case none
         /// Texts of any name, data of unknown kinds, unknown tags.
@@ -696,7 +696,9 @@ struct ImageEngine: Sendable {
     /// What the engine's strip removes, also what ImageIO does not show. The engine finds it with
     /// the rules it strips by, so a file it stripped has none.
     func privateData(_ source: URL) async throws -> PrivateData {
-        guard let format = ImageInfo.probe(source)?.format, [.jpeg, .png, .webp].contains(format),
+        let format = ImageInfo.probe(source)?.format
+        if format == .heic, let data = try? Data(contentsOf: source), HEIFMetadata.hasVideo(data) { return .attached }
+        guard let format, [.jpeg, .png, .webp].contains(format),
               await env.images.capabilitiesIfAvailable() != nil
         else { return .none }
         do {

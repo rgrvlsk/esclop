@@ -338,8 +338,8 @@ import UniformTypeIdentifiers
             #expect(try await images.privateData(file) == .removable, "\(name)")
             var request = world.request(file)
             request.stripMetadata = true
-            // As small as it gets: the fit has nothing else to do.
-            _ = try await world.engine.fit(file, underBytes: data.count * 2, request: request, progress: { _ in })
+            // Made by the same encoder, so it is as small as it gets.
+            _ = try await world.engine.optimise(file, request: request, progress: { _ in })
             let left = try Data(contentsOf: file)
             #expect(left != data && left.range(of: secret) == nil, "\(name)")
             #expect(try await images.privateData(file) == .none, "\(name): the next time it is left alone")
@@ -350,28 +350,38 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// A Motion Photo's video, another picture after the first and a file nobody can follow: a fit or
-    /// an optimise that has nothing else to do leaves them as they are and says so. Remove metadata
-    /// itself still takes them out.
-    @Test(.enabled(if: Harness.hasRealEngine)) func aFitThatHasNothingToDoKeepsAMotionPhoto() async throws {
+    /// Remove metadata takes out a Motion Photo's video, with the place and date it has of its own. An
+    /// optimise that finds nothing to save does not: it leaves the photo whole, and says so.
+    /// ponytail: a JPEG's video always counts as a saving, so an optimise takes it out, as it did
+    /// before; keep the video there if people miss it.
+    @Test(.enabled(if: Harness.hasRealEngine)) func anUnchangedMotionPhotoKeepsItsVideo() async throws {
         let world = try await TestWorld(realEngine: true)
         defer { Task { await world.finish() } }
-        let photo = world.file("motion.jpg")
-        try Personal.plant(photo, type: .jpeg, noise: true, width: 400, height: 300)
-        let picture = try Data(contentsOf: photo)
-        let video = Data([0, 0, 0, 24]) + Data("ftypmp42\0\0\0\0isommp42".utf8) + Data(repeating: 7, count: 5000)
-        let end = try #require(picture.range(of: Data([0xFF, 0xD9]), options: .backwards)?.lowerBound)
-        let broken = picture[..<end] + Data([0xFF, 0xED, 0xFF, 0xFF]) + Data("Someone".utf8)
-        for (name, data) in [("a video", picture + video), ("another picture", picture + picture), ("cut in a segment", broken)] {
+        let images = ImageEngine(env: world.engine.env)
+        let video = Data([0, 0, 0, 24]) + Data("ftypmp42\0\0\0\0isommp42".utf8) + Data("PlantedPlace".utf8)
+        let box = Data([0, 0, 0, UInt8(video.count + 8)]) + Data("mpvd".utf8) + video
+        let after = Data([0, 0, 0, 12]) + Data("freeKEEP".utf8)
+        for (name, type, tail) in [("a.jpg", UTType.jpeg, video), ("b.heic", .heic, box), ("c.heic", .heic, box + after)] {
+            let photo = world.file(name)
+            try Personal.plant(photo, type: type, noise: true, width: 400, height: 300)
+            var request = world.request(photo)
+            request.stripMetadata = false
+            for _ in 0 ..< 4 { _ = try? await world.engine.optimise(photo, request: request, progress: { _ in }) }
+            let data = try Data(contentsOf: photo) + tail
             try data.write(to: photo)
-            await #expect(throws: EsclopError.metadataKept, "\(name)") {
-                try await world.engine.fit(photo, underBytes: data.count * 2, request: world.request(photo), progress: { _ in })
+            #expect(try await images.privateData(photo) == .attached, "\(name)")
+            request.stripMetadata = true
+            if type == .heic {
+                await #expect(throws: EsclopError.metadataKept, "\(name)") { try await world.engine.optimise(photo, request: request, progress: { _ in }) }
+                #expect(try Data(contentsOf: photo) == data, "\(name)")
             }
-            #expect(try Data(contentsOf: photo) == data, "\(name)")
+
+            _ = try await world.engine.stripMetadata(photo, request: request)
+            let stripped = try Data(contentsOf: photo)
+            #expect(stripped.range(of: Data("PlantedPlace".utf8)) == nil && ImageIOCodec.personalMetadata(photo) == [], "\(name)")
+            #expect(stripped.suffix(after.count) == after || tail != box + after, "\(name): the rest stays where it was")
+            #expect(try ImageIOCodec.uprightImage(photo).width == 400, "\(name)")
         }
-        try (picture + video).write(to: photo)
-        _ = try await world.engine.stripMetadata(photo, request: world.request(photo))
-        #expect(try Data(contentsOf: photo).range(of: Data("ftyp".utf8)) == nil && ImageIOCodec.personalMetadata(photo) == [])
     }
 
     /// What an HDR photo needs to be shown is not private: stripped once, it is left alone.
@@ -433,50 +443,22 @@ import UniformTypeIdentifiers
         #expect(try await Self.checkStripsUnchangedMedia(tagged, request: strip, world: world).steps == ["Removed metadata"])
     }
 
-    /// A file already under the limit was handed back as it was, metadata and all.
-    @Test(.enabled(if: Harness.hasRealEngine && Harness.hasGifsicle && Harness.hasFFmpeg)) func aFitThatHasNothingToDoStillStrips() async throws {
+    /// A file already under the limit is handed back as it is, whatever it carries.
+    @Test(.enabled(if: Harness.hasRealEngine)) func aFitThatHasNothingToDoLeavesTheFile() async throws {
         let world = try await TestWorld(realEngine: true)
         defer { Task { await world.finish() } }
-        var files: [URL] = []
-        for (ext, type) in [("jpg", UTType.jpeg), ("png", .png), ("heic", .heic), ("tiff", .tiff)] {
-            files.append(world.file("small.\(ext)"))
-            try Personal.plant(files.last!, type: type, noise: true, width: 400, height: 300)
-        }
-        files.append(world.file("small.gif"))
-        try Personal.plantGIF(files.last!, frames: 4, size: 240)
-        for file in files {
-            let label = file.pathExtension, before = try Data(contentsOf: file), limit = before.count * 3
-            try #require(!ImageIOCodec.personalMetadata(file).isEmpty)
-            // Kept when asked, and then not a byte changes.
+        for (ext, type) in [("jpg", UTType.jpeg), ("png", .png), ("heic", .heic)] {
+            let file = world.file("small.\(ext)")
+            try Personal.plant(file, type: type, noise: true, width: 400, height: 300)
+            let before = try Data(contentsOf: file)
             var request = world.request(file)
-            request.stripMetadata = false
-            let kept = try await world.engine.fit(file, underBytes: limit, request: request, progress: { _ in })
-            #expect(try kept.output == file && Data(contentsOf: file) == before, "\(label)")
             request.stripMetadata = true
-            let result = try await world.engine.fit(file, underBytes: limit, request: request, progress: { _ in })
-            #expect(result.output == file && result.bytesAfter == Inspect.bytes(file) && result.bytesAfter <= limit, "\(label)")
-            #expect(ImageIOCodec.personalMetadata(file) == [], "\(label)")
+            let result = try await world.engine.fit(file, underBytes: before.count, request: request, progress: { _ in })
+            #expect(try result.output == file && Data(contentsOf: file) == before, "\(ext)")
+            request.location = .temporary
+            let copy = try await world.engine.fit(file, underBytes: before.count, request: request, progress: { _ in })
+            #expect(try copy.output != file && Data(contentsOf: copy.output) == before, "\(ext)")
         }
-        // Stripping a TIFF writes its pixels again, larger here than the limit: it stays, and says so.
-        let tiff = world.file("tight.tiff")
-        try Personal.plant(tiff, type: .tiff, noise: true, width: 400, height: 300)
-        let stripped = try await world.engine.stripMetadata(tiff, request: world.request(tiff, location: .temporary))
-        if stripped.bytesAfter > Inspect.bytes(tiff) {
-            let before = try Data(contentsOf: tiff)
-            await #expect(throws: EsclopError.metadataKept) {
-                try await world.engine.fit(tiff, underBytes: before.count, request: world.request(tiff), progress: { _ in })
-            }
-            #expect(try Data(contentsOf: tiff) == before)
-        }
-
-        let clip = world.file("clip.mov")
-        try await ProcessRunner.run(.ffmpeg, [
-            "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=d=1:s=320x240:r=30", "-c:v", "h264_videotoolbox",
-            "-allow_sw", "1", "-pix_fmt", "yuv420p", "-metadata", "location=+41.3800+002.1700/", clip.path,
-        ])
-        try #require(try await !Inspect.mediaTags(clip).isEmpty)
-        let result = try await world.engine.fit(clip, underBytes: Inspect.bytes(clip) * 2, request: world.request(clip, location: .temporary), progress: { _ in })
-        #expect(try await Inspect.mediaTags(result.output) == [])
     }
 
     /// HC-50 P4: a track's own tags go too (a handler named after its owner), as the read-back

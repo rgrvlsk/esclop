@@ -583,6 +583,19 @@ struct SilentServer {
         #expect(await eventually { copies(named: "own.png").isEmpty })
     }
 
+    /// Restored before the copy for its upload is made: the upload fails, and nothing goes up.
+    @Test func anUploadIsOnlyOfTheVersionItWasAskedFor() async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let file = harness.temp.file("quick.png"), original = try Data(contentsOf: file)
+        await harness.model.run(harness.job(file, origin: .app))
+        let card = try #require(harness.model.cards.last)
+        harness.model.upload(card)
+        try original.write(to: file, options: .atomic)
+        #expect(await eventually { if case .failed = card.upload { true } else { false } })
+        #expect(uploader.started.isEmpty && copies(named: "quick.png").isEmpty)
+    }
+
     /// An upload asked for by the command line or an agent sends the file as it was then, whatever
     /// takes its place while it waits; one that cannot be copied is not sent.
     @Test func aWaitingExplicitUploadSendsTheFileAsItWas() async throws {

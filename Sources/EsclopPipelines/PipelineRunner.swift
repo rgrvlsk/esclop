@@ -609,9 +609,13 @@ struct FileRun {
         var backup: BackupEntry?
         do {
             try fm.copyItem(at: current, to: staging)
-            if isOriginal || (isForeign && exists) { backup = try options.backups?.backUp(source, output: source) }
+            if isOriginal || (isForeign && exists) { backup = try options.backups?.backUp(source) }
             try read?.checkStillThere(current)
-            input.wrote(try there.replace(with: staging), at: dest)
+            let placed = try there.replace(with: staging)
+            input.wrote(placed, at: dest)
+            // Only now, with the version: a backup that names an output and no version is judged by
+            // size and date, as those of earlier versions are.
+            if let backup { _ = try? options.backups?.setOutput(source, for: backup, placed: placed) }
             if isOriginal, let backup { report.originalBackup = backup.backup }
             if isForeign { inputMayBeForeign = false }
         } catch {

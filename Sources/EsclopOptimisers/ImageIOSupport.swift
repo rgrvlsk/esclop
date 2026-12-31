@@ -308,6 +308,7 @@ enum ImageIOCodec {
             if data.range(of: Data([0x21, 0xFF, 0x0B]) + Data("XMP DataXMP".utf8)) != nil { note("XMP") }
             if hasGIFComment(data) { note("comment") }
         }
+        if heifTypes.contains(where: { $0.identifier == type }), let data = try? Data(contentsOf: url), HEIFMetadata.hasVideo(data) { note("video") }
         if type == UTType.jpeg.identifier, let data = try? Data(contentsOf: url), hasJPEGComment(data) { note("comment") }
         func check(_ dictionary: [CFString: Any], _ group: String, technical: Set<String>) {
             for key in (dictionary.keys.map { $0 as String }).sorted() where !technical.contains(key) && !isStandardScene(key, dictionary[key as CFString]) {

@@ -214,8 +214,8 @@ public enum OutputPlanner {
     }
 
     /// Copies `source` into the backups folder with its manifest, so retention prunes it like
-    /// any other backup, and returns the copy.
+    /// any other backup, and returns the copy. What replaces it is recorded once it is in place.
     public static func backup(_ source: URL, into folder: URL) throws -> URL {
-        try BackupStore(root: folder).backUp(source, output: source).backup
+        try BackupStore(root: folder).backUp(source).backup
     }
 }

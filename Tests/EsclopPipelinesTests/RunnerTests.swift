@@ -224,6 +224,7 @@ func options(_ tmp: TempDir, scripts: Bool = false) -> PipelineRunOptions {
     #expect(report.files[0].status == .completed, "\(report.files[0].log)")
     #expect(try Data(contentsOf: png).count == 500)
     #expect(try options.backups?.entries().map { try Data(contentsOf: $0.backup) } == [newer])
+    #expect(options.backups?.entries().first?.placed == FileVersion(png), "Restore replaces this version and no other")
 }
 
 /// A script step takes what the input holds as the run's own, so that the run goes on. Restore must

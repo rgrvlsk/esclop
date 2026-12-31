@@ -44,7 +44,7 @@ extension AppModel {
     /// a batch row, or nothing for a result shown nowhere). The link goes on the clipboard; an
     /// automatic upload's (`since`) only if nothing was copied after that change count, and a
     /// batch's links all at once when the batch and its uploads are over. What goes up is `copy`,
-    /// or without one the file as it is now, never what its path holds when the turn comes.
+    /// or without one the file as it is now (an upload fails if it changes first), never what its path holds when the turn comes.
     @discardableResult
     func upload(
         _ file: URL, to target: String?, on view: (any ShowsUpload)?, batch: Batch? = nil, since: Int? = nil,
@@ -53,8 +53,9 @@ extension AppModel {
         let uploader = uploader, gate = uploadGate
         view?.upload = .uploading(fraction: 0)
         if let batch, let since, batch.linksSince == nil { batch.linksSince = since }
+        let asked = FileVersion(file)
         return Task { [weak self] in
-            let sent: Result<UploadCopy, EsclopError> = if let copy { copy } else { await UploadCopy.make(of: file) }
+            let sent: Result<UploadCopy, EsclopError> = if let copy { copy } else { await UploadCopy.make(of: file, version: asked) }
             await gate.acquire()
             let outcome: Result<URL, EsclopError>
             do {
@@ -176,12 +177,15 @@ struct UploadCopy: Sendable {
 
     /// ponytail: a clone on the startup disk; from another volume it takes the file's time and
     /// space. Clone inside that volume if large videos on external disks make uploads wait.
-    static func make(of file: URL) async -> Result<UploadCopy, EsclopError> {
+    /// `version` is what the file held when the upload was asked for: another one is not sent.
+    static func make(of file: URL, version: FileVersion? = nil) async -> Result<UploadCopy, EsclopError> {
         let copy = UploadCopy(file: folder.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent(file.lastPathComponent), original: file)
         do {
             guard FileManager.default.fileExists(atPath: file.path) else { throw EsclopError.fileNotFound(file.path) }
             try Paths.ensure(copy.file.deletingLastPathComponent())
             try FileManager.default.copyItem(at: file.resolvingSymlinksInPath(), to: copy.file)
+            // Afterwards, so that it holds for the whole of the copy.
+            try version?.checkStillThere(file)
             return .success(copy)
         } catch {
             copy.remove()

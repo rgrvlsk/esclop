@@ -532,7 +532,7 @@ public final class AppModel {
         }
         // An upload sends the file as it is now, not what its path holds when its turn comes.
         var sent: Result<UploadCopy, EsclopError>?
-        if case .upload = job.operation { sent = await UploadCopy.make(of: source) }
+        if case .upload = job.operation { sent = await UploadCopy.make(of: source, version: FileVersion(source)) }
         // A batch's links go on the clipboard against the clipboard as its first job started.
         if let batch, let linksSince, batch.linksSince == nil { batch.linksSince = await linksSince.value }
         if let batch {
@@ -596,7 +596,7 @@ public final class AppModel {
         await gate.release()
         // Before anyone sees the result and can restore it.
         var uploadCopy: Result<UploadCopy, EsclopError>?
-        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsAutomatically(job) { uploadCopy = await UploadCopy.make(of: result.output) }
+        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsAutomatically(job) { uploadCopy = await UploadCopy.make(of: result.output, version: FileVersion(result.output)) }
 
         switch outcome {
         case let .success(result):
