@@ -127,12 +127,13 @@ public struct EsclopEngine: OptimisationEngine {
     /// makes it smaller, in its own format: no backup and no result record, since nothing is
     /// replaced that anyone had. On any failure the file stays as it was.
     public func optimiseNewImage(_ url: URL) async {
-        guard let work = try? WorkFolder(root: env.workRoot) else { return }
+        guard let read = FileVersion(url), let work = try? WorkFolder(root: env.workRoot) else { return }
         defer { work.remove() }
         let request = OptimisationRequest(sources: [url], origin: .cli, adaptiveImageFormat: false)
         let plan = Plan(operation: .optimise, request: request, env: env)
         guard let produced = try? await ImageEngine(env: env).process(url, plan: plan, work: work, progress: .none),
-              OutputFormat.of(url: produced.url) == OutputFormat.of(url: url), fileSize(produced.url) < fileSize(url)
+              OutputFormat.of(url: produced.url) == OutputFormat.of(url: url), fileSize(produced.url) < fileSize(url),
+              read == FileVersion(url)
         else { return }
         _ = try? FileManager.default.replaceItemAt(url, withItemAt: produced.url)
     }
@@ -384,6 +385,8 @@ public struct EsclopEngine: OptimisationEngine {
     ) async throws -> OptimisationResult {
         guard fileExists(source) else { throw EsclopError.fileNotFound(source.path) }
         try checkPermission(request, source: source)
+        // Before anything reads the file: a result is only for the version it was made from.
+        let read = FileVersion(source)
         let kind = try kind(of: source)
         let started = Date()
         let plan = Plan(operation: operation, request: request, env: env)
@@ -399,7 +402,7 @@ public struct EsclopEngine: OptimisationEngine {
             sink(0)
             let produced = try await body(plan, work, sink)
             try Task.checkCancellation()
-            let result = try ResultWriter.place(produced, source: source, kind: kind, request: request, started: started, env: env)
+            let result = try ResultWriter.place(produced, source: source, kind: kind, request: request, started: started, read: read, env: env)
             sink(1)
             return result
         }()
@@ -410,7 +413,10 @@ public struct EsclopEngine: OptimisationEngine {
             return try await outcome
         } catch {
             // Whichever tool failed, a source L'Esclop may not read is the reason to give.
-            throw Self.readRefusal(source) ?? error
+            if let refusal = Self.readRefusal(source) { throw refusal }
+            // So is a file that changed under the tools ("damaged", "already as small as it gets").
+            if !Task.isCancelled, let read, let now = FileVersion(source), now != read { throw EsclopError.changedMeanwhile }
+            throw error
         }
     }
 

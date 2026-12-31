@@ -65,6 +65,15 @@ final class FitRefusal: @unchecked Sendable {
     }
 }
 
+/// Edits someone makes to a file while the test engine works on it, one per job. The engine then
+/// leaves the file alone, as `EsclopEngine` does (ChangedSourceTests).
+final class Meanwhile: @unchecked Sendable {
+    private let lock = NSLock()
+    private var edits: [@Sendable (URL) -> Void] = []
+    func edit(_ change: @escaping @Sendable (URL) -> Void) { lock.withLock { edits.append(change) } }
+    func next() -> (@Sendable (URL) -> Void)? { lock.withLock { edits.isEmpty ? nil : edits.removeFirst() } }
+}
+
 struct ShrinkingEngine: OptimisationEngine {
     var factor = 0.4
     var backups: URL
@@ -76,11 +85,16 @@ struct ShrinkingEngine: OptimisationEngine {
     /// Where `.temporary` results go; `.sameFolder` ones go beside the source, the rest in place.
     var temporaryRoot: URL?
     var fitRefusal: FitRefusal?
+    var meanwhile: Meanwhile?
 
     func optimise(_ source: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult {
         log?.add(request)
         progress(OptimisationProgress(requestID: request.id, source: source, fraction: 0.5))
         if delay > .zero { try await Task.sleep(for: delay) }
+        if let edit = meanwhile?.next() {
+            edit(source)
+            throw EsclopError.changedMeanwhile
+        }
         if let failing {
             if failing.contains(source.lastPathComponent) { throw failure ?? .toolMissing("ffmpeg") }
         } else if let failure {
@@ -140,6 +154,7 @@ struct Harness {
     let requests = RequestLog()
     let announcements = Revealed()
     let fitRefusal = FitRefusal()
+    let meanwhile = Meanwhile()
 
     final class Revealed: @unchecked Sendable {
         var urls: [URL] = []
@@ -153,7 +168,7 @@ struct Harness {
             engine: ShrinkingEngine(
                 backups: locations.backups, failure: failure, failing: failing, delay: delay, log: requests,
                 temporaryRoot: temp.url.appendingPathComponent("esclop-temporary", isDirectory: true),
-                fitRefusal: fitRefusal
+                fitRefusal: fitRefusal, meanwhile: meanwhile
             ),
             engineName: "test", settings: RegistrySettingsProvider(store: settings.store),
             pipelines: PipelineStore(directory: locations.pipelines, useTrash: false),

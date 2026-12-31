@@ -285,6 +285,56 @@ import Testing
         #expect(!WatchedFolders.isScreenshot(URL(fileURLWithPath: "/elsewhere/Screenshot 1.png"), kind: .image, folder: "/elsewhere", screenshots: "/shots"))
     }
 
+    /// What may skip the burst: a screenshot, renamed into place, of the last minute.
+    @Test func aFreshScreenshotIsNamedRenamedAndRecent() {
+        let seen = Date(timeIntervalSince1970: 2_000_000_000)
+        func fresh(renamed: Bool = true, isScreenshot: Bool = true, age: TimeInterval?) -> Bool {
+            FileSettle.isFreshScreenshot(renamed: renamed, isScreenshot: isScreenshot, modified: age.map { seen - $0 }, firstSeen: seen)
+        }
+        #expect(fresh(age: 0) && fresh(age: 6), "at once, or once its thumbnail went")
+        #expect(!fresh(renamed: false, age: 0))
+        #expect(!fresh(isScreenshot: false, age: 0))
+        #expect(!fresh(age: 3600), "an old one, unpacked or moved in")
+        #expect(!fresh(age: -3600) && !fresh(age: nil), "a date that says nothing")
+        // As macOS names them in other languages, the accent in either Unicode form.
+        for name in ["Captura de pantalla 2026-12-27 a les 10.00.00.png", "Bildschirmfoto 2026-12-27 um 10.00.00.png", "Schermata 2026-12-27 alle 10.00.00.png",
+                     "Capture d’écran 2026-12-27 à 10.00.00.png".decomposedStringWithCanonicalMapping, "スクリーンショット 2026-12-27 10.00.00.png"] {
+            #expect(WatchedFolders.isScreenshot(URL(fileURLWithPath: "/shots/" + name), kind: .image, folder: "/shots", screenshots: "/shots"), "\(name)")
+        }
+        #expect(!WatchedFolders.isScreenshot(URL(fileURLWithPath: "/shots/Screen Recording 1.mov"), kind: .video, folder: "/shots", screenshots: "/shots"))
+    }
+
+    /// The short check takes a whole PNG only; anything else is left to the ordinary wait.
+    @Test func onlyAWholeStillPNGPassesTheShortCheck() async throws {
+        let temp = TempDir()
+        let whole = temp.png("whole.png")
+        #expect(await FileSettle.isWholeScreenshot(whole))
+        let half = temp.file("half.png")
+        try pngData().dropLast(5).write(to: half)
+        #expect(await FileSettle.isWholeScreenshot(half) == false, "a writer that stalled")
+        #expect(await FileSettle.isWholeScreenshot(temp.file("other.png")) == false, "not a PNG")
+        #expect(await FileSettle.isWholeScreenshot(temp.file("empty.png", bytes: 0)) == false)
+        let locked = temp.png("locked.png")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        #expect(await FileSettle.isWholeScreenshot(locked) == false, "the ordinary way tells the person")
+        // During the check: replaced by another whole PNG, then removed. The first wait of the
+        // check is 80 ms; a change that comes late would find it over, so it goes on throughout.
+        let changing = temp.png("changing.png")
+        let stop = Flag()
+        Thread {
+            var age = 0.0
+            while !stop.isSet {
+                age += 10
+                try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age)], ofItemAtPath: changing.path)
+                usleep(2000)
+            }
+        }.start()
+        #expect(await FileSettle.isWholeScreenshot(changing) == false)
+        stop.set()
+        try FileManager.default.removeItem(at: whole)
+        #expect(await FileSettle.isWholeScreenshot(whole) == false)
+    }
+
     @Test func aFileThatGoesAwayDoesNotSettle() async {
         let temp = TempDir()
         let file = temp.file("a.png")
@@ -312,6 +362,14 @@ import Testing
         #expect(await FileSettle.wait(for: file, interval: .milliseconds(20), timeout: timeout) == .unreadable)
         #expect(clock.now - started < timeout, "no wait for the timeout")
     }
+}
+
+/// The files the watcher waited for, and whether they had arrived whole.
+final class Waits: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    func add(_ name: String, _ whole: Bool) { lock.withLock { stored.append("\(name) \(whole)") } }
+    var all: [String] { lock.withLock { stored } }
 }
 
 final class Flag: @unchecked Sendable {
@@ -422,8 +480,8 @@ final class Flag: @unchecked Sendable {
         /// Without `events` the stream is stopped and only the test reports files, through
         /// `received`. For tests of bursts: under load FSEvents reported part of a burst after
         /// its window closed, or reported again the files a test had handed over.
-        init(pipelines: [Pipeline] = [], delay: Duration = .zero, alsoWatching extra: [String] = [], events: Bool = true) throws {
-            harness = Harness(delay: delay)
+        init(failure: EsclopError? = nil, pipelines: [Pipeline] = [], delay: Duration = .zero, alsoWatching extra: [String] = [], events: Bool = true) throws {
+            harness = Harness(failure: failure, delay: delay)
             folder = harness.temp.url.appendingPathComponent("Shots", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             // Only these folders: the defaults would also watch the real Desktop for videos.
@@ -447,6 +505,188 @@ final class Flag: @unchecked Sendable {
             try? Data(repeating: 0x41, count: bytes).write(to: file, options: .atomic)
             return file
         }
+
+        /// A screenshot as macOS saves it: a temporary file, whole, renamed into place. The rig's
+        /// folder is not the screenshot folder until `takesScreenshots`.
+        func shoot(_ name: String, bytes: Int = 100_000, age: TimeInterval = 0) throws -> URL {
+            let file = folder.appendingPathComponent(name)
+            let staging = folder.appendingPathComponent(".\(name)-tmp")
+            let end = Data([0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82])
+            try (Data(repeating: 0x41, count: bytes - end.count) + end).write(to: staging)
+            if age > 0 { try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age)], ofItemAtPath: staging.path) }
+            #expect(rename(staging.path, file.path) == 0)
+            return file
+        }
+
+        /// Bursts that close only when the test is over: what runs, started early.
+        func takesScreenshots(burstWindow: Duration = .seconds(3600)) {
+            let path = folder.path
+            folders.screenshotFolder = { path }
+            folders.burstWindow = burstWindow
+        }
+    }
+
+    /// A screenshot that comes alone does not wait for its burst to close.
+    @Test func aFreshScreenshotStartsBeforeItsBurstCloses() async throws {
+        let rig = try Rig()
+        rig.takesScreenshots()
+        _ = try rig.shoot("Screenshot 1.png")
+        #expect(await eventually { rig.harness.model.recent.count == 1 })
+        #expect(rig.harness.requests.requests.first?.origin == .watchedFolder)
+        // The next one waits: with the first it may be the start of a copy.
+        let second = try rig.shoot("Screenshot 2.png")
+        rig.folders.received([second], renamed: [second])
+        try await Task.sleep(for: .seconds(1))
+        #expect(rig.harness.requests.requests.count == 1)
+        rig.folders.stop()
+    }
+
+    /// Without every proof a file waits for its burst, as any other.
+    @Test func whatIsNotAFreshScreenshotAloneWaitsForItsBurst() async throws {
+        func waits(_ why: Comment, _ rig: Rig, _ files: [URL], renamed: Bool = true) async throws {
+            rig.folders.received(files, renamed: renamed ? Set(files) : [])
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(rig.harness.requests.requests.isEmpty, why)
+            #expect(rig.folders.inFlight.count == files.count, "picked up: \(why)")
+            rig.folders.stop()
+        }
+        func rig() throws -> Rig {
+            let rig = try Rig()
+            rig.takesScreenshots()
+            return rig
+        }
+        var one = try rig()
+        try await waits("two together", one, [try one.shoot("Screenshot 1.png"), try one.shoot("Screenshot 2.png")])
+        one = try rig()
+        try await waits("an old one", one, [try one.shoot("Screenshot 1.png", age: 3600)])
+        one = try rig()
+        try await waits("another name", one, [try one.shoot("export.png")])
+        one = try rig()
+        try await waits("half written", one, [one.land("Screenshot 1.png")])
+        one = try rig()
+        one.folders.screenshotFolder = { "/elsewhere" }
+        try await waits("another folder", one, [try one.shoot("Screenshot 1.png")])
+    }
+
+    /// The one that started early still counts: with it, five are too many, and the notice
+    /// offers the four it left alone.
+    @Test func aScreenshotStartedEarlyCountsInItsBurst() async throws {
+        let rig = try Rig()
+        rig.takesScreenshots(burstWindow: .seconds(6))
+        _ = try rig.shoot("Screenshot 1.png")
+        #expect(await eventually { rig.harness.requests.requests.count == 1 })
+        let rest = try (2 ... 5).map { try rig.shoot("Screenshot \($0).png") }
+        rig.folders.received(rest, renamed: Set(rest))
+        #expect(await eventually { rig.harness.model.cards.contains { $0.noticeAction != nil } })
+        #expect(rig.harness.requests.requests.count == 1, "the four were left alone")
+        rig.harness.model.perform(.optimiseAnyway, on: try #require(rig.harness.model.cards.first { $0.noticeAction != nil }))
+        #expect(await eventually { rig.harness.requests.requests.count == 5 })
+        rig.folders.stop()
+    }
+
+    /// A screenshot with nothing to gain gets no mark, and FSEvents repeats its rename when its
+    /// attributes change a moment later: it runs once. A new file under its name runs.
+    @Test func anUnchangedScreenshotRunsOnceAndItsReplacementRuns() async throws {
+        let rig = try Rig(failure: .alreadySmaller)
+        rig.takesScreenshots(burstWindow: .milliseconds(300))
+        let file = try rig.shoot("Screenshot 1.png")
+        #expect(await eventually { rig.harness.requests.requests.count == 1 })
+        for _ in 0 ..< 10 {
+            rig.folders.received([file], renamed: [file])
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(rig.harness.requests.requests.count == 1)
+        _ = try rig.shoot("Screenshot 1.png", bytes: 120_000)
+        #expect(await eventually { rig.harness.requests.requests.count == 2 })
+        #expect(await eventually { rig.folders.inFlight.isEmpty })
+        rig.folders.stop()
+    }
+
+    /// A file edited while its job runs gets one more pass, which waits until it is still, and the
+    /// first run shows nothing: the early screenshot, an ordinary file, and one in a batch.
+    @Test func aFileEditedDuringItsJobRunsAgainOnce() async throws {
+        let rig = try Rig()
+        rig.takesScreenshots(burstWindow: .milliseconds(300))
+        let waits = Waits()
+        rig.folders.settle = { url, whole in
+            waits.add(url.lastPathComponent, whole)
+            return await FileSettle.wait(for: url, interval: .milliseconds(20), quiet: 0)
+        }
+        func edit() {
+            rig.harness.meanwhile.edit { try? Data(repeating: 0x43, count: 130_000).write(to: $0, options: .atomic) }
+        }
+        edit()
+        _ = try rig.shoot("Screenshot 1.png")
+        #expect(await eventually { rig.harness.model.recent.count == 1 })
+        #expect(rig.harness.model.recent.first?.bytesBefore == 130_000, "the newer version")
+        #expect(rig.harness.requests.requests.count == 2)
+        #expect(waits.all == ["Screenshot 1.png false"], "it started early, and then waited as a file that may be growing")
+        #expect(rig.harness.model.cards.count == 1, "one card, the result's")
+        #expect(rig.harness.model.failedCards.isEmpty)
+        #expect(!rig.harness.announcements.texts.contains { $0.contains("changed while") })
+
+        edit()
+        rig.folders.received([rig.land("export.png")])
+        #expect(await eventually { rig.harness.model.recent.count == 2 })
+        #expect(rig.harness.requests.requests.count == 4)
+        #expect(rig.harness.model.recent.first?.bytesBefore == 130_000)
+        #expect(rig.harness.model.cards.count == 2)
+
+        edit()
+        rig.folders.received((1 ... 4).map { rig.land("batch \($0).png") })
+        #expect(await eventually { rig.harness.model.recent.count == 6 })
+        #expect(rig.harness.model.batch?.rows.count == 4)
+        #expect(rig.harness.model.batch?.rows.allSatisfy { $0.result != nil } == true)
+        rig.folders.stop()
+    }
+
+    /// Edited again during the second pass: that is the last one until a new event.
+    @Test func aFileThatKeepsChangingIsLeftAloneAfterItsSecondPass() async throws {
+        let rig = try Rig()
+        // The edits are events too: they wait in a burst that never closes.
+        rig.folders.burstWindow = .seconds(3600)
+        rig.folders.settle = { _, _ in .steady }
+        for size in [110_000, 120_000, 130_000] {
+            rig.harness.meanwhile.edit { try? Data(repeating: 0x43, count: size).write(to: $0) }
+        }
+        let file = rig.land("log.png")
+        rig.folders.optimiseAnyway([file])
+        #expect(await eventually { rig.harness.requests.requests.count == 2 })
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(rig.harness.requests.requests.count == 2)
+        #expect(AppModel.size(of: file) == 120_000, "never replaced")
+        #expect(rig.harness.model.cards.isEmpty && rig.harness.model.recent.isEmpty)
+        rig.folders.stop()
+    }
+
+    /// A run the person started says what happened and does not start again by itself.
+    @Test func aFileEditedDuringAManualJobSaysSo() async throws {
+        let harness = Harness()
+        harness.meanwhile.edit { try? Data(repeating: 0x43, count: 130_000).write(to: $0) }
+        let file = harness.temp.file("a.png", bytes: 100_000)
+        let report = await harness.model.run(harness.job(file))
+        #expect(report.failures.map(\.error) == [.changedMeanwhile])
+        #expect(harness.requests.requests.count == 1)
+        #expect(harness.model.failedCards.count == 1)
+        #expect(AppModel.size(of: file) == 130_000)
+        let words = CardPresentation.message(for: EsclopError.changedMeanwhile)
+        #expect(words == EsclopError.changedMeanwhile.description)
+        #expect(Strings.text(words, locale: Locale(identifier: "ca")).hasPrefix("El fitxer ha canviat mentre"))
+    }
+
+    /// While L'Esclop works, a new file can be a pipeline's own, not yet noted as written.
+    @Test func aScreenshotWaitsForItsBurstWhileAJobRuns() async throws {
+        let rig = try Rig(delay: .seconds(3600))
+        rig.takesScreenshots()
+        let job = Task { await rig.harness.model.run(rig.harness.model.factory.job(for: rig.harness.temp.png("other.png"), origin: .app)) }
+        #expect(await eventually { rig.harness.requests.requests.count == 1 })
+        _ = try rig.shoot("Screenshot 1.png")
+        #expect(await eventually { !rig.folders.inFlight.isEmpty })
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(rig.harness.requests.requests.count == 1)
+        rig.folders.stop()
+        job.cancel()
+        _ = await job.value
     }
 
     @Test func aNewFileIsOptimisedOnceAndShowsAFloatingResult() async throws {

@@ -287,11 +287,12 @@ public final class AppModel {
     /// window when it brings `batchWindowFrom` files or more. `events` reports each file as it
     /// finishes (the IPC reply stream). Cancelling the calling task stops every file. `copy` is
     /// the clipboard copy the files came from: its app for a pipeline's `if(copiedBy:)`, its change
-    /// count for the links the job makes later.
+    /// count for the links the job makes later. `watched`: a watched folder runs it, and runs it
+    /// again by itself when the file changed meanwhile, so that failure shows nothing.
     @discardableResult
     public func run(
         _ job: OptimisationJob, displayName: String? = nil, context: CardContext? = nil, reusing existing: ResultCard? = nil,
-        batch: Batch? = nil, copy: ClipboardCopy? = nil,
+        batch: Batch? = nil, copy: ClipboardCopy? = nil, watched: Bool = false,
         events: @escaping @Sendable (JobEvent) -> Void = { _ in },
         onResult: ((OptimisationResult) -> Void)? = nil
     ) async -> JobReport {
@@ -310,7 +311,7 @@ public final class AppModel {
         for source in job.request.sources {
             if let batch {
                 let row = batch.row(for: source, bytes: Self.size(of: source))
-                tasks.append((source, startRow(row, in: batch, job: job, executor: executor, linksSince: linksSince, events: events, onResult: onResult)))
+                tasks.append((source, startRow(row, in: batch, job: job, executor: executor, linksSince: linksSince, watched: watched, events: events, onResult: onResult)))
                 continue
             }
             let card: ResultCard?
@@ -321,7 +322,7 @@ public final class AppModel {
                 card = job.request.showResultUI ? addCard(for: source, job: job, displayName: displayName, context: context) : nil
             }
             let cardless = card == nil ? UUID() : nil
-            let task = Task { await self.process(source, job: job, executor: executor, card: card, cardless: cardless, linksSince: linksSince, events: events, onResult: onResult) }
+            let task = Task { await self.process(source, job: job, executor: executor, card: card, cardless: cardless, linksSince: linksSince, watched: watched, events: events, onResult: onResult) }
             card?.cancelWork = { task.cancel() }
             if let cardless { cardlessWork.append(WorkingFile(id: cardless, name: displayName ?? source.lastPathComponent) { task.cancel() }) }
             card?.retry = { [weak self, weak card] in
@@ -368,14 +369,14 @@ public final class AppModel {
 
     /// Runs one file of a batch; its row can stop it and run it again.
     private func startRow(
-        _ row: BatchRow, in batch: Batch, job: OptimisationJob, executor: JobExecutor, linksSince: Task<Int, Never>?,
+        _ row: BatchRow, in batch: Batch, job: OptimisationJob, executor: JobExecutor, linksSince: Task<Int, Never>?, watched: Bool = false,
         events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) -> Task<Result<OptimisationResult, PipelineStepFailure>, Never> {
         let source = row.source
         var single = job
         single.request.sources = [source]
         let task = Task {
-            await self.process(source, job: single, executor: executor, card: nil, row: row, batch: batch, linksSince: linksSince, events: events, onResult: onResult)
+            await self.process(source, job: single, executor: executor, card: nil, row: row, batch: batch, linksSince: linksSince, watched: watched, events: events, onResult: onResult)
         }
         row.cancel = { task.cancel() }
         row.runAgain = { [weak self, weak row, weak batch] change in
@@ -521,7 +522,7 @@ public final class AppModel {
 
     private func process(
         _ source: URL, job: OptimisationJob, executor: JobExecutor, card: ResultCard?, cardless: UUID? = nil, row: BatchRow? = nil, batch: Batch? = nil,
-        linksSince: Task<Int, Never>? = nil, events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
+        linksSince: Task<Int, Never>? = nil, watched: Bool = false, events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) async -> Result<OptimisationResult, PipelineStepFailure> {
         let gate = if case .upload = job.operation { uploadGate } else { gate }
         activeFiles += 1
@@ -606,6 +607,12 @@ public final class AppModel {
                 if let card { upload(card, since: since) } else { upload(result.output, to: nil, on: row, batch: batch, since: since) }
             }
             onResult?(result)
+        case let .failure(error) where watched && error == .changedMeanwhile:
+            // The folder's next look at the file shows it, not this one.
+            card?.cancelWork = nil
+            if let card { dismiss(card) }
+            row?.state = .cancelled
+            if let row { batch?.remove(row) }
         case let .failure(error):
             events(.failure(FileFailure(source: source, error: error, step: failedStep)))
             if error.isUnchanged {
@@ -632,7 +639,7 @@ public final class AppModel {
                 }
             }
         }
-        if let card {
+        if let card, cards.contains(where: { $0.id == card.id }) {
             settle(card)
             lookForCover(card)
         }
@@ -667,6 +674,11 @@ public final class AppModel {
         recentlyWritten = recentlyWritten.filter { time.timeIntervalSince($0.value) < Self.writeProtection * 10 }
     }
 
+    /// Someone changed the file since: it is a new one for the watched folders.
+    func forgetWritten(_ url: URL) {
+        recentlyWritten[url.standardizedFileURL.resolvingSymlinksInPath().path] = nil
+    }
+
     /// L'Esclop wrote this file in the last three seconds.
     public func wasJustWritten(_ url: URL) -> Bool {
         guard let at = recentlyWritten[url.standardizedFileURL.resolvingSymlinksInPath().path] else { return false }
@@ -675,11 +687,12 @@ public final class AppModel {
 
     /// A new file in a folder a pipeline watches: the pipeline runs on it. `batch` gives the
     /// batch a burst of new files shares, asked for only when the result shows.
-    public func runPipeline(_ name: String, onWatched file: URL, batch: () -> Batch? = { nil }) async {
+    @discardableResult
+    public func runPipeline(_ name: String, onWatched file: URL, batch: () -> Batch? = { nil }) async -> JobReport {
         var job = factory.job(for: file, origin: .watchedFolder)
         job.operation = .pipeline(name)
         if let pipeline = try? service.context.pipelines.resolve(name) { Self.use(pipeline, in: &job) }
-        await run(job, batch: job.request.showResultUI ? batch() : nil)
+        return await run(job, batch: job.request.showResultUI ? batch() : nil, watched: true)
     }
 
     /// A pipeline that runs on its own: its operation, and no floating result when it says so.

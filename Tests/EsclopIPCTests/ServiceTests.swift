@@ -140,6 +140,22 @@ final class EventLog: @unchecked Sendable {
         }
         #expect(try Data(contentsOf: pdf) == before)
         #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.path).filter { $0 != "backups" } == ["contract.pdf"])
+        #expect(BackupStore(root: temp.url.appendingPathComponent("backups")).entries().isEmpty, "nothing was replaced")
+    }
+
+    /// The page tools write over the source themselves: never over a version they did not read.
+    @Test func aPDFThatChangedMeanwhileIsNotReplaced() throws {
+        let temp = TempDir()
+        let pdf = temp.pdf("doc.pdf", pages: [CGSize(width: 600, height: 600)])
+        let read = FileVersion(pdf)
+        let document = try #require(PDFDocument(url: pdf))
+        let newer = try Data(contentsOf: temp.pdf("newer.pdf", pages: [CGSize(width: 800, height: 400), CGSize(width: 800, height: 400)]))
+        try newer.write(to: pdf, options: .atomic)
+        #expect(throws: EsclopError.changedMeanwhile) {
+            try PDFPageTools().write(document, to: pdf, replacing: pdf, read: read)
+        }
+        #expect(try Data(contentsOf: pdf) == newer)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.path).sorted() == ["doc.pdf", "newer.pdf"])
     }
 
     @Test func notAPDF() async {

@@ -18,6 +18,7 @@ public struct PDFPageTools: Sendable {
         guard spec.aspectRatio > 0, spec.aspectRatio.isFinite else {
             throw EsclopError.invalidArgument("The aspect ratio must be a positive number")
         }
+        let read = FileVersion(source)
         let document = try open(source)
         try PDFSignature.refuseSigned(source)
         for index in 0 ..< document.pageCount {
@@ -29,20 +30,21 @@ public struct PDFPageTools: Sendable {
             }
             page.setBounds(box, for: .cropBox)
         }
-        try write(document, to: output, replacing: source)
+        try write(document, to: output, replacing: source, read: read)
         return document.pageCount
     }
 
     /// Resets every page's crop box to its media box. Returns the page count.
     @discardableResult
     public func uncrop(_ source: URL, to output: URL) throws -> Int {
+        let read = FileVersion(source)
         let document = try open(source)
         try PDFSignature.refuseSigned(source)
         for index in 0 ..< document.pageCount {
             guard let page = document.page(at: index) else { continue }
             page.setBounds(page.bounds(for: .mediaBox), for: .cropBox)
         }
-        try write(document, to: output, replacing: source)
+        try write(document, to: output, replacing: source, read: read)
         return document.pageCount
     }
 
@@ -75,13 +77,21 @@ public struct PDFPageTools: Sendable {
         return document
     }
 
-    private func write(_ document: PDFDocument, to output: URL, replacing source: URL) throws {
+    func write(_ document: PDFDocument, to output: URL, replacing source: URL, read: FileVersion?) throws {
         try Paths.ensure(output.deletingLastPathComponent())
         let staging = output.deletingLastPathComponent()
             .appendingPathComponent(".\(output.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
         guard document.write(to: staging) else {
             try? FileManager.default.removeItem(at: staging)
             throw EsclopError.other("Cannot write \(output.path)")
+        }
+        if output.standardizedFileURL == source.standardizedFileURL {
+            do {
+                try read?.checkStillThere(source)
+            } catch {
+                try? FileManager.default.removeItem(at: staging)
+                throw error
+            }
         }
         if FileManager.default.fileExists(atPath: output.path) {
             _ = try FileManager.default.replaceItemAt(output, withItemAt: staging)

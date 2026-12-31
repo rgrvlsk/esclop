@@ -41,6 +41,8 @@ struct FakeEngine: OptimisationEngine, PipelineMediaOperations {
     var failOn: String?
     var alreadySmallerOn: String?
     var pages = 3
+    /// What someone does to the files while an engine step runs.
+    var meanwhile: (@Sendable () throws -> Void)?
 
     func output(for source: URL, ext: String? = nil, request: OptimisationRequest) -> URL {
         let ext = ext ?? source.pathExtension
@@ -68,6 +70,7 @@ struct FakeEngine: OptimisationEngine, PipelineMediaOperations {
         if op == alreadySmallerOn { throw EsclopError.alreadySmaller }
         let out = output(for: source, ext: ext, request: request)
         let data = try Data(contentsOf: source)
+        try meanwhile?()
         let smaller = data.prefix(max(1, data.count / 2))
         try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
         try smaller.write(to: out)

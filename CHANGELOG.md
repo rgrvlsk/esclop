@@ -11,6 +11,7 @@ into the body of its GitHub release.
 
 - Batches of many small files finish several times sooner with the batch window open or closed, and the app stays responsive while they run.
 - Picking a format or quality whose size the options popover already shows applies it at once, instead of encoding the picture or PDF a second time.
+- A new PNG screenshot in a watched folder is optimised almost at once, instead of after about two seconds.
 
 ### Fixed
 
@@ -21,6 +22,7 @@ into the body of its GitHub release.
 - Originals opens several times faster when L'Esclop keeps thousands of originals, and its list keeps up while a batch runs.
 - Optimising a folder no longer takes its TypeScript files (`.ts`, `.mts`) for videos, or `go.mod` for audio: each one failed with an error. Watched folders leave them alone too. Real `.ts` and `.mts` videos are still picked up, and a file named by hand is always tried.
 - A watched folder that is renamed or unmounted while L'Esclop starts watching it, and then comes back, is watched again at once instead of staying "missing".
+- A file that is edited or replaced while L'Esclop works on it is no longer overwritten with the result of its older version. The new version stays, and in a watched folder it is then optimised itself.
 
 ## [0.2.3] - 2026-12-20
 

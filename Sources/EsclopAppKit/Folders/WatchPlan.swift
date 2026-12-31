@@ -287,6 +287,8 @@ public struct Burst: Equatable, Sendable {
     public var kind: MediaKind
     public var files: [URL]
     public var limit: Int
+    /// Files of the burst that started before it closed, and so are not in `files`.
+    public var started = 0
 
-    public var isTooLarge: Bool { files.count > limit }
+    public var isTooLarge: Bool { files.count + started > limit }
 }

@@ -158,7 +158,14 @@ public struct JobExecutor: Sendable {
         if output.standardizedFileURL == source.standardizedFileURL {
             backup = try OutputPlanner.backup(source, into: backups)
         }
-        let pages = try body(output)
+        let pages: Int
+        do {
+            pages = try body(output)
+        } catch {
+            // Nothing was replaced: no backup of it in Originals.
+            if let backup, let entry = BackupStore(root: backups).entry(forBackup: backup) { try? BackupStore(root: backups).delete(entry) }
+            throw error
+        }
         // The manifest again, now the result is in place: Originals takes its time as the finish.
         if let backup, let entry = BackupStore(root: backups).entry(forBackup: backup) { _ = try? BackupStore(root: backups).setOutput(output, for: entry) }
         return OptimisationResult(

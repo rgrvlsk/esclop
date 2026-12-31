@@ -25,6 +25,35 @@ package struct FileIdentity: Hashable, Codable, Sendable {
     }
 }
 
+/// Which content a file held at one moment: the same file, size and modification date. Extended
+/// attributes do not count, so a Finder tag or L'Esclop's own mark is no change.
+// ponytail: no hash; an edit that keeps the size and puts the exact date back passes.
+package struct FileVersion: Equatable, Sendable {
+    private let inode: ino_t
+    private let size: off_t
+    private let seconds: Int
+    private let nanoseconds: Int
+
+    package init?(_ url: URL) {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        // Some servers number their files anew each time they are asked.
+        var volume = statfs()
+        let isLocal = statfs(url.path, &volume) == 0 && volume.f_flags & UInt32(MNT_LOCAL) != 0
+        inode = isLocal ? info.st_ino : 0
+        size = info.st_size
+        seconds = info.st_mtimespec.tv_sec
+        nanoseconds = info.st_mtimespec.tv_nsec
+    }
+
+    /// Asked right before a result replaces `url`: throws `changedMeanwhile` when the file is no
+    /// longer the version the result was made from.
+    package func checkStillThere(_ url: URL) throws {
+        guard let now = FileVersion(url) else { throw EsclopError.fileNotFound(url.path) }
+        if now != self { throw EsclopError.changedMeanwhile }
+    }
+}
+
 /// All originals in one ⌥-drop, shared by its jobs. Protect both the names and the files
 /// behind them, including aliases on case-insensitive volumes and hard links.
 package struct ProtectedOriginals: Sendable, Codable {
