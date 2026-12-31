@@ -294,6 +294,52 @@ import UniformTypeIdentifiers
         #expect(try await Self.checkStripsUnchangedMedia(tagged, request: strip, world: world).steps == ["Removed metadata"])
     }
 
+    /// A file already under the limit was handed back as it was, metadata and all.
+    @Test(.enabled(if: Harness.hasRealEngine && Harness.hasGifsicle && Harness.hasFFmpeg)) func aFitThatHasNothingToDoStillStrips() async throws {
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        var files: [URL] = []
+        for (ext, type) in [("jpg", UTType.jpeg), ("png", .png), ("heic", .heic), ("tiff", .tiff)] {
+            files.append(world.file("small.\(ext)"))
+            try Personal.plant(files.last!, type: type, noise: true, width: 400, height: 300)
+        }
+        files.append(world.file("small.gif"))
+        try Personal.plantGIF(files.last!, frames: 4, size: 240)
+        for file in files {
+            let label = file.pathExtension, before = try Data(contentsOf: file), limit = before.count * 3
+            try #require(!ImageIOCodec.personalMetadata(file).isEmpty)
+            // Kept when asked, and then not a byte changes.
+            var request = world.request(file)
+            request.stripMetadata = false
+            let kept = try await world.engine.fit(file, underBytes: limit, request: request, progress: { _ in })
+            #expect(try kept.output == file && Data(contentsOf: file) == before, "\(label)")
+            request.stripMetadata = true
+            let result = try await world.engine.fit(file, underBytes: limit, request: request, progress: { _ in })
+            #expect(result.output == file && result.bytesAfter == Inspect.bytes(file) && result.bytesAfter <= limit, "\(label)")
+            #expect(ImageIOCodec.personalMetadata(file) == [], "\(label)")
+        }
+        // Stripping a TIFF writes its pixels again, larger here than the limit: it stays, and says so.
+        let tiff = world.file("tight.tiff")
+        try Personal.plant(tiff, type: .tiff, noise: true, width: 400, height: 300)
+        let stripped = try await world.engine.stripMetadata(tiff, request: world.request(tiff, location: .temporary))
+        if stripped.bytesAfter > Inspect.bytes(tiff) {
+            let before = try Data(contentsOf: tiff)
+            await #expect(throws: EsclopError.metadataKept) {
+                try await world.engine.fit(tiff, underBytes: before.count, request: world.request(tiff), progress: { _ in })
+            }
+            #expect(try Data(contentsOf: tiff) == before)
+        }
+
+        let clip = world.file("clip.mov")
+        try await ProcessRunner.run(.ffmpeg, [
+            "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=d=1:s=320x240:r=30", "-c:v", "h264_videotoolbox",
+            "-allow_sw", "1", "-pix_fmt", "yuv420p", "-metadata", "location=+41.3800+002.1700/", clip.path,
+        ])
+        try #require(try await !Inspect.mediaTags(clip).isEmpty)
+        let result = try await world.engine.fit(clip, underBytes: Inspect.bytes(clip) * 2, request: world.request(clip, location: .temporary), progress: { _ in })
+        #expect(try await Inspect.mediaTags(result.output) == [])
+    }
+
     /// HC-50 P4: a track's own tags go too (a handler named after its owner), as the read-back
     /// now counts them; the track's language and a Matroska attachment stay.
     @Test(.enabled(if: Harness.hasFFmpeg)) func videoStripRemovesTrackTagsAndKeepsLanguages() async throws {

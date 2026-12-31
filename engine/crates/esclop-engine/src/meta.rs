@@ -109,9 +109,10 @@ pub fn kept_exif(
 }
 
 /// `tiff` without anything that can show the picture as it was before a crop, for a cropped
-/// result that keeps its metadata. The block is written anew from the tags of the main, EXIF, GPS
-/// and interoperability directories, so the thumbnail directory and any bytes no tag names are
-/// gone. So is the maker note: most makers keep a preview in it, each in a layout of its own.
+/// result that keeps its metadata. The block is written anew from the [`harmless`] tags of the
+/// main, EXIF, GPS and interoperability directories, so the thumbnail directory and any bytes no
+/// tag names are gone. So is the maker note: most makers keep a preview in it, each in a layout of
+/// its own.
 /// None when the block cannot be read.
 pub fn exif_without_previews(tiff: &[u8]) -> Option<Vec<u8>> {
     let le = match tiff.get(0..4)? {
@@ -126,7 +127,7 @@ pub fn exif_without_previews(tiff: &[u8]) -> Option<Vec<u8>> {
     let interop = ifd(ifd_pointer(&exif, INTEROP_IFD, le));
     // The directories a list of tags points to, if they have any tags left, in tag order.
     let clean = |mut entries: Vec<IfdEntry>, children: &[(u16, &[IfdEntry])]| {
-        entries.retain(|e| !may_hold_preview(e));
+        entries.retain(harmless);
         let pointers = children.iter().filter(|c| !c.1.is_empty());
         entries.extend(pointers.map(|c| IfdEntry { tag: c.0, kind: 4, count: 1, value: vec![0; 4] }));
         entries.sort_by_key(|e| e.tag);
@@ -145,82 +146,43 @@ pub fn exif_without_previews(tiff: &[u8]) -> Option<Vec<u8>> {
     Some(tiff_from_ifds(le, &chain))
 }
 
-/// Whether an entry can hold a picture, or points outside the entries [`exif_without_previews`]
-/// writes.
-fn may_hold_preview(e: &IfdEntry) -> bool {
-    match e.tag {
-        // Directories (written anew), and the image data, tiles and sub-images of a TIFF.
-        EXIF_IFD | GPS_IFD | INTEROP_IFD | 0x0111 | 0x0117 | 0x0144 | 0x0145 | 0x014A | 0x0201 | 0x0202 => true,
-        // XMP, a Photoshop resource block, Photoshop layers, the maker note, DNG private data.
-        0x02BC | 0x8649 | 0x935C | 0x927C | 0xC634 => true,
-        // Bytes without a declared meaning. The comment and Windows' UTF-16 texts are read as text.
-        _ if matches!(e.kind, 1 | 6 | 7) => {
-            let text = matches!(e.tag, 0x9286 | 0x9C9B..=0x9C9F);
-            (e.value.len() > 1024 && !text) || holds_jpeg(&e.value)
-        }
-        _ => e.kind == 2 && holds_jpeg(&e.value),
-    }
-}
-
-fn holds_jpeg(b: &[u8]) -> bool {
-    b.windows(3).any(|w| w == [0xFF, 0xD8, 0xFF])
-}
-
-/// `xmp` without the pictures written into it as base64: `xmp:Thumbnails`, Google's `GImage` and
-/// `GDepth`, or any other property. The value goes and its property stays, empty, so the packet is
-/// as well formed as it was. None for a packet that is not UTF-8, which this cannot read.
-pub fn xmp_without_previews(xmp: &[u8]) -> Option<Vec<u8>> {
-    /// Words this long, one after another, are data: no language has them, and base64 broken into
-    /// lines has 64 or 76 characters in each.
-    const WORD: usize = 40;
-    /// The shortest data taken for a picture: base64 of 384 bytes, less than a JPEG's own tables.
-    const DATA: usize = 512;
-    if xmp.contains(&0) || std::str::from_utf8(xmp).is_err() {
-        return None;
-    }
-    // The end of the white space at `i`, also as character references (`&#xA;`).
-    let space = |mut i: usize| loop {
-        let rest = &xmp[i..];
-        if rest.first().is_some_and(u8::is_ascii_whitespace) {
-            i += 1;
-        } else if let Some(n) = [&b"&#xA;"[..], b"&#xD;", b"&#x9;", b"&#x20;", b"&#10;", b"&#13;", b"&#9;", b"&#32;"]
-            .iter()
-            .find(|r| rest.len() >= r.len() && rest[..r.len()].eq_ignore_ascii_case(r))
-        {
-            i += n.len();
-        } else {
-            return i;
-        }
-    };
-    let word = |i: usize| {
-        i + xmp[i..]
-            .iter()
-            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=' | b'-' | b'_'))
-            .count()
-    };
-    let mut out = Vec::with_capacity(xmp.len());
-    let mut i = 0;
-    while i < xmp.len() {
-        let (mut end, mut length, mut next) = (i, 0, i);
-        loop {
-            let stop = word(next);
-            if stop - next < WORD {
-                break;
+/// Whether a cropped picture keeps an entry of its main, EXIF, GPS or interoperability directory:
+/// the tags the EXIF standard (and Windows) gives a meaning that cannot be a picture, in a value of
+/// the kind and length that meaning needs. No tag of an unknown meaning, no maker note, no other
+/// block (XMP, IPTC, Photoshop, a camera profile) and nothing of a TIFF's image data.
+fn harmless(e: &IfdEntry) -> bool {
+    let known = matches!(
+        e.tag,
+        // Interoperability and GPS, whose numbers start at 0
+        0x0000..=0x001F
+        // Description, camera, orientation, resolution, software, date, author, colour
+        | 0x010E..=0x0110 | 0x0112 | 0x011A | 0x011B | 0x0128 | 0x0131 | 0x0132 | 0x013B | 0x013C | 0x013E | 0x013F
+        | 0x0211 | 0x0213 | 0x0214 | 0x4746 | 0x4749 | 0x8298 | 0x9C9B..=0x9C9F
+        // Exposure, dates, lens
+        | 0x829A | 0x829D | 0x8822 | 0x8824 | 0x8827 | 0x8830..=0x8835 | 0x9000 | 0x9003 | 0x9004 | 0x9010..=0x9012
+        | 0x9101 | 0x9102 | 0x9201..=0x920A | 0x9214 | 0x9286 | 0x9290..=0x9292 | 0x9400..=0x9405
+        | 0xA000..=0xA004 | 0xA20B | 0xA20E..=0xA210 | 0xA214 | 0xA215 | 0xA217 | 0xA300 | 0xA301
+        | 0xA401..=0xA40A | 0xA40C | 0xA420 | 0xA430..=0xA43C | 0xA460 | 0xA461 | 0xA500
+        | 0x1000..=0x1002
+    );
+    known
+        && match (e.tag, e.kind) {
+            // The comment and two GPS texts say their character set in 8 bytes; Windows' are UTF-16.
+            (0x9286 | 0x001B | 0x001C, 7) => {
+                let set = e.value.get(..8).unwrap_or_default();
+                [&b"ASCII\0\0\0"[..], b"UNICODE\0", b"JIS\0\0\0\0\0", &[0; 8]].contains(&set)
+                    && !holds_picture(&e.value)
             }
-            length += stop - next;
-            end = stop;
-            next = space(stop);
+            (0x9C9B..=0x9C9F, 1 | 7) => !holds_picture(&e.value),
+            (_, 2) => !e.value.iter().any(|b| matches!(b, 1..=8 | 14..=31)) && !holds_picture(&e.value),
+            // The longest number is the six fractions of PrimaryChromaticities.
+            _ => e.value.len() <= 48,
         }
-        if length < DATA {
-            // Not data: past this word, or this one byte between words.
-            end = end.max(word(i)).max(i + 1);
-            out.extend_from_slice(&xmp[i..end]);
-        } else if next > end && matches!(xmp.get(word(next)), Some(b'<' | b'"' | b'\'')) {
-            end = word(next); // the short last line
-        }
-        i = end;
-    }
-    Some(out)
+}
+
+/// Whether a text has a picture in it, as bytes or written out.
+fn holds_picture(b: &[u8]) -> bool {
+    b.windows(3).any(|w| w == [0xFF, 0xD8, 0xFF]) || crate::xmp::holds_picture(b)
 }
 
 const EXIF_IFD: u16 = 0x8769;
@@ -1209,7 +1171,7 @@ mod tests {
             let source = camera_exif(le);
             assert_eq!(source.windows(PREVIEW.len()).filter(|w| *w == PREVIEW).count(), 2);
             let kept = exif_without_previews(&source).unwrap();
-            assert!(!holds_jpeg(&kept), "little endian {le}");
+            assert!(!holds_picture(&kept), "little endian {le}");
             assert_eq!(kept[..2], source[..2], "the byte order stays");
             let tags = |entries: &[IfdEntry]| entries.iter().map(|e| e.tag).collect::<Vec<_>>();
             let next = |entries: &[IfdEntry], tag| ifd_pointer(entries, tag, le).unwrap() as usize;
@@ -1234,7 +1196,7 @@ mod tests {
             let source = camera_exif(le);
             for end in 0..source.len() {
                 if let Some(kept) = exif_without_previews(&source[..end]) {
-                    assert!(!holds_jpeg(&kept), "cut at {end}");
+                    assert!(!holds_picture(&kept), "cut at {end}");
                 }
             }
             for at in 0..source.len().min(400) {
@@ -1254,41 +1216,12 @@ mod tests {
         hostile.extend_from_slice(&502u16.to_be_bytes());
         for tag in (0..500u16).chain([EXIF_IFD, GPS_IFD]) {
             let pointer = tag == EXIF_IFD || tag == GPS_IFD;
-            let (kind, count, at) = if pointer { (4u16, 1u32, 8u32) } else { (2, 20_000, 8) };
+            let (kind, count, at) = if pointer { (4u16, 1u32, 8u32) } else { (2, 20_000, 7000) };
             hostile.extend_from_slice(&[&tag.to_be_bytes()[..], &kind.to_be_bytes(), &count.to_be_bytes()].concat());
             hostile.extend_from_slice(&at.to_be_bytes());
         }
         hostile.resize(30_000, b'x');
         assert!(exif_without_previews(&hostile).unwrap().len() < hostile.len() * 4);
-    }
-
-    #[test]
-    fn xmp_loses_its_pictures_and_nothing_else() {
-        let data = "/9j/4AAQSkZJRgABAQ".repeat(60);
-        let lines: Vec<&str> = data.as_bytes().chunks(76).map(|c| std::str::from_utf8(c).unwrap()).collect();
-        let packet = |image: &str, depth: &str| {
-            format!(
-                "<rdf:Description GDepth:Data=\"{depth}\" dc:title=\"Posta de sol à la mer\"><xmp:Thumbnails>\
-                 <xmpGImg:image>{image}</xmpGImg:image></xmp:Thumbnails><dc:rights>Someone</dc:rights>\
-                 <x:id>{}</x:id></rdf:Description>",
-                "0123456789abcdef".repeat(8)
-            )
-        };
-        let clean = packet("", "");
-        for image in [data.clone(), lines.join("\n"), lines.join("&#xA;"), lines.join("\r\n   ")] {
-            let kept = xmp_without_previews(packet(&image, &data).as_bytes()).unwrap();
-            assert_eq!(String::from_utf8(kept).unwrap(), clean);
-        }
-        assert_eq!(xmp_without_previews(clean.as_bytes()).unwrap(), clean.as_bytes());
-        let prose = "The sea in the evening, seen from the harbour wall. ".repeat(100);
-        assert_eq!(xmp_without_previews(prose.as_bytes()).unwrap(), prose.as_bytes());
-        // UTF-16: its base64 would not be found.
-        let wide: Vec<u8> = packet(&data, "").encode_utf16().flat_map(u16::to_be_bytes).collect();
-        assert_eq!(xmp_without_previews(&wide), None);
-        assert_eq!(xmp_without_previews(b"").unwrap(), b"");
-        for end in 0..200 {
-            let _ = xmp_without_previews(&packet(&data, "&#").as_bytes()[..end]);
-        }
     }
 
     #[test]

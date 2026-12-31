@@ -347,7 +347,7 @@ struct PreviewedPhoto {
         }
     }
 
-    @Test(.enabled(if: Harness.hasGifsicle)) func aCroppedGIFLosesAnXMPWithAPreviewOnly() async throws {
+    @Test(.enabled(if: Harness.hasGifsicle)) func aCroppedGIFLosesItsXMPAndStillLoops() async throws {
         let world = try await TestWorld(realEngine: true)
         defer { Task { await world.finish() } }
         for carriers in [[.xmp], []] as [Set<Carrier>] {
@@ -365,7 +365,7 @@ struct PreviewedPhoto {
             #expect(ImageInfo.probe(cropped)?.frameCount == 3)
             let result = try Data(contentsOf: cropped)
             #expect(result.range(of: Data("NETSCAPE2.0".utf8)) != nil, "still loops")
-            #expect((result.range(of: Data("Rights Someone".utf8)) != nil) == carriers.isEmpty)
+            #expect(result.range(of: Data("Rights Someone".utf8)) == nil, "gifsicle keeps it whole or not at all")
             #expect(try photo.surviving(in: cropped).filter { $0 != "ImageIO" } == [])
         }
     }
@@ -385,14 +385,12 @@ struct PreviewedPhoto {
         #expect(ImageIOCodec.iptcWithoutPreview(keyword + [0x1C, 2, 0xCA, 0x80, 4, 0, 0, 0, 1, 9]) == keyword)
     }
 
-    @Test func onlyLongDataCountsAsAPicture() {
-        let data = Data(repeating: 0xA7, count: 600).base64EncodedString()
-        let lines = Data(repeating: 0xA7, count: 600).base64EncodedString(options: .lineLength76Characters)
-        #expect(ImageIOCodec.holdsPicture(data.utf8))
-        #expect(ImageIOCodec.holdsPicture(lines.utf8))
-        #expect(!ImageIOCodec.holdsPicture(String(repeating: "The sea from the harbour wall. ", count: 200).utf8))
-        #expect(!ImageIOCodec.holdsPicture(String(repeating: "f", count: 128).utf8), "a digest")
-        #expect(!ImageIOCodec.holdsPicture("".utf8))
+    /// The engine and the app each filter what they copy: with the same list.
+    @Test func theEngineKeepsTheSameProperties() throws {
+        let engine = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("engine/crates/esclop-engine/src/xmp.rs")
+        #expect(CropMetadata.kept.count > 1000)
+        #expect(try String(contentsOf: engine, encoding: .utf8).contains("\n\(CropMetadata.kept)\n\";"))
     }
 
     /// A crop made while converting to PDF was ignored: the page showed the whole picture.

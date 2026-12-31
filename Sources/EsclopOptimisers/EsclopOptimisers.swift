@@ -283,7 +283,10 @@ public struct EsclopEngine: OptimisationEngine {
            request.downscale == nil, fileSize(source) <= target
         {
             try checkPermission(request, source: source)
-            return try alreadyUnder(source, target: target, kind: kind, request: request)
+            guard await stripsWhenUnchanged(source, kind: kind, request: request) else {
+                return try alreadyUnder(source, target: target, kind: kind, request: request)
+            }
+            return try await stripUnchanged(source, kind: kind, request: request, limit: target, progress: progress)
         }
 
         do {
@@ -292,21 +295,31 @@ public struct EsclopEngine: OptimisationEngine {
             // With strip on, a file that cannot get smaller still loses its location, camera,
             // author and dates: the strip is the result, the same size or a little smaller.
             guard await stripsWhenUnchanged(source, kind: kind, request: request) else { throw EsclopError.alreadySmaller }
-            return try await perform(source, request: request, operation: .strip, progress: progress) { _, work, _ in
-                let produced = switch kind {
-                case .image: try await ImageEngine(env: env).stripMetadata(source, work: work)
-                case .video: try await VideoEngine(env: env).stripMetadata(source, work: work)
-                case .audio: try await AudioEngine(env: env).stripMetadata(source, work: work, keepsCover: true)
-                // An optimise keeps the title readers show.
-                case .pdf: try await PDFEngine(env: env).stripMetadata(source, work: work, keepTitle: true)
-                }
-                // ponytail: a picture ImageIO must re-encode to strip (TIFF, BMP, a HEIF the item
-                // parser does not read) can come out several times larger. Nobody asked for that
-                // size here, so it stays unchanged, metadata and all, and says so; Remove metadata
-                // itself still re-encodes. Widen the HEIF parser if such a photo turns up.
-                guard fileSize(produced.url) <= fileSize(source) + fileSize(source) / 100 else { throw EsclopError.metadataKept }
-                return produced
+            return try await stripUnchanged(
+                source, kind: kind, request: request, limit: request.targetBytes ?? fileSize(source) + fileSize(source) / 100, progress: progress
+            )
+        }
+    }
+
+    /// Strips a file that is otherwise left as it is. `metadataKept` when that takes more than
+    /// `limit` bytes.
+    private func stripUnchanged(
+        _ source: URL, kind: MediaKind, request: OptimisationRequest, limit: Int, progress: @Sendable (OptimisationProgress) -> Void
+    ) async throws -> OptimisationResult {
+        try await perform(source, request: request, operation: .strip, progress: progress) { _, work, _ in
+            let produced = switch kind {
+            case .image: try await ImageEngine(env: env).stripMetadata(source, work: work)
+            case .video: try await VideoEngine(env: env).stripMetadata(source, work: work)
+            case .audio: try await AudioEngine(env: env).stripMetadata(source, work: work, keepsCover: true)
+            // An optimise keeps the title readers show.
+            case .pdf: try await PDFEngine(env: env).stripMetadata(source, work: work, keepTitle: true)
             }
+            // ponytail: a picture ImageIO must re-encode to strip (TIFF, BMP, a HEIF the item
+            // parser does not read) can come out several times larger. Nobody asked for that
+            // size here, so it stays unchanged, metadata and all, and says so; Remove metadata
+            // itself still re-encodes. Widen the HEIF parser if such a photo turns up.
+            guard fileSize(produced.url) <= limit else { throw EsclopError.metadataKept }
+            return produced
         }
     }
 

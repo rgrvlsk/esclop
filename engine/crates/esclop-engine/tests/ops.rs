@@ -606,7 +606,11 @@ fn a_crop_keeps_metadata_but_no_preview_of_the_whole_picture() {
     }
     exif.extend_from_slice(&[0; 4]);
     exif.extend_from_slice(&thumbnail);
-    let xmp = [meta::XMP_ID, format!("<x:xmpmeta title=\"synthetic\" data=\"{text}\"/>").as_bytes()].concat();
+    let packet = format!(
+        "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description \
+         xmlns:dc=\"http://purl.org/dc/elements/1.1/\" dc:creator=\"synthetic\" xmlns:m=\"http://example.com/\" m:data=\"{text}\"/></rdf:RDF>"
+    );
+    let xmp = [meta::XMP_ID, packet.as_bytes()].concat();
     let photo = photo_jpeg(400, 300, 92);
     let parts = meta::JpegParts::parse(&photo).unwrap();
     let markers = [(meta::APP1, meta::exif_app1(&exif)), (meta::APP1, xmp)];

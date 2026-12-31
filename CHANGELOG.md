@@ -20,7 +20,7 @@ into the body of its GitHub release.
 ### Fixed
 
 - Cropping or resizing a picture while converting it to PDF works: the PDF used to show the whole picture.
-- A cropped picture that keeps its metadata no longer carries a small preview of the uncropped picture. The camera, date, place, copyright and colour profile stay; the camera maker's private notes, which can hold a preview too, are left out. Files cropped with an earlier version can still have it: crop them again from the original, or remove their metadata.
+- A cropped picture that keeps its metadata no longer carries a small preview of the uncropped picture. The camera, date, place, title, keywords, copyright and colour profile stay. Everything else that could hold one is left out: the camera maker's private notes, edit history, depth maps, metadata of unknown kinds, and all XMP of a GIF. Files cropped with an earlier version can still have it: crop them again from the original, or remove their metadata.
 - A result restored while its upload waits for its turn is no longer uploaded as the original, with the place and camera the result had left out. What goes up is the file as it was when the upload was asked for.
 - Files no longer wait for uploads to finish before they are optimised. A workflow's upload step still takes one of the places for optimising.
 - Many files written to a subfolder of a watched folder, as an install, a build or an unzip does, no longer make L'Esclop stop responding.
@@ -29,7 +29,10 @@ into the body of its GitHub release.
 - A watched folder that is renamed or unmounted while L'Esclop starts watching it, and then comes back, is watched again at once instead of staying "missing".
 - A file that is edited or replaced while L'Esclop works on it is no longer overwritten with the result of its older version. The new version stays, and in a watched folder it is then optimised itself. This also holds for workflow steps that write back to the original from a copy, and for cropping PDF pages.
 - Cropping a PDF's pages onto another existing PDF keeps that file in Originals first, as every other tool does.
-- A cropped or downscaled animation keeps the length of its last frame when it becomes a GIF.
+- A cropped, downscaled or converted animation keeps the length of its last frame, as GIF and as WebP.
+- Fitting a file that is already under the limit removes its metadata when that is asked for or set. It used to be left as it was.
+- Fitting a picture under a limit it cannot reach fails and leaves the file alone. A result over the limit could be reported as a success and replace it.
+- A HEIC or AVIF picture cropped or downscaled to TIFF is no longer padded to the size of the original.
 - Long colour scans, about 130 A4 pages or more at 300 dpi, are no longer refused for needing too much memory after most of the work is done.
 - PDFs built to exhaust memory or keep L'Esclop busy, with images of extreme shape or streams that expand without end, are held to the same limits as any other.
 
