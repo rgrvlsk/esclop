@@ -218,7 +218,7 @@ pub fn rewrite(input: Vec<u8>, settings: &Settings, ctx: Ctx) -> Result<(Vec<u8>
     integrity::check(bytes, &doc, ctx)?;
     let input_len = bytes.len();
     drop(input);
-    let pages = check_complete(&doc, &ctx)?;
+    let pages = check_complete(&doc, input_len, &ctx)?;
     ctx.check()?;
 
     if strip {
@@ -545,7 +545,7 @@ fn is_encrypted(bytes: &[u8]) -> bool {
 
 /// Every page resolves and its content decodes, and the page tree's count agrees. Returns the
 /// page count.
-pub(crate) fn check_complete(doc: &Document, ctx: &Ctx) -> Result<usize> {
+pub(crate) fn check_complete(doc: &Document, input_len: usize, ctx: &Ctx) -> Result<usize> {
     let pages = doc.get_pages();
     if pages.is_empty() {
         return Err(Failure::decode("the PDF has no readable pages"));
@@ -561,6 +561,10 @@ pub(crate) fn check_complete(doc: &Document, ctx: &Ctx) -> Result<usize> {
     if count != Some(pages.len() as i64) {
         return Err(Failure::decode("the page tree is incomplete"));
     }
+    // Pages may share their content: each stream is decoded here once, but counted for every page,
+    // as the walks that follow read it for each (no further than `MAX_CONTENT`).
+    let budget = budget::Budget::new(input_len);
+    let mut decoded: HashMap<ObjectId, usize> = HashMap::new();
     for id in pages.values() {
         ctx.check()?;
         let page = doc.get_dictionary(*id).map_err(|e| Failure::decode(format!("page {id:?}: {e}")))?;
@@ -577,9 +581,18 @@ pub(crate) fn check_complete(doc: &Document, ctx: &Ctx) -> Result<usize> {
                 .get_object(r)
                 .and_then(|o| o.as_stream())
                 .map_err(|_| Failure::decode("a page's content is missing"))?;
-            if s.filters().is_ok() && s.decompressed_content_with_limit(budget::MAX_STREAM).is_err() {
-                return Err(Failure::decode("a page's content does not decode"));
+            if s.filters().is_err() {
+                continue;
             }
+            if let Some(n) = decoded.get(&r) {
+                budget.count((*n).min(placement::MAX_CONTENT))?;
+                continue;
+            }
+            let Ok(data) = s.decompressed_content_with_limit(budget::MAX_STREAM) else {
+                return Err(Failure::decode("a page's content does not decode"));
+            };
+            budget.count(data.len())?;
+            decoded.insert(r, data.len());
         }
     }
     Ok(pages.len())
@@ -617,8 +630,10 @@ fn matte_parents(doc: &Document) -> HashSet<ObjectId> {
 /// `work` on every item, on as many threads as rayon has, results in order; stops at an error.
 /// Not on rayon's threads: the image resizer splits its work over those, and a rayon thread
 /// waiting for its parts may start another item, which would wait for the memory the first holds.
-/// With an item for every thread, each is a rayon pool of its own: handing every small resize to
-/// the shared one and waiting for it took four times as long as the resize.
+/// With an item for every thread, each works inside a rayon pool of one, its own: a resize finds
+/// one thread, does not split and stays where it is. Handing every small one to the shared pool and
+/// waiting for it took four times as long as the resize. (Not `use_current_thread`: rayon never
+/// frees such a pool.)
 pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> Result<R> + Sync) -> Result<Vec<R>> {
     let next = AtomicUsize::new(0);
     let done = Mutex::new(Vec::with_capacity(items.len()));
@@ -627,9 +642,7 @@ pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> Res
     let one_each = items.len() >= threads;
     std::thread::scope(|s| {
         for _ in 0..threads.min(items.len()) {
-            s.spawn(|| {
-                let alone = rayon::ThreadPoolBuilder::new().num_threads(1).use_current_thread();
-                let _alone = one_each.then(|| alone.build());
+            let run = || {
                 while let Some((i, item)) = {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     items.get(i).map(|t| (i, t))
@@ -641,6 +654,13 @@ pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> Res
                             next.store(items.len(), Ordering::Relaxed);
                         }
                     }
+                }
+            };
+            s.spawn(move || {
+                let alone = rayon::ThreadPoolBuilder::new().num_threads(1);
+                // Without a pool of its own (no more threads to be had) it works all the same.
+                if !one_each || alone.build_scoped(|t| t.run(), |pool| pool.install(run)).is_err() {
+                    run();
                 }
             });
         }
@@ -683,7 +703,11 @@ pub(crate) fn recompress_stream(s: &Stream, budget: &budget::Budget) -> Result<O
     } else {
         match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&s.content, room) {
             Ok(d) => d,
-            Err(_) => return Ok(None),
+            // What it gave before it failed was work too.
+            Err(e) => {
+                budget.count(e.output.len())?;
+                return Ok(None);
+            }
         }
     };
     budget.count(data.len())?;

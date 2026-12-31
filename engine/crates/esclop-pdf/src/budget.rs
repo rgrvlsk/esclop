@@ -3,15 +3,15 @@
 //! JPEG behind a small `/Width`, or a stream that inflates a thousandfold.
 //!
 //! - **Input**: files over `MAX_INPUT` are refused (`unsupported`).
-//! - **One stream**: decoding a stream or an image may hold at most `MAX_STREAM` bytes; a stream
-//!   that needs more is left exactly as stored.
+//! - **One stream**: decoding a stream may hold at most `MAX_STREAM` bytes, and working on an
+//!   image `MAX_IMAGE`; one that needs more is left exactly as stored.
 //! - **In flight**: the streams recompressed in parallel hold at most `MAX_IN_FLIGHT` bytes
 //!   between them (less for an input over 128 MB, down to 64 MB); a stream waits for room
 //!   before it decodes. Each reserves the most its own path allocates (`held` measures that in
 //!   the tests); one that needs more than all of it runs alone.
 //! - **Decoded in total**: past `MAX_DECODED` (or 64 times the input) the operation is refused
-//!   (`unsupported`). Every image counts what it declares before it is decoded, every other
-//!   stream what it decoded to.
+//!   (`unsupported`). Every image counts what decoding it may give before it is tried, every
+//!   other stream what it inflated to, whether that was of use or not.
 //! - **Written**: the output may not pass `max_output` (twice the input plus 64 MB): the writer
 //!   stops and the operation is refused (`unsupported`).
 //! - **Held**: the objects lopdf parses (object streams included; a stream's stored bytes are not
@@ -29,6 +29,10 @@ use std::sync::{Condvar, Mutex};
 
 pub const MAX_INPUT: usize = 1 << 30;
 pub const MAX_STREAM: usize = 384 << 20;
+/// The most working on one image may allocate. More than `MAX_STREAM`, by which images are taken
+/// (five times their samples): encoding one near that limit needs this much, and an A3 page
+/// scanned in colour at 300 dpi already passes 384 MB.
+pub const MAX_IMAGE: usize = 576 << 20;
 pub const MAX_IN_FLIGHT: usize = 256 << 20;
 pub const MAX_DECODED: u64 = 16 << 30;
 pub const MAX_LOAD_STREAM: usize = 16 << 20;
@@ -192,6 +196,12 @@ impl Budget {
     #[cfg(test)]
     pub fn with_pool(max_in_flight: usize) -> Self {
         Self { max_in_flight, ..Self::new(0) }
+    }
+
+    /// One that may decode `max_decoded` bytes in total.
+    #[cfg(test)]
+    pub fn with_total(max_decoded: u64) -> Self {
+        Self { max_decoded, ..Self::new(0) }
     }
 
     /// Bytes held now; `None` while that is changing.

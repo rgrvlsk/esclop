@@ -29,6 +29,7 @@ into the body of its GitHub release.
 - A file that is edited or replaced while L'Esclop works on it is no longer overwritten with the result of its older version. The new version stays, and in a watched folder it is then optimised itself.
 - A cropped or downscaled animation keeps the length of its last frame when it becomes a GIF.
 - Long colour scans, about 130 A4 pages or more at 300 dpi, are no longer refused for needing too much memory after most of the work is done.
+- PDFs built to exhaust memory or keep L'Esclop busy, with images of extreme shape or streams that expand without end, are held to the same limits as any other.
 
 ## [0.2.3] - 2026-12-20
 

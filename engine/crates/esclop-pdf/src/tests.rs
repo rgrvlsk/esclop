@@ -346,6 +346,38 @@ fn an_image_counts_the_channels_its_jpeg_has() {
 }
 
 #[test]
+fn a_jpeg_of_thousands_of_scans_is_left_as_it_is() {
+    // The last scan of a small JPEG over and over: each would go over the whole image.
+    let jpg = jpeg(64, 64, 95);
+    let scan = jpg.windows(2).position(|b| b == [0xFF, 0xDA]).unwrap();
+    let times = |n: usize| [&jpg[..scan], &jpg[scan..jpg.len() - 2].repeat(n), &[0xFF, 0xD9][..]].concat();
+    let left = |data: Vec<u8>| {
+        let small = "/Width 64 /Height 64 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode";
+        let pdf = many_images(1, small, |_| data.clone());
+        rewrite_within(pdf, None, limit(30)).expect("over 30 s").0.unwrap().1.images_rewritten == 0
+    };
+    assert!(!left(times(1)));
+    assert!(left(times(1000)));
+}
+
+#[test]
+fn pages_that_share_their_content_count_it_each() {
+    // 8 MB of spaces: decoded once to be checked, and again by the walks for every page.
+    let shared = |pages: usize| {
+        let kids: String = (0..pages).map(|i| format!("{} 0 R ", 4 + i)).collect();
+        let mut objs = vec![
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj(&format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>")),
+            stream("", &vec![b' '; 8_000_000], true),
+        ];
+        objs.extend((0..pages).map(|_| obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 3 0 R >>")));
+        rewrite_within(build(&objs), None, limit(30)).expect("over 30 s").0.map(|r| r.0.len())
+    };
+    assert!(shared(3).is_ok());
+    assert_eq!(shared(3_000).unwrap_err().reason, Some(crate::KeptReason::MemoryBudget));
+}
+
+#[test]
 fn a_huge_image_is_never_decoded() {
     // 16,000 x 16,000 RGB, 768 MB of zeros in 750 kB: stored as it was. So is a JPEG whose frame
     // is far larger than the image declares.

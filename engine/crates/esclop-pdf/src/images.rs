@@ -8,8 +8,8 @@
 //! 8-bit (or 16-bit, reduced to 8) gray, RGB or CMYK in a device, calibrated or ICC-based space,
 //! never for masks, colour-keyed images, indexed, separation, DeviceN or Lab images.
 
-use super::budget::{Budget, MAX_STREAM};
-use super::{deflate, mono};
+use super::budget::{Budget, MAX_IMAGE, MAX_STREAM};
+use super::{deflate, jpx, mono};
 use crate::error::{Failure, Result};
 use crate::jpeg::JpegParts;
 use crate::jpeg::{self, EncodeOptions, Layout, TranscodeOptions};
@@ -18,6 +18,10 @@ use lopdf::{Dictionary, Document, Object, Stream};
 
 /// Largest image the engine decodes (as for still images).
 const MAX_PIXELS: u64 = 256_000_000;
+
+/// The most scans a JPEG may have. Encoders write a few dozen at most; each goes over the whole
+/// image, whatever its size in the file, so thousands in a small one take minutes.
+const MAX_SCANS: usize = 200;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ImagePlan {
@@ -146,6 +150,10 @@ pub fn recompress(
         if parts.as_ref().and_then(|p| p.dimensions()) != Some((w, h)) {
             return Ok(None);
         }
+        // (Coded data never holds these two bytes.)
+        if original.windows(2).filter(|b| *b == [0xFF, 0xDA]).count() > MAX_SCANS {
+            return Ok(None);
+        }
         let jpegable = matches!(space, Some(Space::Jpegable(_))) && lossy_ok && !has_decode_parms;
         let est = parts.as_ref().and_then(|p| p.luma_qtable()).map(|t| jpeg::codec().estimate_quality(&t));
         let above = plan.reencode_jpeg && est.is_some_and(|q| q > plan.jpeg_quality);
@@ -157,11 +165,14 @@ pub fn recompress(
         let mut need = transcode_need(coefficients, original.len());
         if lossy {
             need = need
-                .max(coefficients + samples + original.len() + SLACK)
+                .max(coefficients + samples + original.len() + w as usize * comps * 64 + SLACK)
                 .max(lossy_need(w, h, comps, scale, plan) + original.len() * 3);
         }
+        if need > MAX_IMAGE {
+            return Ok(None);
+        }
         let mut hold = budget.hold(need);
-        budget.count(samples)?;
+        budget.count(samples.max(coefficients / 2))?;
         let lossless = || -> Option<Vec<u8>> {
             // CoreGraphics draws a progressive transcode of a very large JPEG differently from the
             // baseline original (pdf.js large_jpeg_downscale, 40000 px wide: SSIM 0.855, while
@@ -188,7 +199,7 @@ pub fn recompress(
                     // Full size may come next, which allocates more. Without room for that now, give
                     // up the pixels, wait, and decode them again.
                     let need = lossy_need(w, h, comps, 1.0, plan) + original.len() * 4;
-                    if above && !hold.resize(need) {
+                    if above && need <= MAX_IMAGE && !hold.resize(need) {
                         drop((raw, hold));
                         hold = budget.hold(need);
                         raw = decode()?;
@@ -208,23 +219,29 @@ pub fn recompress(
     // Everything lopdf can decode (Flate, LZW, RunLength, ASCII filters, none).
     let decodable = filters.iter().all(|f| decodable_filter(f));
     let stored = stream.content.len();
-    let packed = (w as usize * comps_est * bpc as usize).div_ceil(8) * h as usize;
     let mono = bpc == 1 && (stencil || space == Some(Space::Jpegable(1)));
     let lossy = matches!(space, Some(Space::Jpegable(_))) && lossy_ok && bpc >= 8;
-    let eight_bit = w as usize * h as usize * comps_est;
+    let row = (w as usize * comps_est * bpc as usize).div_ceil(8);
+    // What inflating may give before it is refused (see `strict_samples`).
+    let limit = row * h as usize + if mono { 0 } else { row } + 1024;
     let reserve = if mono {
-        mono_need(samples, plan, lossy_ok)
+        mono_need(w, h, limit, stored, plan, lossy_ok)
     } else {
-        // Inflating doubles its buffer as it goes, and undoing predictors takes a copy; then the
-        // samples, the view, the filtered rows and their deflate.
-        let lossless =
-            (3 * packed).max((2 + usize::from(lossy) * 2) * packed.max(eight_bit)) + deflate::zlib_need(packed);
+        // Inflating doubles its buffer as it goes, and undoing predictors takes a copy; a filter
+        // reads what the one before it gave. Then the samples, their filtered rows (a byte
+        // longer each) and the deflate of those.
+        let filtered = (row + 1) * h as usize;
+        let lossless = (3 * limit).max(limit + filtered + deflate::zlib_need(filtered)) + SLACK;
         // Until it is known, the lossless candidate may be as large as the samples.
-        let jpeg = lossy_need(w, h, comps_est, 1.0, plan) + eight_bit * 2 + 2 * stored;
-        if lossy { lossless.max(jpeg) } else { lossless }
+        let eight_bit = w as usize * h as usize * comps_est;
+        let jpeg = lossy_need(w, h, comps_est, 1.0, plan) + eight_bit * 2 + row + 2 * stored;
+        if lossy { lossless.max(jpeg).max(limit + eight_bit) } else { lossless }
     };
+    if reserve + stored > MAX_IMAGE {
+        return Ok(None);
+    }
     let mut hold = budget.hold(reserve + stored);
-    budget.count(samples)?;
+    budget.count(samples.max(limit.saturating_mul(filters.len().clamp(1, 16))))?;
     if mono {
         return mono_image(doc, stream, &filters, decodable, w, h, plan, lossy_ok);
     }
@@ -281,7 +298,7 @@ pub fn recompress(
         let probe_len = probe.as_ref().map_or(usize::MAX, |p| p.len());
         let strong = if probe_len < quick.len().div_ceil(2) { quick } else { best(filtered()) };
         let limit = original_len.min(strong.len() * 3 / 4);
-        let encoding = lossy_need(w, h, comps, 1.0, plan) + strong.len() + 3 * limit.max(probe_len.min(useful));
+        let encoding = lossy_need(w, h, comps, 1.0, plan) + row + strong.len() + 3 * limit.max(probe_len.min(useful));
         hold.resize(encoding.min(reserve + stored));
         let mut chosen = match &reference {
             Some(r) if probe_len < limit => {
@@ -345,9 +362,21 @@ fn jpx_image(
     let need = scale.max(view);
     let target = (((w as f64 * need).ceil() as u32).max(1), ((h as f64 * need).ceil() as u32).max(1));
     let settings = hayro_jpeg2000::DecodeSettings { target_resolution: Some(target), ..Default::default() };
-    let Ok(image) = hayro_jpeg2000::Image::new(&stream.content, &settings) else { return Ok(None) };
-    let (iw, ih) = (image.width(), image.height());
-    if image.has_alpha() || usize::from(image.color_space().num_channels()) != comps || iw == 0 || ih == 0 {
+    let stored = stream.content.len();
+    let Some(kept) = jpx::Bookkeeping::of(&stream.content).filter(|k| k.bytes <= MAX_IMAGE as u64) else {
+        return Ok(None);
+    };
+    let open = || hayro_jpeg2000::Image::new(&stream.content, &settings).ok();
+    // Only its size is known now, not what decoding it takes: opened again once that is held.
+    let (iw, ih) = {
+        let _hold = budget.hold(kept.to_open(stored));
+        let Some(image) = open() else { return Ok(None) };
+        if image.has_alpha() || usize::from(image.color_space().num_channels()) != comps {
+            return Ok(None);
+        }
+        (image.width(), image.height())
+    };
+    if iw == 0 || ih == 0 {
         return Ok(None);
     }
     let cost = (iw as usize) * (ih as usize) * comps * 6 + stream.content.len() * 2;
@@ -357,9 +386,17 @@ fn jpx_image(
     // From here the decoded image stands in for the original: its own resolution as drawn.
     let local = ImagePlan { drawn_dpi: plan.drawn_dpi.map(|d| d * f64::from(iw) / f64::from(w)), ..*plan };
     let s = ((w as f64 * scale) / f64::from(iw)).min(1.0);
-    let encoding = lossy_need(iw, ih, comps, s, &local) + stream.content.len() * 3;
-    let mut hold = budget.hold(jpx_need((w, h), (iw, ih), comps, &stream.content).max(encoding));
-    budget.count((iw as usize) * (ih as usize) * comps)?;
+    let encoding = lossy_need(iw, ih, comps, s, &local) + stored * 3;
+    let need = kept.to_decode(iw, ih, stored).max(encoding);
+    if need > MAX_IMAGE {
+        return Ok(None);
+    }
+    let mut hold = budget.hold(need);
+    // Ordinary files keep far less than eight bytes a sample; one that has its records built over
+    // and over counts for that work.
+    let work = usize::try_from(kept.work / 8).unwrap_or(usize::MAX);
+    budget.count(((iw as usize) * (ih as usize) * comps).max(work))?;
+    let Some(image) = open() else { return Ok(None) };
     let px = {
         let mut ctx = hayro_jpeg2000::DecoderContext::default();
         let Ok(decoded) = image.decode(&mut ctx) else { return Ok(None) };
@@ -474,25 +511,31 @@ fn lossy_need(w: u32, h: u32, comps: usize, scale: f64, plan: &ImagePlan) -> usi
     let small = if s < 1.0 { area(s) } else { 0.0 };
     let mcus = |n: u32| (side(n, s) / 16.0).ceil() * 16.0;
     let encoder = mcus(w) * mcus(h) * comps as f64 * 4.0;
-    (area(1.0) + small + encoder) as usize + SLACK
+    // The resizer's tables grow with the sides, which only counts in a long image. (So do the rows
+    // libjpeg and the fidelity check keep, but the coefficients of a row of blocks take more.)
+    let tables = if s < 1.0 || view_scale(plan) < 1.0 { (w as usize + h as usize) * 128 } else { 0 };
+    (area(1.0) + small + encoder) as usize + tables + SLACK
 }
 
-fn mono_need(samples: usize, plan: &ImagePlan, lossy_ok: bool) -> usize {
-    // One byte a sample, and the packed forms; to downsample, a sum of four bytes a sample too.
-    let work = if mono_scale(plan, lossy_ok).is_some() { samples * 6 } else { samples * 7 / 4 };
-    work.max(samples + deflate::zlib_need(samples / 8)) + SLACK
-}
-
-/// The most decoding a JPEG 2000 image of `full` size at `size` allocates: 32-bit samples of every
-/// channel (twice while a `cdef` box has them reordered), then one channel's coefficients, its
-/// wavelet output and a quarter of that as scratch, and the 8-bit samples. The code blocks are
-/// those of the full size.
-fn jpx_need(full: (u32, u32), size: (u32, u32), comps: usize, stored: &[u8]) -> usize {
-    let area = |(w, h): (u32, u32)| w as usize * h as usize;
-    let boxes = stored.windows(4).position(|w| w == [0xFF, 0x4F, 0xFF, 0x51]).unwrap_or(0);
-    let reordered = stored[..boxes].windows(4).any(|w| w == b"cdef");
-    let sample = if reordered { 8 } else { 5 };
-    area(size) * (sample * comps + 9) + area(full) / 8 + stored.len() * 3 + SLACK
+/// The most a 1-bit image allocates, inflating to at most `limit` bytes: a byte a sample, then the
+/// packed forms, which pad every row to a byte.
+fn mono_need(w: u32, h: u32, limit: usize, stored: usize, plan: &ImagePlan, lossy_ok: bool) -> usize {
+    let area = |w: usize, h: usize| w.saturating_mul(h);
+    let (w, h) = (w as usize, h as usize);
+    let decode = (3 * limit).max(limit + area(w, h));
+    let (nw, nh, sums) = match mono_scale(plan, lossy_ok) {
+        // A sum of four bytes a sample, with a row and a column more.
+        Some(s) => {
+            let side = |n: usize| (n as f64 * s).round().max(1.0) as usize;
+            (side(w), side(h), area(w, h) + area(w + 1, h + 1).saturating_mul(4) + area(side(w), side(h)))
+        }
+        None => (w, h, 0),
+    };
+    let packed = area(nw.div_ceil(8), nh);
+    // (Group 4 stops at the stored size.)
+    let coded = area(nw, nh) + packed + stored;
+    let flate = 2 * packed + nh + deflate::zlib_need(packed + nh) + stored;
+    decode.max(sums).max(coded).max(flate) + SLACK
 }
 
 /// The scale a 1-bit image is downsampled by, if it is.
@@ -555,11 +598,14 @@ fn mono_image(
         Some(scale) => {
             let nw = ((w as f64 * scale).round() as u32).max(1);
             let nh = ((h as f64 * scale).round() as u32).max(1);
-            (mono::downsample(&samples, w, h, nw, nh), nw, nh)
+            let small = mono::downsample(&samples, w, h, nw, nh);
+            drop(samples);
+            (small, nw, nh)
         }
         None => (samples, w, h),
     };
-    let g4 = mono::encode_g4(&px, nw, nh);
+    // One not smaller than the original is of no use, whatever Flate gives.
+    let g4 = mono::encode_g4(&px, nw, nh, stream.content.len());
     let row = (nw as usize).div_ceil(8);
     let packed = mono::pack(&px, nw);
     drop(px);
@@ -895,6 +941,12 @@ fn view_resample(px: &[u8], w: u32, h: u32, comps: usize, nw: u32, nh: u32) -> R
         return Ok(Some(cur.unwrap_or_else(|| px.to_vec())));
     }
     resample_with(cur.as_deref().unwrap_or(px), cw, ch, comps, nw, nh, fr::FilterType::Bilinear)
+}
+
+/// `view_resample`, for a test that resizes and nothing else.
+#[cfg(test)]
+pub fn view_of(px: &[u8], w: u32, h: u32, comps: usize, nw: u32, nh: u32) -> Option<Vec<u8>> {
+    view_resample(px, w, h, comps, nw, nh).unwrap()
 }
 
 fn resample_with(
