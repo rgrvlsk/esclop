@@ -13,12 +13,12 @@ public struct PDFPageTools: Sendable {
     public init() {}
 
     /// Sets every page's crop box to `spec`'s aspect ratio, centred. Returns the page count.
+    /// `read` is the version of `source` the caller backed up: only that one is replaced.
     @discardableResult
-    public func crop(_ source: URL, spec: PDFCropSpec, to output: URL) throws -> Int {
+    package func crop(_ source: URL, spec: PDFCropSpec, to output: Occupant, read: FileVersion?) throws -> Int {
         guard spec.aspectRatio > 0, spec.aspectRatio.isFinite else {
             throw EsclopError.invalidArgument("The aspect ratio must be a positive number")
         }
-        let read = FileVersion(source)
         let document = try open(source)
         try PDFSignature.refuseSigned(source)
         for index in 0 ..< document.pageCount {
@@ -36,8 +36,7 @@ public struct PDFPageTools: Sendable {
 
     /// Resets every page's crop box to its media box. Returns the page count.
     @discardableResult
-    public func uncrop(_ source: URL, to output: URL) throws -> Int {
-        let read = FileVersion(source)
+    package func uncrop(_ source: URL, to output: Occupant, read: FileVersion?) throws -> Int {
         let document = try open(source)
         try PDFSignature.refuseSigned(source)
         for index in 0 ..< document.pageCount {
@@ -77,26 +76,17 @@ public struct PDFPageTools: Sendable {
         return document
     }
 
-    func write(_ document: PDFDocument, to output: URL, replacing source: URL, read: FileVersion?) throws {
-        try Paths.ensure(output.deletingLastPathComponent())
-        let staging = output.deletingLastPathComponent()
-            .appendingPathComponent(".\(output.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
-        guard document.write(to: staging) else {
+    func write(_ document: PDFDocument, to output: Occupant, replacing source: URL, read: FileVersion?) throws {
+        let folder = output.url.deletingLastPathComponent()
+        try Paths.ensure(folder)
+        let staging = folder.appendingPathComponent(".\(output.url.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        do {
+            guard document.write(to: staging) else { throw EsclopError.other("Cannot write \(output.url.path)") }
+            if output.url.standardizedFileURL == source.standardizedFileURL { try read?.checkStillThere(source) }
+            try output.replace(with: staging)
+        } catch {
             try? FileManager.default.removeItem(at: staging)
-            throw EsclopError.other("Cannot write \(output.path)")
-        }
-        if output.standardizedFileURL == source.standardizedFileURL {
-            do {
-                try read?.checkStillThere(source)
-            } catch {
-                try? FileManager.default.removeItem(at: staging)
-                throw error
-            }
-        }
-        if FileManager.default.fileExists(atPath: output.path) {
-            _ = try FileManager.default.replaceItemAt(output, withItemAt: staging)
-        } else {
-            try FileManager.default.moveItem(at: staging, to: output)
+            throw error
         }
     }
 }

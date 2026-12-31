@@ -208,6 +208,8 @@ public struct OptimisationRequest: Codable, Identifiable, Sendable {
     public var locationFromSettings: Bool?
     /// Originals protected across every step and retry of an Option-drop.
     package var protectedOriginals: ProtectedOriginals?
+    /// The input of the pipeline this request is a step of.
+    package var pipelineInput: PipelineInput?
     /// Also try a PNG without transparency as JPEG and keep the JPEG when it is much smaller.
     /// nil follows the "adaptive image format" setting.
     public var adaptiveImageFormat: Bool?

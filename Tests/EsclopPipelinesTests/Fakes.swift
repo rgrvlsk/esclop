@@ -73,7 +73,10 @@ struct FakeEngine: OptimisationEngine, PipelineMediaOperations {
         try meanwhile?()
         let smaller = data.prefix(max(1, data.count / 2))
         try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try smaller.write(to: out)
+        let there = Occupant(out, known: request.pipelineInput?.known(at: out))
+        let staged = out.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString)")
+        try smaller.write(to: staged)
+        request.pipelineInput?.wrote(try there.replace(with: staged), at: out)
         if case .inPlace = request.location, out != source { try FileManager.default.removeItem(at: source) }
         return OptimisationResult(source: source, output: out, kind: MediaKind.of(out) ?? .image, bytesBefore: data.count, bytesAfter: smaller.count, startedAt: Date(), finishedAt: Date())
     }

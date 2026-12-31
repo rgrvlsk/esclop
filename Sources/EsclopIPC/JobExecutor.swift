@@ -124,12 +124,12 @@ public struct JobExecutor: Sendable {
             }
             return try await pipelineRunner.run(pipeline: pipeline, on: source, request: request, engine: engine, progress: progress)
         case let .cropPDF(spec):
-            return try await pdfOperation(source, request: request, suffix: "cropped", step: "crop-pdf \(spec.aspectRatio)") { output in
-                try pdf.crop(source, spec: spec, to: output)
+            return try await pdfOperation(source, request: request, suffix: "cropped", step: "crop-pdf \(spec.aspectRatio)") { output, read in
+                try pdf.crop(source, spec: spec, to: output, read: read)
             }
         case .uncropPDF:
-            return try await pdfOperation(source, request: request, suffix: "uncropped", step: "uncrop-pdf") { output in
-                try pdf.uncrop(source, to: output)
+            return try await pdfOperation(source, request: request, suffix: "uncropped", step: "uncrop-pdf") { output, read in
+                try pdf.uncrop(source, to: output, read: read)
             }
         case let .upload(target):
             guard let uploader else { throw EsclopError.appNotRunning }
@@ -146,24 +146,28 @@ public struct JobExecutor: Sendable {
         }
     }
 
-    private func pdfOperation(
+    /// `body` gets the version of the source that was backed up, and may replace only that one.
+    func pdfOperation(
         _ source: URL, request: OptimisationRequest, suffix: String, step: String,
-        _ body: (URL) throws -> Int
+        _ body: (Occupant, FileVersion?) throws -> Int
     ) async throws -> OptimisationResult {
         guard MediaKind.of(source) == .pdf else { throw EsclopError.unsupportedFile("\(source.path) is not a PDF") }
         let started = Date()
+        let read = FileVersion(source)
         let before = Self.size(of: source)
         let output = try OutputPlanner.destination(for: source, location: request.location, suffix: suffix)
-        var backup: URL?
-        if output.standardizedFileURL == source.standardizedFileURL {
-            backup = try OutputPlanner.backup(source, into: backups)
-        }
+        let isSource = FileIdentity(output).map { $0 == FileIdentity(source) } == true
+        let there = Occupant(output, known: isSource ? read : nil)
+        // Another file that a template names is kept too, as the engines keep it.
+        var kept: URL?
+        if there.version != nil { kept = try OutputPlanner.backup(isSource ? source : output, into: backups) }
+        let backup = isSource ? kept : nil
         let pages: Int
         do {
-            pages = try body(output)
+            pages = try body(there, read)
         } catch {
             // Nothing was replaced: no backup of it in Originals.
-            if let backup, let entry = BackupStore(root: backups).entry(forBackup: backup) { try? BackupStore(root: backups).delete(entry) }
+            if let kept, let entry = BackupStore(root: backups).entry(forBackup: kept) { try? BackupStore(root: backups).delete(entry) }
             throw error
         }
         // The manifest again, now the result is in place: Originals takes its time as the finish.

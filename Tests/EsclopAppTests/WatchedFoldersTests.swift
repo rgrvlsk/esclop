@@ -335,6 +335,15 @@ import Testing
         #expect(await FileSettle.isWholeScreenshot(whole) == false)
     }
 
+    /// A much larger file that took the name is not loaded to look at its end.
+    @Test func theShortCheckReadsOnlyThePNGsEnd() throws {
+        let temp = TempDir()
+        let handle = try FileHandle(forReadingFrom: temp.file("grown.png", bytes: 100_000))
+        defer { try? handle.close() }
+        #expect(FileSettle.bytes(12, before: 1000, of: handle)?.count == 12)
+        #expect(FileSettle.bytes(12, before: 12, of: handle) == nil, "nothing but the end is no picture")
+    }
+
     @Test func aFileThatGoesAwayDoesNotSettle() async {
         let temp = TempDir()
         let file = temp.file("a.png")
@@ -579,6 +588,11 @@ final class Flag: @unchecked Sendable {
         rig.folders.received(rest, renamed: Set(rest))
         #expect(await eventually { rig.harness.model.cards.contains { $0.noticeAction != nil } })
         #expect(rig.harness.requests.requests.count == 1, "the four were left alone")
+        let words = rig.harness.model.cards.compactMap { card -> String? in
+            guard case let .notice(_, detail) = card.phase else { return nil }
+            return detail
+        }
+        #expect(words == [WatchedFolders.tooManyDetail(PathInput.abbreviate(rig.folder), started: true)], "it does not say all were left alone")
         rig.harness.model.perform(.optimiseAnyway, on: try #require(rig.harness.model.cards.first { $0.noticeAction != nil }))
         #expect(await eventually { rig.harness.requests.requests.count == 5 })
         rig.folders.stop()

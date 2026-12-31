@@ -191,9 +191,10 @@ enum ResultWriter {
     /// Moves `produced` where the request says and returns the result. Backs up the original
     /// before anything overwrites it, marks the output, copies the original's dates. `read` is the
     /// version of the source the result was made from: any other version is never replaced.
+    /// `published` is for tests: it runs once the result is in place.
     static func place(
         _ produced: Produced, source: URL, kind: MediaKind, request: OptimisationRequest,
-        started: Date, read: FileVersion? = nil, env: EngineEnvironment
+        started: Date, read: FileVersion? = nil, env: EngineEnvironment, published: () throws -> Void = {}
     ) throws -> OptimisationResult {
         let fm = FileManager.default
         let bytesBefore = fileSize(source)
@@ -232,12 +233,16 @@ enum ResultWriter {
             throw EsclopError.notPermitted(Self.agentOverwriteMessage)
         }
 
+        // Seen before its backup. The source, in any spelling, counts as it was read; a pipeline's
+        // input counts as the run knows it, whichever file this step works on.
+        let isSource = replacesSource || FileIdentity(destination).map { $0 == FileIdentity(source) } == true
+        let there = Occupant(destination, known: isSource ? read : request.pipelineInput?.known(at: destination))
         var backup: BackupEntry?
         if inPlace {
             backup = try env.backups.backUp(source, requestID: request.id)
         }
         var overwritten: BackupEntry?
-        if !replacesSource, fm.fileExists(atPath: destination.path) {
+        if !replacesSource, there.version != nil {
             // A file a template names is about to be overwritten: it is kept too. No backup, no
             // overwrite. (In place, a sibling with the new extension is never replaced.)
             overwritten = try env.backups.backUp(destination, requestID: request.id)
@@ -250,6 +255,7 @@ enum ResultWriter {
         // Stage next to the destination so the final swap stays on one volume.
         let folder = destination.deletingLastPathComponent()
         let staging = folder.appendingPathComponent(".\(destination.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        let placed: FileVersion?
         do {
             try Paths.ensure(folder)
             StagedFiles.removeLeftovers(in: folder)
@@ -260,11 +266,7 @@ enum ResultWriter {
             // The last thing before the swap. The source is still the version read, so the backup
             // made above holds that version too.
             if inPlace { try read?.checkStillThere(source) }
-            if fm.fileExists(atPath: destination.path) {
-                _ = try fm.replaceItemAt(destination, withItemAt: staging)
-            } else {
-                try fm.moveItem(at: staging, to: destination)
-            }
+            placed = try there.replace(with: staging)
         } catch {
             try? fm.removeItem(at: staging)
             // Nothing was replaced: a backup of it would list a file never changed in Originals.
@@ -272,19 +274,24 @@ enum ResultWriter {
             throw error
         }
 
+        try published()
+
         // In place with a new extension: the converted file replaces the original.
         if location == .inPlace, !replacesSource, fm.fileExists(atPath: sourcePath) {
             do {
                 try read?.checkStillThere(source)
             } catch {
-                try? fm.removeItem(at: destination)
+                // Only the file put there above: someone may have saved their own under that name.
+                Occupant.withdraw(placed, at: destination)
                 if let backup { try? env.backups.delete(backup) }
                 throw error
             }
             try fm.removeItem(at: source)
         }
 
-        try? OptimisedMark.set(destination, note: markNote())
+        request.pipelineInput?.wrote(placed, at: destination)
+        // A newer version that took its place is not optimised: without the mark it still can be.
+        if placed == FileVersion(destination) { try? OptimisedMark.set(destination, note: markNote()) }
         if let entry = backup {
             backup = try? env.backups.setOutput(destination, for: entry)
             BackupPruner.pruneIfDue(env)

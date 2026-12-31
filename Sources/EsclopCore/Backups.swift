@@ -169,9 +169,11 @@ public struct BackupStore: Sendable {
             .appendingPathComponent(".\(original.lastPathComponent).esclop-restore-\(UUID().uuidString.prefix(8))")
         try fm.copyItem(at: backup, to: staging)
         do {
-            if fm.fileExists(atPath: original.path) {
+            // Seen before it is judged: an edit saved right after is not replaced.
+            let there = Occupant(original)
+            if there.version != nil {
                 if Self.holdsOutput(of: result) {
-                    _ = try fm.replaceItemAt(original, withItemAt: staging)
+                    try there.replace(with: staging)
                 } else {
                     do {
                         report.trashed.append(try trash(original))

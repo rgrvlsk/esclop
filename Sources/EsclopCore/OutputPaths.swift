@@ -23,6 +23,8 @@ package struct FileIdentity: Hashable, Codable, Sendable {
         volume = info.st_dev
         inode = info.st_ino
     }
+
+    package func isOnVolume(of other: FileIdentity) -> Bool { volume == other.volume }
 }
 
 /// Which content a file held at one moment: the same file, size and modification date. Extended
@@ -51,6 +53,91 @@ package struct FileVersion: Equatable, Sendable {
     package func checkStillThere(_ url: URL) throws {
         guard let now = FileVersion(url) else { throw EsclopError.fileNotFound(url.path) }
         if now != self { throw EsclopError.changedMeanwhile }
+    }
+}
+
+/// What is at a path that a result is about to take. Made before the backup of it, so that the
+/// swap replaces the version the backup holds, and nothing that came later.
+package struct Occupant: Sendable {
+    package let url: URL
+    /// Nil when nothing is there: then a file that appears meanwhile is not replaced either.
+    package let version: FileVersion?
+
+    /// `known`: the only version that may be replaced, when an earlier one than today's counts.
+    package init(_ url: URL, known: FileVersion? = nil) {
+        self.url = url
+        version = FileVersion(url).map { known ?? $0 }
+    }
+
+    /// Moves `staged` (beside `url`) into place and returns its version there: the swap keeps the
+    /// file, its size and its date.
+    @discardableResult
+    package func replace(with staged: URL) throws -> FileVersion? {
+        let fm = FileManager.default
+        let placed = FileVersion(staged)
+        if let version, fm.fileExists(atPath: url.path) {
+            try version.checkStillThere(url)
+            _ = try fm.replaceItemAt(url, withItemAt: staged)
+        } else {
+            try fm.moveItem(at: staged, to: url)
+        }
+        return placed
+    }
+
+    /// Takes back a file L'Esclop put at `url`, unless another one is there by now.
+    package static func withdraw(_ placed: FileVersion?, at url: URL) {
+        if let placed, placed == FileVersion(url) { try? FileManager.default.removeItem(at: url) }
+    }
+}
+
+/// A pipeline's input file. Any step may write to its path; none may replace a version that the
+/// run neither read nor wrote. The runner and the engine share one, which the engine updates as it
+/// writes: a look at the path afterwards could take someone else's version for the run's own.
+package final class PipelineInput: @unchecked Sendable, Codable {
+    package let url: URL
+    private let lock = NSLock()
+    private var version: FileVersion?
+
+    package init(_ url: URL) {
+        self.url = url.standardizedFileURL
+        version = FileVersion(url)
+    }
+
+    package convenience init(from decoder: any Decoder) throws {
+        self.init(try decoder.singleValueContainer().decode(URL.self))
+    }
+
+    package func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(url)
+    }
+
+    /// Whether `other` names the input, in any spelling (`/tmp`, another case, a link).
+    package func isAt(_ other: URL) -> Bool {
+        if other.standardizedFileURL.path == url.path { return true }
+        guard let file = FileIdentity(url) else { return false }
+        return file == FileIdentity(other)
+    }
+
+    /// The only version a step may replace or delete at `destination`; nil for any other file.
+    package func known(at destination: URL) -> FileVersion? {
+        isAt(destination) ? lock.withLock { version } : nil
+    }
+
+    /// The run put `placed` at `destination`.
+    package func wrote(_ placed: FileVersion?, at destination: URL) {
+        guard let placed, isAt(destination) else { return }
+        lock.withLock { version = placed }
+    }
+
+    /// After a script or a Shortcut, which may write the input: takes what is there as the run's
+    /// own, and says whether it is another version.
+    package func acceptCurrent() -> Bool {
+        let now = FileVersion(url)
+        return lock.withLock {
+            defer { if now != nil { version = now } }
+            return now != nil && now != version
+        }
     }
 }
 
@@ -179,19 +266,20 @@ public enum StagedFiles {
             try write(index, url)
             guard fm.fileExists(atPath: url.path) else { throw EsclopError.other("Could not write \(names[index])") }
         }
-        var published: [URL] = []
+        var published: [(url: URL, version: FileVersion?)] = []
         do {
             for url in staged {
                 // moveItem refuses an existing destination, so a file that appears meanwhile stays too.
                 let target = OutputLocation.unique(folder.appendingPathComponent(url.lastPathComponent))
+                let version = FileVersion(url)
                 try fm.moveItem(at: url, to: target)
-                published.append(target)
+                published.append((target, version))
             }
         } catch {
-            for url in published { try? fm.removeItem(at: url) }
+            for file in published { Occupant.withdraw(file.version, at: file.url) }
             throw error
         }
-        return published
+        return published.map(\.url)
     }
 }
 
