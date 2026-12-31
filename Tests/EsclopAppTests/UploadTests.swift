@@ -1335,6 +1335,69 @@ struct SilentServer {
         #expect(model.recent.first.map { $0.id != first.id && $0.staysHere == true } == true)
     }
 
+    /// The same while the restore before a re-run is still ending: its card dismissed, or the real
+    /// backup back in its place.
+    @Test(arguments: ["dismissed", "given back"]) func anotherBackupStaysHereToTheEnd(way: String) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, file = harness.temp.png("known.png"), saved = harness.temp.url.appendingPathComponent("saved.png")
+        let first = try #require(await model.run(harness.job(file)).results.first)
+        let backup = try #require(first.backup), card = try #require(model.cards.first), ending = WorkGate(limit: 1)
+        try FileManager.default.moveItem(at: backup, to: saved)
+        try pngData(width: 211, height: 177).write(to: backup)
+        try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
+        await ending.acquire()
+        model.restoreBackup = { service, result in
+            let outcome = try await service.restoreBackup(of: result, deleteBackup: false)
+            await ending.acquire()
+            await ending.release()
+            return outcome
+        }
+        model.downscale(card, to: 0.5)
+        try #require(await queued(1, at: ending))
+        if way == "dismissed" { model.dismiss(card) } else { try #require(rename(saved.path, backup.path) == 0) }
+        await ending.release()
+        #expect(await eventually { harness.requests.requests.count == 2 && model.activeFiles == 0 && model.uploadsUnderWay.isEmpty })
+        #expect(uploader.started.isEmpty)
+        #expect(model.recent.first?.staysHere == true)
+    }
+
+    /// Automatic uploads turned on between the drop or the hotkey and the job's start: what goes up
+    /// is still the file as it was dropped or copied.
+    @Test(arguments: ["drop", "workflow drop", "workflow drop, originals kept"], [true, false]) func uploadsTurnedOnAfterTheDrop(way: String, replaced: Bool) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, file = harness.temp.png("dropped.png"), other = pngData(width: 211, height: 177)
+        try model.service.context.pipelines.save(PipelineParser.parse("copy(to: \"shown.png\")", name: "Show"))
+        if way == "drop" {
+            model.optimiseDropped([file], harder: false)
+        } else {
+            model.runPresetZone("Show", on: [file], keepOriginals: way.hasSuffix("kept"))
+        }
+        if replaced { try other.write(to: file, options: .atomic) }
+        try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
+        #expect(await eventually { !model.cards.isEmpty && model.cards.allSatisfy { !$0.isWorking } && model.activeFiles == 0 && model.uploadsUnderWay.isEmpty })
+        #expect(uploader.started.count == (replaced ? 0 : 1))
+    }
+
+    /// The copy an upload waits with is sent only as it was made.
+    @Test func anotherFileInAnUploadCopysPlaceIsNotSent() async throws {
+        let gate = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: gate)
+        uploader.answer()
+        let model = harness.model, folder = harness.temp.url.appendingPathComponent("uploads")
+        model.copyForUpload = { await UploadCopy.make(of: $0, version: $1, in: folder) }
+        try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
+        await gate.acquire()
+        await model.run(harness.job(harness.temp.png("sent.png")))
+        try #require(await queued(1, at: gate))
+        let copy = try #require(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first).appendingPathComponent("sent.png")
+        try pngData(width: 211, height: 177).write(to: copy, options: .atomic)
+        await gate.release()
+        #expect(await eventually { model.uploadsUnderWay.isEmpty })
+        #expect(uploader.started.isEmpty)
+    }
+
     /// Pixels L'Esclop put on the clipboard do not say which file they came from.
     @Test(arguments: ["harder", "clipboard workflow"]) func itsOwnPixelsStayHere(way: String) async throws {
         let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))

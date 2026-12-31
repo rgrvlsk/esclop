@@ -348,7 +348,7 @@ public final class AppModel {
                 card = job.request.showResultUI ? addCard(for: source, job: job, displayName: displayName, context: context) : nil
             }
             let cardless = card == nil ? UUID() : nil
-            let asked = versionAsked(of: source, job: job, held: held)
+            let asked = versionAsked(of: source, job: job)
             let task = Task { [executor] in await self.process(source, asked: asked, job: job, held: held, executor: executor, card: card, cardless: cardless, linksSince: linksSince, watched: watched, events: events, onResult: onResult) }
             card?.cancelWork = { task.cancel() }
             if let cardless { cardlessWork.append(WorkingFile(id: cardless, name: displayName ?? source.lastPathComponent) { task.cancel() }) }
@@ -359,7 +359,7 @@ public final class AppModel {
                 again.request.id = UUID()
                 again.request.sources = [source]
                 let held = self.pipelineHeld(for: again)
-                again.request.askedVersions = self.sendsFiles(again, held: held) ? [source.path: .asked(source)] : nil
+                again.request.askedVersions = [source.path: .asked(source)]
                 Task { [again] in await self.run(again, displayName: displayName, context: context, copy: copy, held: held, onResult: onResult) }
             }
             tasks.append((source, task))
@@ -395,9 +395,10 @@ public final class AppModel {
     }
 
     /// The version of `source` the job is for, taken before its task waits for its turn: the one
-    /// whoever asked saw, or for a job that sends files the one there now. nil: any.
-    private func versionAsked(of source: URL, job: OptimisationJob, held: HeldPipeline?) -> FileVersion? {
-        job.request.askedVersions?[source.path] ?? (sendsFiles(job, held: held) ? .asked(source) : nil)
+    /// whoever asked saw, or the one there now. It binds only a job that sends files as it starts
+    /// (`process`), since automatic uploads can be turned on in between.
+    private func versionAsked(of source: URL, job: OptimisationJob) -> FileVersion {
+        job.request.askedVersions?[source.path] ?? .asked(source)
     }
 
     // MARK: Batches
@@ -422,7 +423,7 @@ public final class AppModel {
         let source = row.source
         var single = job
         single.request.sources = [source]
-        let asked = versionAsked(of: source, job: job, held: held)
+        let asked = versionAsked(of: source, job: job)
         let task = Task {
             await self.process(source, asked: asked, job: single, held: held, executor: executor, card: nil, row: row, batch: batch, linksSince: linksSince, watched: watched, events: events, onResult: onResult)
         }
@@ -438,8 +439,6 @@ public final class AppModel {
             again.request.askedVersions = nil
             change(&again)
             let held = self.pipelineHeld(for: again)
-            // The version a selection was for (`rerun`) binds only what sends the file away.
-            if !self.sendsFiles(again, held: held) { again.request.askedVersions = nil }
             var executor = executor
             executor.hold(held)
             _ = self.startRow(row, in: batch, job: again, held: held, executor: executor, linksSince: linksSince, events: { _ in }, onResult: onResult)
@@ -525,12 +524,11 @@ public final class AppModel {
         let (service, restoreBackup) = (service, restoreBackup)
         let backups = BackupStore(root: service.context.locations.backups)
         let (outcome, version, staysHere) = try await Task.detached { () -> (RestoreOutcome?, FileVersion?, Bool) in
-            // Afterwards, so that it holds for the whole of the copy.
-            func isReplaced() -> Bool { result.backup.map { FileVersion($0) != backups.kept(at: $0) } ?? true }
-            let there = FileVersion(result.source)
-            if BackupStore.holdsOriginal(of: result) { return (nil, there, isReplaced()) }
+            // Before and after, so that it holds for the whole of the comparison.
+            let there = FileVersion(result.source), isKept = backups.isKept(result.backup)
+            if BackupStore.holdsOriginal(of: result) { return (nil, there, !(isKept && backups.isKept(result.backup))) }
             let outcome = try await restoreBackup(service, result)
-            return (outcome, outcome.version, isReplaced())
+            return (outcome, outcome.version, !outcome.isKept)
         }.value
         restoredIDs.formUnion(keys)
         // Also as a job that ended meanwhile recorded it: Originals knew the result by its backup alone.
@@ -579,7 +577,6 @@ public final class AppModel {
         for card in cards {
             guard let done = card.result, !keys.isDisjoint(with: Self.restoreKeys(of: done)) else { continue }
             forgetUpload(of: card)
-            if staysHere { card.staysHere = true }
             showRestored(Self.restored(done, staysHere: staysHere), on: card, editInTrash: editInTrash, version: version)
             afterChange(card)
         }
@@ -587,6 +584,8 @@ public final class AppModel {
 
     private func showRestored(_ result: OptimisationResult, on card: ResultCard, editInTrash: Bool, version: FileVersion?) {
         card.phase = .restored(result)
+        // Also on a card dismissed meanwhile: its re-run goes on.
+        if result.staysHere == true { card.staysHere = true }
         card.loupe = nil
         card.editInTrash = editInTrash
         card.sourceVersion = version
@@ -648,12 +647,14 @@ public final class AppModel {
     }
 
     private func process(
-        _ source: URL, asked: FileVersion?, job: OptimisationJob, held: HeldPipeline?, executor: JobExecutor, card: ResultCard?, cardless: UUID? = nil, row: BatchRow? = nil, batch: Batch? = nil,
+        _ source: URL, asked seen: FileVersion, job: OptimisationJob, held: HeldPipeline?, executor: JobExecutor, card: ResultCard?, cardless: UUID? = nil, row: BatchRow? = nil, batch: Batch? = nil,
         linksSince: Task<Int, Never>? = nil, watched: Bool = false, events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) async -> Result<OptimisationResult, PipelineStepFailure> {
         let gate = if case .upload = job.operation { uploadGate } else { gate }
         // As the job starts: turned on later, nobody asked for this version to go up.
         let uploadsResult = uploadsAutomatically(job, held: held)
+        // What sends the file away is for the version whoever asked saw; anything else takes the one there.
+        let asked = sendsFiles(job, held: held) ? seen : nil
         activeFiles += 1
         defer {
             activeFiles -= 1
@@ -701,7 +702,7 @@ public final class AppModel {
         } else {
             let cardID = card?.id ?? cardless
             do {
-                var result = try await executor.process(source, job: job, sending: sent?.get().file) { [weak self, weak row] progress in
+                var result = try await executor.process(source, job: job, sending: sent?.get().checked()) { [weak self, weak row] progress in
                     Task { @MainActor in
                         if let cardID { self?.progress(progress.fraction, cardID: cardID) }
                         if let row, case let .working(current) = row.state, progress.fraction > current { row.state = .working(progress.fraction) }
@@ -1325,7 +1326,7 @@ public final class AppModel {
             let plain = job.operation
             if let fit = kept.fit { job.operation = .fit(underBytes: fit) }
             adjust?(&job)
-            if sendsFiles(job, held: nil) { job.request.askedVersions = [source.path: asked] }
+            job.request.askedVersions = [source.path: asked]
             // What this run applies the next one applies again; the Size tab's tile follows it.
             card.crop = job.request.crop
             card.downscale = job.request.downscale ?? 1

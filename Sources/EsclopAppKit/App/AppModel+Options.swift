@@ -417,7 +417,7 @@ extension AppModel {
         // The file the card shows now, not one put back before the job starts.
         let file = card.shownFile
         let held = pipelineHeld(for: job)
-        if sendsFiles(job, held: held) { job.request.askedVersions = [file.path: .asked(file)] }
+        job.request.askedVersions = [file.path: .asked(file)]
         Task { [job] in await run(job, held: held) }
     }
 }

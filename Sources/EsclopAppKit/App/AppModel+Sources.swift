@@ -188,7 +188,8 @@ extension AppModel {
             let source = originals[url] ?? url
             var job = factory.job(for: source, origin: origin, aggressive: aggressive)
             job.request.knownVersion = known[url.path]
-            if uploadsAutomatically(job, held: nil) { job.request.askedVersions = [source.path: asked(source)] }
+            // Whether they bind the job is known as it starts (`process`).
+            job.request.askedVersions = [source.path: asked(source)]
             guard let triggered else { return (url, nil, job) }
             var piped = job
             Self.use(triggered, in: &piped)
@@ -202,11 +203,18 @@ extension AppModel {
                 piped.request.knownVersion = isKnown.map { _ in .never }
                 if isKnown == false { piped.request.staysHere = true }
                 do {
-                    let copy = try Self.workingCopy(of: url, asked: sends ? asked(url) : isKnown == true ? known[url.path] : nil)
+                    let copy: MadeFile
+                    do {
+                        copy = try Self.workingCopy(of: url, asked: asked(url))
+                        // From here on it is this copy that is known, also for Try Again.
+                        if isKnown == true { piped.request.knownVersion = copy.version ?? .never }
+                    } catch where !sends {
+                        // Not what was copied: worked on all the same, and it stays here.
+                        copy = try Self.workingCopy(of: url)
+                        piped.request.staysHere = true
+                    }
                     piped.request.sources = [copy.url]
-                    // From here on it is this copy that is known, also for Try Again.
-                    if isKnown == true { piped.request.knownVersion = copy.version ?? .never }
-                    piped.request.askedVersions = sends ? [copy.url.path: copy.version ?? .never] : nil
+                    piped.request.askedVersions = [copy.url.path: copy.version ?? .never]
                 } catch {
                     guard sends, FileVersion(url) != asked(url) else { return (url, nil, job) }
                     // Not what was copied: the job fails and says so. It is for a copy that is not
@@ -215,8 +223,6 @@ extension AppModel {
                     piped.request.sources = [missing]
                     piped.request.askedVersions = [missing.path: .never]
                 }
-            } else {
-                piped.request.askedVersions = sends ? [source.path: asked(source)] : nil
             }
             return (url, triggered, piped)
         }
@@ -317,6 +323,7 @@ extension AppModel {
         if copyBack { holdOnClipboard([file], at: copy.changeCount) }
         var base = factory.job(for: file, origin: .clipboard, aggressive: aggressive, location: .inPlace)
         if own { base.request.staysHere = true }
+        base.request.askedVersions = [file.path: .asked(file)]
         let triggered = pipeline(file)
         if let triggered { Self.use(triggered, in: &base) }
         Task {
@@ -602,12 +609,11 @@ extension AppModel {
         }
         // For those that go away afterwards.
         let uploads = uploadsAutomatically(factory.job(for: files[0], origin: .dropZone), held: nil)
-        let asked = files.map { uploads || pipeline($0)?.sendsFiles == true ? versions[$0.path] : nil }
         Task {
             let protected = await Task.detached { ProtectedOriginals(files) }.value
-            var sources: [URL] = []
-            for (file, asked) in zip(files, asked) {
-                guard pipeline(file) != nil else {
+            var sources: [URL] = [], known: [String: FileVersion] = [:]
+            for file in files {
+                guard let triggered = pipeline(file) else {
                     sources.append(file)
                     continue
                 }
@@ -615,8 +621,16 @@ extension AppModel {
                     // A watched folder must not take the copy for a new file to optimise.
                     let copy = try OutputPlanner.destination(for: file, location: .sameFolder, suffix: "optimised")
                     noteWritten([copy])
-                    let madeFrom = asked ?? FileVersion(file)
-                    let version = try await Self.copy(file, to: copy, asked: asked)
+                    var madeFrom = versions[file.path]
+                    let version: FileVersion?
+                    do {
+                        version = try await Self.copy(file, to: copy, asked: madeFrom)
+                    } catch where !uploads && !triggered.sendsFiles {
+                        // Not what was dropped: worked on all the same, and it stays here.
+                        madeFrom = FileVersion(file)
+                        version = try await Self.copy(file, to: copy)
+                        known[copy.path] = .never
+                    }
                     noteWritten([copy])
                     dropCopies[copy.standardizedFileURL.path] = (file, version, madeFrom)
                     sources.append(copy)
@@ -625,7 +639,7 @@ extension AppModel {
                 }
             }
             guard !sources.isEmpty else { return }
-            optimise(sources, origin: .dropZone, aggressive: aggressive, copy: nil, versions: versions, held: held, adjust: {
+            optimise(sources, origin: .dropZone, aggressive: aggressive, copy: nil, versions: versions, known: known, held: held, adjust: {
                 choice?.apply(to: &$0.request)
                 $0.request.location = .sameFolder
                 $0.request.locationFromSettings = false

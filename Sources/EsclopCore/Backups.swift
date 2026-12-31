@@ -64,6 +64,8 @@ public struct RestoreReport: Equatable, Sendable {
     public var alreadyRestored = false
     /// The original as it was put back.
     package var version: FileVersion?
+    /// It came from the backup as it was made, not from a file put in its place since.
+    package var isKept = false
 }
 
 public struct BackupStore: Sendable {
@@ -151,6 +153,8 @@ public struct BackupStore: Sendable {
     /// there, it says whether that still is the original.
     package func kept(at url: URL) -> FileVersion { entry(forBackup: url)?.kept ?? .never }
 
+    package func isKept(_ backup: URL?) -> Bool { backup.map { FileVersion($0) == kept(at: $0) } ?? false }
+
     /// The most recent backup of the file at `original`.
     public func latest(for original: URL) -> BackupEntry? {
         let path = original.standardizedFileURL.path
@@ -182,8 +186,10 @@ public struct BackupStore: Sendable {
         // send the original itself to the Trash as an edit.
         var report = RestoreReport()
         report.version = FileVersion(original)
+        let isKept = isKept(backup)
         if Self.holdsOriginal(of: result) {
             report.alreadyRestored = true
+            report.isKept = isKept && self.isKept(backup)
             return report
         }
         try Paths.ensure(original.deletingLastPathComponent())
@@ -191,6 +197,8 @@ public struct BackupStore: Sendable {
         // file that happens to be there.
         let staging = StagedFiles.name(beside: original)
         try fm.copyItem(at: backup, to: staging)
+        // Before and after, so that it holds for the whole of the copy.
+        report.isKept = isKept && self.isKept(backup)
         report.version = FileVersion(staging)
         do {
             // Seen before it is judged: an edit saved right after is not replaced.

@@ -64,6 +64,7 @@ public final class KeptOutputs: @unchecked Sendable {
         let key: Key
         let produced: Produced
         let bytes: Int
+        let version: FileVersion
     }
 
     /// Past either limit the oldest go.
@@ -100,13 +101,14 @@ public final class KeptOutputs: @unchecked Sendable {
             try? FileManager.default.removeItem(at: folder)
             return
         }
+        let version = FileVersion.asked(kept.url)
         lock.withLock {
             guard closed == closings else {
                 try? FileManager.default.removeItem(at: folder)
                 return
             }
             drop { $0.key == key }
-            entries.append(Entry(key: key, produced: kept, bytes: bytes))
+            entries.append(Entry(key: key, produced: kept, bytes: bytes, version: version))
             while entries.count > Self.maximumFiles || entries.reduce(0, { $0 + $1.bytes }) > maximumBytes {
                 let oldest = entries.removeFirst()
                 try? FileManager.default.removeItem(at: oldest.produced.url.deletingLastPathComponent())
@@ -115,11 +117,22 @@ public final class KeptOutputs: @unchecked Sendable {
     }
 
     /// The kept file for `key`, copied into `work`; it stays kept for a choice made again.
+    /// Only as it was made: it takes the original's place, so another file there is dropped.
     func copy(for key: Key, into work: WorkFolder) -> Produced? {
         lock.withLock {
-            guard var produced = entries.last(where: { $0.key == key })?.produced else { return nil }
+            guard let entry = entries.last(where: { $0.key == key }) else { return nil }
+            var produced = entry.produced
             let target = work.file(produced.url.lastPathComponent)
-            guard (try? FileManager.default.copyItem(at: produced.url, to: target)) != nil else { return nil }
+            do {
+                try entry.version.checkStillThere(produced.url)
+                try FileManager.default.copyItem(at: produced.url, to: target)
+                // Afterwards too, so that it holds for the whole of the copy.
+                try entry.version.checkStillThere(produced.url)
+            } catch {
+                try? FileManager.default.removeItem(at: target)
+                drop { $0.key == key }
+                return nil
+            }
             produced.url = target
             return produced
         }

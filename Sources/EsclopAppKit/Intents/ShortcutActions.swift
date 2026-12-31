@@ -87,7 +87,7 @@ public enum ShortcutActions {
         let held: HeldPipeline? = if case let .pipeline(name) = operation { HeldPipeline(name, in: model.service.context.pipelines) } else { nil }
         let jobs = zip(files, asked).map { file, version in
             var job = job(operation, for: file, options: options, factory: model.factory)
-            if model.sendsFiles(job, held: held) { job.request.askedVersions = [file.path: version] }
+            job.request.askedVersions = [file.path: version]
             return job
         }
         let batch = jobs.allSatisfy(\.request.showResultUI) && jobs.count >= model.batchThreshold ? model.openBatch(origin: .shortcuts) : nil

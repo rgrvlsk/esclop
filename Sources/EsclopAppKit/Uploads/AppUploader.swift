@@ -80,7 +80,7 @@ public struct AppPipelineHost: PipelineHost {
             // As the run left it: someone may put the original back meanwhile.
             let copy = try await UploadCopy.make(of: file, version: options.fileVersion ?? FileVersion(file)).get()
             defer { copy.remove() }
-            let link = try await uploader.upload(copy.file, of: file, to: target) { _ in }
+            let link = try await uploader.upload(copy.checked(), of: file, to: target) { _ in }
             await copyLink(link)
             return .handled(link.absoluteString)
         case (.copyLinkForSending, _):
@@ -127,7 +127,7 @@ public struct AppPipelineHost: PipelineHost {
             // original back. It stays for the sweep of temporary files, days later.
             let copy = try await UploadCopy.make(of: file, version: version, in: UploadCopy.handedOver).get()
             do {
-                let outcome = try await handOver(copy.file, version: FileVersion(copy.file), to: app, from: Self.uploadApps, desktop: desktop)
+                let outcome = try await handOver(copy.file, version: copy.version, to: app, from: Self.uploadApps, desktop: desktop)
                 if outcome != .handled(nil) { copy.remove() }
                 return outcome
             } catch {

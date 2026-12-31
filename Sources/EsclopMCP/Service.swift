@@ -77,6 +77,8 @@ public struct RestoreOutcome: Codable, Sendable {
     public var alreadyRestored: Bool?
     /// The original as it was put back; for the app alone, never written out.
     package var version: FileVersion?
+    /// `RestoreReport.isKept`, for the app alone too.
+    package var isKept = false
 
     private enum CodingKeys: String, CodingKey { case restored, from, backupDeleted, leftInPlace, movedToTrash, alreadyRestored }
 }
@@ -392,6 +394,7 @@ public struct EsclopService: Sendable {
             alreadyRestored: report.alreadyRestored ? true : nil
         )
         outcome.version = report.version
+        outcome.isKept = report.isKept
         return outcome
     }
 

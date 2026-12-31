@@ -14,13 +14,15 @@ package struct UploadCopy: Sendable {
     package let file: URL
     /// Where the file was: the link's name comes from it.
     package let original: URL
+    /// The copy as it was made.
+    package private(set) var version: FileVersion = .never
 
     /// ponytail: a clone on the startup disk; from another volume it takes the file's time and
     /// space. Clone inside that volume if large videos on external disks make uploads wait.
     /// `version` is what the file held when the upload was asked for: another one is not
     /// sent, nor any where there was none (nil).
     package static func copy(of file: URL, version: FileVersion?, in folder: URL = folder) throws -> UploadCopy {
-        let copy = UploadCopy(file: folder.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent(file.lastPathComponent), original: file)
+        var copy = UploadCopy(file: folder.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent(file.lastPathComponent), original: file)
         do {
             // A folder that took the file's name since is not the file.
             var isDirectory: ObjCBool = false
@@ -30,6 +32,7 @@ package struct UploadCopy: Sendable {
             try FileManager.default.copyItem(at: file.resolvingSymlinksInPath(), to: copy.file)
             // Afterwards too, so that it holds for the whole of the copy.
             try version.checkStillThere(file)
+            copy.version = .asked(copy.file)
             // Stopped while a large file was copied: nobody gets it.
             if Task.isCancelled { throw EsclopError.cancelled }
             return copy
@@ -37,6 +40,12 @@ package struct UploadCopy: Sendable {
             copy.remove()
             throw error
         }
+    }
+
+    /// The file, for whoever sends it now: only while it is still the copy that was made.
+    package func checked() throws -> URL {
+        try version.checkStillThere(file)
+        return file
     }
 
     package func remove() { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }

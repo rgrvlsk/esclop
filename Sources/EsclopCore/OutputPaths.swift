@@ -376,8 +376,9 @@ public struct MadeFile: Sendable {
         var isDirectory: ObjCBool = false
         guard fm.fileExists(atPath: file.path, isDirectory: &isDirectory), !isDirectory.boolValue else { throw EsclopError.fileNotFound(file.path) }
         do {
+            try asked?.checkStillThere(file)
             try fm.copyItem(at: file, to: staging)
-            // Afterwards, so that it holds for the whole of the copy.
+            // Afterwards too, so that it holds for the whole of the copy.
             try asked?.checkStillThere(file)
             let version = FileVersion(staging)
             try fm.moveToFree(staging, to: copy)

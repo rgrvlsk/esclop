@@ -27,19 +27,21 @@ import Testing
             return folders.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
         }
 
-        /// Prices `request` as the popover does, then marks the kept file with a few bytes at its
-        /// end, so a result shows whether it was placed or encoded again. Returns its size.
-        func price(_ file: URL, _ change: (inout OptimisationRequest) -> Void) async throws -> Int {
+        /// Prices `request` as the popover does, then marks the kept file with an attribute, which
+        /// copies keep, so a result shows whether it was placed or encoded again.
+        func price(_ file: URL, _ change: (inout OptimisationRequest) -> Void) async throws {
             var request = OptimisationRequest(sources: [file], origin: .dropZone, location: .path(world.file("estimate").path + "/"), showResultUI: false)
             change(&request)
             _ = try await engine.keepingOutputs().optimise(file, request: request) { _ in }
             let made = try #require(files().first)
-            let handle = try FileHandle(forWritingTo: made)
-            try handle.seekToEnd()
-            try handle.write(contentsOf: Data(repeating: 0, count: 7))
-            try handle.close()
-            return Inspect.bytes(made)
+            try #require(setxattr(made.path, Self.mark, "1", 1, 0, 0) == 0)
         }
+
+        private static let mark = "dev.esclop.test.priced"
+
+        /// The estimate's file, not a second encode. Takes the mark off: the next result at that path
+        /// would inherit it.
+        func isPlaced(_ result: OptimisationResult) -> Bool { removexattr(result.output.path, Self.mark, 0) == 0 }
 
         func run(_ file: URL, _ change: (inout OptimisationRequest) -> Void) async throws -> OptimisationResult {
             var request = world.request(file, origin: .dropZone)
@@ -57,11 +59,11 @@ import Testing
         // Priced from the copy in the backups, under another name: only the content counts.
         let original = rig.world.file("backup of it.png")
         try before.write(to: original)
-        let size = try await rig.price(original) { $0.format = .jpeg }
+        try await rig.price(original) { $0.format = .jpeg }
 
         // Where it goes is no part of the match: here the settings say it.
         let result = try await rig.run(file) { $0.format = .jpeg; $0.locationFromSettings = true }
-        #expect(result.bytesAfter == size, "the estimate's file, not a second encode")
+        #expect(rig.isPlaced(result))
         #expect(result.output.lastPathComponent == "shot.jpg")
         #expect(result.steps.contains { $0.contains("JPEG") })
         #expect(OptimisedMark.isMarked(result.output))
@@ -69,7 +71,7 @@ import Testing
 
         // Undone and picked again: still there.
         try rig.world.backups.restore(result)
-        #expect(try await rig.run(file) { $0.format = .jpeg }.bytesAfter == size)
+        #expect(try await rig.isPlaced(rig.run(file) { $0.format = .jpeg }))
         rig.kept.removeAll()
         #expect(rig.files().isEmpty)
         #expect(rig.kept.isEmpty)
@@ -81,27 +83,27 @@ import Testing
         defer { Task { await rig.world.finish() } }
         let file = rig.world.file("shot.png")
         try Fixture.png(file)
-        let size = try await rig.price(file) { $0.format = .jpeg }
+        try await rig.price(file) { $0.format = .jpeg }
         let elsewhere = OutputLocation.path(rig.world.file("out").path + "/")
 
-        #expect(try await rig.run(file) { $0.format = .jpeg; $0.location = elsewhere }.bytesAfter == size)
-        #expect(try await rig.run(file) { $0.format = .jpeg; $0.location = elsewhere; $0.downscale = 0.5 }.bytesAfter != size)
-        #expect(try await rig.run(file) { $0.format = .jpeg; $0.location = elsewhere; $0.quality = CompressionQuality(tier: .custom, factor: 40) }.bytesAfter != size)
+        #expect(try await rig.isPlaced(rig.run(file) { $0.format = .jpeg; $0.location = elsewhere }))
+        #expect(try await !rig.isPlaced(rig.run(file) { $0.format = .jpeg; $0.location = elsewhere; $0.downscale = 0.5 }))
+        #expect(try await !rig.isPlaced(rig.run(file) { $0.format = .jpeg; $0.location = elsewhere; $0.quality = CompressionQuality(tier: .custom, factor: 40) }))
 
         let strips = EsclopSettings.stripMetadata.value(in: rig.world.settings)
-        #expect(try await rig.run(file) { $0.format = .jpeg; $0.location = elsewhere; $0.stripMetadata = !strips }.bytesAfter != size)
-        #expect(try await rig.run(file) { $0.format = .jpeg; $0.location = elsewhere; $0.stripMetadata = strips }.bytesAfter == size, "the setting's own value, said aloud")
+        #expect(try await !rig.isPlaced(rig.run(file) { $0.format = .jpeg; $0.location = elsewhere; $0.stripMetadata = !strips }))
+        #expect(try await rig.isPlaced(rig.run(file) { $0.format = .jpeg; $0.location = elsewhere; $0.stripMetadata = strips }), "the setting's own value, said aloud")
 
         let factor = EsclopSettings.imageCompression.value(in: rig.world.settings)
         try EsclopSettings.imageCompression.set(factor + 10, in: rig.world.settings)
-        #expect(try await rig.run(file) { $0.format = .jpeg; $0.location = elsewhere }.bytesAfter != size)
+        #expect(try await !rig.isPlaced(rig.run(file) { $0.format = .jpeg; $0.location = elsewhere }))
         try EsclopSettings.imageCompression.set(factor, in: rig.world.settings)
-        #expect(try await rig.run(file) { $0.format = .jpeg; $0.location = elsewhere }.bytesAfter == size)
+        #expect(try await rig.isPlaced(rig.run(file) { $0.format = .jpeg; $0.location = elsewhere }))
 
         // Same path, another picture.
         try FileManager.default.removeItem(at: file)
         try Fixture.png(file, width: 300)
-        #expect(try await rig.run(file) { $0.format = .jpeg; $0.location = elsewhere }.bytesAfter != size)
+        #expect(try await !rig.isPlaced(rig.run(file) { $0.format = .jpeg; $0.location = elsewhere }))
     }
 
     /// A kept file that is gone, or an engine that keeps nothing, encodes as before.
@@ -111,11 +113,25 @@ import Testing
         let file = rig.world.file("shot.png")
         try Fixture.png(file)
         let elsewhere = OutputLocation.path(rig.world.file("out").path + "/")
-        let size = try await rig.price(file) { $0.format = .jpeg }
+        try await rig.price(file) { $0.format = .jpeg }
         try FileManager.default.removeItem(at: rig.root)
         let result = try await rig.run(file) { $0.format = .jpeg; $0.location = elsewhere }
-        #expect(result.bytesAfter > 0 && result.bytesAfter != size)
+        #expect(result.bytesAfter > 0 && !rig.isPlaced(result))
         #expect(rig.files().isEmpty, "a job keeps nothing, only an estimate does")
+    }
+
+    /// Another file in a kept one's place never takes the original's.
+    @Test func anotherFileInItsPlaceIsNotPlaced() async throws {
+        let rig = try await Rig()
+        defer { Task { await rig.world.finish() } }
+        let file = rig.world.file("shot.png")
+        try Fixture.png(file)
+        try await rig.price(file) { $0.format = .jpeg }
+        let kept = try #require(rig.files().first), other = Data("another file".utf8)
+        try other.write(to: kept)
+        let result = try await rig.run(file) { $0.format = .jpeg }
+        #expect(try Data(contentsOf: result.output) != other)
+        #expect(rig.files().isEmpty)
     }
 
     @Test func theOldestGoPastTheLimits() async throws {

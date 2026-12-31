@@ -68,7 +68,7 @@ extension AppModel {
             let outcome: Result<URL, EsclopError>
             do {
                 try Task.checkCancellation()
-                let link = try await uploader.upload(sent.get().file, of: sent.get().original, to: target) { fraction in
+                let link = try await uploader.upload(sent.get().checked(), of: sent.get().original, to: target) { fraction in
                     Task { @MainActor in
                         guard let view, view.uploadTurn == turn, case let .uploading(current) = view.upload, fraction > current else { return }
                         view.upload = .uploading(fraction: fraction)
