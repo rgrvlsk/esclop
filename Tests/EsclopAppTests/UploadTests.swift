@@ -1823,7 +1823,9 @@ struct SilentServer {
             await slow.release()
             return try await service.restoreBackup(of: result, deleteBackup: false)
         }
-        harness.afterwards.edit { _ in _ = end.wait(timeout: .now() + 7) }
+        defer { end.signal() }
+        // As long as a busy Mac takes to ask for the undo: a job that ends before it may upload.
+        harness.afterwards.edit { _ in if end.wait(timeout: .now() + 120) == .timedOut { Issue.record("the job ended before the undo") } }
         let run = Task { await model.run(harness.job(file, origin: .dropZone)) }
         try #require(await eventually { AppModel.size(of: file) == 40_000 })
         let originals = OriginalsModel(app: model)
