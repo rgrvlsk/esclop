@@ -300,7 +300,9 @@ enum ResultWriter {
         let finished = Date()
         Log.engine.info("\(source.lastPathComponent, privacy: .private): \(bytesBefore) -> \(bytesAfter) bytes in \(String(format: "%.2f", finished.timeIntervalSince(started))) s")
         return OptimisationResult(
-            source: source, output: destination, backup: backup?.backup,
+            // A pipeline's input written over from a copy: its backup is the run's to return.
+            source: source, output: destination,
+            backup: (backup ?? (request.pipelineInput?.isAt(destination) == true ? overwritten : nil))?.backup,
             kind: MediaKind.of(destination) ?? kind, bytesBefore: bytesBefore, bytesAfter: bytesAfter,
             width: produced.width, height: produced.height, duration: produced.duration,
             startedAt: started, finishedAt: finished, steps: produced.steps, requestID: request.id

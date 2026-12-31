@@ -105,6 +105,8 @@ public final class OptionsModel {
     @ObservationIgnored private var focus: CGPoint?
     /// Vision looked once; it is not asked again while the popover is open.
     @ObservationIgnored private var looked = false
+    /// The files whose estimates were asked for, to stop them when the popover closes.
+    @ObservationIgnored private var priced: Set<URL> = []
     /// Finds `focus` off the main actor: the engine's smart crop. A seam for tests.
     @ObservationIgnored var findFocus: @Sendable (URL) async -> CGPoint? = { url in
         await Task.detached { await EsclopEngine.salientCentre(of: url) }.value
@@ -191,7 +193,9 @@ public final class OptionsModel {
     }
 
     public func disappear() {
-        if let original { Task { await app.estimator.cancel(original) } }
+        // Not the card's original of now: a card that works has none, and its estimates go on.
+        let priced = priced
+        Task { for original in priced { await app.estimator.cancel(original) } }
     }
 
     // MARK: Estimates
@@ -201,6 +205,7 @@ public final class OptionsModel {
     /// Starts an estimate the view shows; the view's task cancels with it.
     public func load(_ request: EstimateRequest) async {
         guard estimates[request] == nil, let original else { return }
+        priced.insert(original)
         let reference = card.result.map { (EstimateRequest(choice: card.choice), $0.bytesAfter) }
         if let bytes = await app.estimator.estimate(original, origin: card.origin, request: request, reference: reference) {
             estimates[request] = bytes

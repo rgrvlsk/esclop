@@ -31,6 +31,25 @@ import UniformTypeIdentifiers
         }
     }
 
+    /// A step that works on a copy and writes over the input returns the input's backup.
+    @Test func aStepThatWritesBackToTheInputKeepsItsBackup() async throws {
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        for (name, last) in [
+            ("crop", "crop(width: 100, height: 100, location: \"%@\")"), ("fit", "targetSize(size: 90MB, location: \"%@\")"),
+        ] {
+            let photo = world.file("\(name).jpg")
+            try Fixture.jpeg(photo)
+            let before = try Data(contentsOf: photo)
+            let steps = "copy(to: \"\(world.file("middle-\(name).jpg").path)\") -> " + last.replacingOccurrences(of: "%@", with: photo.path)
+            let report = await PipelineRunner(engine: world.engine).run(try PipelineParser.parse(steps), on: [photo])
+            let file = try #require(report.files.first)
+            try #require(file.status == .completed, "\(name): \(file.log)")
+            let backup = try #require(file.originalBackup, "\(name)")
+            #expect(try Data(contentsOf: backup) == before, "\(name)")
+        }
+    }
+
     @Test func optimiseFirstKeepsGPS() async throws {
         let world = try await TestWorld(realEngine: true)
         defer { Task { await world.finish() } }

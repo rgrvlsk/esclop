@@ -10,7 +10,7 @@ into the body of its GitHub release.
 ### Changed
 
 - Batches of many small files finish several times sooner with the batch window open or closed, and the app stays responsive while they run.
-- Picking a format or quality whose size the options popover already shows applies it at once, instead of encoding the picture or PDF a second time.
+- Picking a format or quality whose size the options popover has worked out since it was opened applies it at once, instead of encoding the picture or PDF a second time.
 - A new PNG screenshot in a watched folder is optimised almost at once, instead of after about two seconds. If so many images follow it within a second that they are left alone, the notice says that the first had already started.
 - Cropping or downscaling an animated WebP takes a fraction of the time.
 - Cropping or downscaling a photo is several times faster, most of all for portrait photos from a phone.
@@ -20,17 +20,20 @@ into the body of its GitHub release.
 ### Fixed
 
 - Cropping or resizing a picture while converting it to PDF works: the PDF used to show the whole picture.
-- A cropped picture that keeps its metadata no longer carries a small preview of the uncropped picture. The camera, date, place, title, keywords, copyright and colour profile stay. Everything else that could hold one is left out: the camera maker's private notes, edit history, depth maps, metadata of unknown kinds, and all XMP of a GIF. Files cropped with an earlier version can still have it: crop them again from the original, or remove their metadata.
-- A result restored while its upload waits for its turn is no longer uploaded as the original, with the place and camera the result had left out. What goes up is the file as it was when the upload was asked for.
+- A cropped picture that keeps its metadata no longer carries a small preview of the uncropped picture. The camera, date, place, title, keywords, copyright and colour profile stay. Everything else that could hold one is left out: the camera maker's private notes, edit history, depth maps, metadata of unknown kinds, and all XMP and comments of a GIF. Files cropped with an earlier version can still have it: crop them again from the original, or remove their metadata.
+- A result restored while its upload waits for its turn is no longer uploaded as the original, with the place and camera the result had left out. What goes up is the file as it was when the upload was asked for, also by the command line or an agent.
+- A workflow whose filter turns a file away, or that leaves it as it was, no longer has the original uploaded on its own.
 - Files no longer wait for uploads to finish before they are optimised. A workflow's upload step still takes one of the places for optimising.
 - Many files written to a subfolder of a watched folder, as an install, a build or an unzip does, no longer make L'Esclop stop responding.
 - Originals opens several times faster when L'Esclop keeps thousands of originals, and its list keeps up while a batch runs.
 - Optimising a folder no longer takes its TypeScript files (`.ts`, `.mts`) for videos, or `go.mod` for audio: each one failed with an error. Watched folders leave them alone too. Real `.ts` and `.mts` videos are still picked up, and a file named by hand is always tried.
 - A watched folder that is renamed or unmounted while L'Esclop starts watching it, and then comes back, is watched again at once instead of staying "missing".
-- A file that is edited or replaced while L'Esclop works on it is no longer overwritten with the result of its older version. The new version stays, and in a watched folder it is then optimised itself. This also holds for workflow steps that write back to the original from a copy, and for cropping PDF pages.
+- A file that is edited or replaced while L'Esclop works on it is no longer overwritten with the result of its older version. The new version stays, and in a watched folder it is then optimised itself. This also holds for workflow steps that write back to the original from a copy, and for cropping PDF pages. A workflow's script or Shortcut is the exception: what the original holds when it ends counts as its work, and a later step may replace it after keeping it in Originals.
 - Cropping a PDF's pages onto another existing PDF keeps that file in Originals first, as every other tool does.
 - A cropped, downscaled or converted animation keeps the length of its last frame, as GIF and as WebP.
 - Fitting a file that is already under the limit removes its metadata when that is asked for or set. It used to be left as it was.
+- Removing metadata reaches what other programs store in a PNG, WebP or JPEG (a PNG's texts, such as a place or an image generator's prompt, and data of unknown kinds) also when the file is already as small as it gets.
+- A workflow that works on a copy and writes the result over the original keeps the link to its backup, so the original can be restored from the result.
 - Fitting a picture under a limit it cannot reach fails and leaves the file alone. A result over the limit could be reported as a success and replace it.
 - A HEIC or AVIF picture cropped or downscaled to TIFF is no longer padded to the size of the original.
 - Many smart crops at once, as many as the Mac has cores or more, no longer stop L'Esclop for good.

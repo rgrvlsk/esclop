@@ -493,9 +493,10 @@ struct FileRun {
     ) async throws -> StepOutcome {
         var request = baseRequest(location: try resolve(location, newExtension: newExtension))
         adjust(&request)
-        let processingInput = isOriginalInput(current)
+        let processingInput = isOriginalInput(current), inputIsOriginal = isOriginalInput(input.url)
         let result = try await call(current, request)
-        if processingInput { report.originalBackup = result.backup }
+        // Also when a step on a copy writes over the input.
+        if processingInput || (inputIsOriginal && input.isAt(result.output)) { report.originalBackup = result.backup }
         report.results.append(result)
         current = result.output
         let saved = result.bytesBefore > 0 ? " (\(Int((result.savedFraction * 100).rounded()))% smaller)" : ""

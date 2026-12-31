@@ -256,6 +256,80 @@ import UniformTypeIdentifiers
         try await Self.checkStripsWhenUnchanged(gif, world: world)
     }
 
+    /// ImageIO shows none of these: a PNG's texts of any name, its date and private chunks, a WebP's
+    /// XMP and unknown chunks, a JPEG's segments of other programs.
+    @Test(.enabled(if: Harness.hasRealEngine)) func unchangedPicturesLoseWhatImageIODoesNotShow() async throws {
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        func be(_ value: Int, _ count: Int) -> Data { Data((0 ..< count).reversed().map { UInt8(value >> ($0 * 8) & 0xFF) }) }
+        let secret = Data("PlantedSecret".utf8)
+        let image = try Fixture.gradient(width: 200, height: 150, deep: false, alpha: false, noise: true)
+        func smallest(_ name: String, _ type: UTType, as format: OutputFormat) async throws -> (URL, Data) {
+            let file = world.file(name), first = world.file("first-\(name)")
+            try Fixture.write(image, to: first, type: type, properties: [:])
+            var request = world.request(first, location: .temporary)
+            request.stripMetadata = true
+            let made = try await world.engine.convert(first, to: format, request: request, progress: { _ in })
+            try FileManager.default.copyItem(at: made.output, to: file)
+            return try (file, Data(contentsOf: file))
+        }
+        var cases: [(String, URL, Data)] = []
+        let (png, plainPNG) = try await smallest("plain.png", .tiff, as: .png)
+        let chunks: [(String, String)] = [
+            ("tEXt", "Location\0PlantedSecret"), ("tEXt", "parameters\0PlantedSecret"), ("zTXt", "Location\0\0PlantedSecret"),
+            ("iTXt", "prompt\0\0\0\0\0PlantedSecret"), ("tIME", "\u{7}\u{6A}\u{1}\u{2}\u{3}\u{4}\u{5}"), ("prVt", "PlantedSecret"),
+        ]
+        for (name, body) in chunks {
+            let typed = Data((name + body).utf8)
+            var crc = UInt32.max
+            for byte in typed {
+                crc ^= UInt32(byte)
+                for _ in 0 ..< 8 { crc = crc & 1 == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1 }
+            }
+            var chunk = be(body.utf8.count, 4)
+            chunk += typed
+            chunk += be(Int(~crc), 4)
+            var data = plainPNG
+            data.insert(contentsOf: chunk, at: 33)
+            cases.append((name, png, data))
+        }
+        cases.append(("after the end", png, plainPNG + secret))
+        let (webp, plainWebP) = try await smallest("plain.webp", .png, as: .webp)
+        for name in ["XMP ", "PRIV"] {
+            var data = plainWebP
+            data += Data(name.utf8)
+            data += Data(be(secret.count, 4).reversed())
+            data += secret
+            data += Data(count: secret.count % 2)
+            data.replaceSubrange(4 ..< 8, with: Data(be(data.count - 8, 4).reversed()))
+            cases.append((name, webp, data))
+        }
+        let (jpeg, plainJPEG) = try await smallest("plain.jpg", .png, as: .jpeg)
+        for marker in [0xE0, 0xE1, 0xEB, 0xED, 0xEF] as [UInt8] {
+            var segment = Data([0xFF, marker])
+            segment += be(secret.count + 2, 2)
+            segment += secret
+            var data = plainJPEG
+            data.insert(contentsOf: segment, at: 2)
+            cases.append(("APP\(marker & 15)", jpeg, data))
+        }
+        for (name, file, data) in cases {
+            try data.write(to: file)
+            #expect(ImageIOCodec.hasPrivateBlocks(file), "\(name)")
+            var request = world.request(file)
+            request.stripMetadata = true
+            // As small as it gets: the fit has nothing else to do.
+            _ = try await world.engine.fit(file, underBytes: data.count * 2, request: request, progress: { _ in })
+            let left = try Data(contentsOf: file)
+            #expect(left != data && left.range(of: secret) == nil, "\(name)")
+            #expect(!ImageIOCodec.hasPrivateBlocks(file), "\(name): the next time it is left alone")
+        }
+        for (file, plain) in [(png, plainPNG), (webp, plainWebP), (jpeg, plainJPEG)] {
+            try plain.write(to: file)
+            #expect(!ImageIOCodec.hasPrivateBlocks(file), "\(file.lastPathComponent)")
+        }
+    }
+
     /// HC-46 H4: the same for a video (an iPhone MOV keeps its location), a song whose strip is
     /// asked for, and a PDF, which keeps its title.
     @Test(.enabled(if: Harness.hasFFmpeg)) func unchangedVideoAndAudioStillStrip() async throws {

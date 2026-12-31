@@ -329,7 +329,7 @@ public struct EsclopEngine: OptimisationEngine {
         let strip = kind == .audio ? request.stripMetadata == true : Plan(operation: .optimise, request: request, env: env).strip
         guard strip else { return false }
         switch kind {
-        case .image: return !ImageIOCodec.personalMetadata(source).isEmpty
+        case .image: return !ImageIOCodec.personalMetadata(source).isEmpty || ImageIOCodec.hasPrivateBlocks(source)
         case .video, .audio: return await (try? MediaInfo.probe(source, tools: env.tools))?.personalTags.isEmpty == false
         case .pdf: return PDFEngine.hasPersonalMetadata(source)
         }
@@ -440,6 +440,7 @@ public struct EsclopEngine: OptimisationEngine {
         let started = Date()
         let bytes = fileSize(source)
         var output = source
+        var backup: URL?
         if request.location != .inPlace {
             let destination = request.location.destination(
                 for: source, extension: source.pathExtension,
@@ -456,17 +457,20 @@ public struct EsclopEngine: OptimisationEngine {
                     .appendingPathComponent(".\(destination.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
                 do {
                     try fm.copyItem(at: source, to: staging)
-                    request.pipelineInput?.wrote(try there.replace(with: staging), at: destination)
+                    // Apart: as the argument of `?.` it would not run without a pipeline.
+                    let placed = try there.replace(with: staging)
+                    request.pipelineInput?.wrote(placed, at: destination)
                 } catch {
                     try? fm.removeItem(at: staging)
                     if let overwritten { try? env.backups.delete(overwritten) }
                     throw error
                 }
                 output = destination
+                if request.pipelineInput?.isAt(destination) == true { backup = overwritten?.backup }
             }
         }
         return OptimisationResult(
-            source: source, output: output, kind: kind, bytesBefore: bytes, bytesAfter: bytes,
+            source: source, output: output, backup: backup, kind: kind, bytesBefore: bytes, bytesAfter: bytes,
             startedAt: started, finishedAt: Date(), steps: ["Already under \(ByteFormat.string(target))"], requestID: request.id
         )
     }

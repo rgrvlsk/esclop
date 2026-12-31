@@ -6,6 +6,10 @@
 /// The most components a file may have: no image kept as gray or RGB has more.
 const MAX_COMPONENTS: usize = 4;
 
+/// The most ways of cutting up a component that one file may use. Encoders write one, or one a
+/// component; every tile may name its own, so without a limit the list grows with the file.
+const MAX_STYLES: usize = 64;
+
 /// Largest sizes of the decoder's records, in bytes.
 const TILE: u64 = 256;
 const COMPONENT: u64 = 320;
@@ -85,6 +89,7 @@ impl<'a> Reader<'a> {
 }
 
 /// How a component is cut up. Sides are exponents of two.
+#[derive(PartialEq)]
 struct Style {
     levels: u32,
     block: (u32, u32),
@@ -95,7 +100,10 @@ struct Style {
 /// What the markers of a codestream say about how it is cut up: the worst of each.
 #[derive(Default)]
 struct Coding {
+    /// Each once, and at most [`MAX_STYLES`].
     styles: Vec<Style>,
+    /// There were more: the file is refused.
+    too_many: bool,
     layers: u64,
     steps: u64,
     order_changes: u64,
@@ -121,7 +129,14 @@ impl Coding {
             }
         }
         self.terminated |= flags & 0b101 != 0;
-        self.styles.push(Style { levels, block: (w, h), precincts });
+        let style = Style { levels, block: (w, h), precincts };
+        if !self.styles.contains(&style) {
+            if self.styles.len() == MAX_STYLES {
+                self.too_many = true;
+                return None;
+            }
+            self.styles.push(style);
+        }
         Some(())
     }
 
@@ -227,6 +242,9 @@ fn codestream(data: &[u8]) -> Option<Bookkeeping> {
         coding.segment(&mut r, code)?;
     }
     while r.marker() == Some(0x90) && coding.tile_part(&mut r).is_some() {}
+    if coding.too_many {
+        return None;
+    }
 
     let tiles = (w - tile_x).div_ceil(tile_w).saturating_mul((h - tile_y).div_ceil(tile_h));
     let (tile_w, tile_h) = (tile_w.min(w), tile_h.min(h));
@@ -329,5 +347,37 @@ impl Bookkeeping {
         let wavelet = area + (w + 1) * (h + 1) + (w / 2 + 2) * (h / 2 + 2);
         let bytes = 4 * (area.saturating_mul(planes) + wavelet) + area * self.components.max(self.mapped) as u64;
         usize::try_from(bytes.saturating_add(self.bytes)).unwrap_or(usize::MAX).saturating_add(self.to_open(stored))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A codestream whose one tile-part has a `COC` marker for each of `blocks`.
+    fn with_styles(blocks: impl Iterator<Item = (u8, u8)>) -> Vec<u8> {
+        let mut data = b"\xFF\x4F\xFF\x51\0\x29\0\0".to_vec();
+        for n in [64u32, 64, 0, 0, 64, 64, 0, 0] {
+            data.extend(n.to_be_bytes());
+        }
+        data.extend(b"\0\x01\x07\x01\x01\xFF\x52\0\x0C\0\0\0\x01\0\x05\x04\x04\0\x01");
+        data.extend(b"\xFF\x90\0\x0A\0\0\0\0\0\0\0\x01");
+        for (levels, block) in blocks {
+            data.extend([0xFF, 0x53, 0, 9, 0, 0, levels, block, 4, 0, 1]);
+        }
+        data.extend(b"\xFF\x93\0\0\xFF\xD9");
+        data
+    }
+
+    #[test]
+    fn the_list_of_styles_does_not_grow_with_the_file() {
+        let different = |n: usize| (0..n).map(|i| ((i / 8) as u8, (i % 8) as u8));
+        let repeated = with_styles(different(20).cycle().take(200_000));
+        assert!(Bookkeeping::of(&repeated).is_some(), "the same few, however often");
+        assert!(Bookkeeping::of(&with_styles(different(MAX_STYLES - 1))).is_some());
+        assert!(
+            Bookkeeping::of(&with_styles(different(MAX_STYLES + 1))).is_none(),
+            "refused, not measured without the rest"
+        );
     }
 }

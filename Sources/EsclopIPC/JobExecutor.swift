@@ -102,11 +102,13 @@ public struct JobExecutor: Sendable {
         return report
     }
 
+    /// `copy`: what an upload sends, made of `source` when it was asked for; without one it sends
+    /// `source` as it is now.
     public func process(
-        _ source: URL, job: OptimisationJob,
+        _ source: URL, job: OptimisationJob, sending copy: URL? = nil,
         progress: @escaping @Sendable (OptimisationProgress) -> Void
     ) async throws -> OptimisationResult {
-        guard FileManager.default.fileExists(atPath: source.path) else { throw EsclopError.fileNotFound(source.path) }
+        guard FileManager.default.fileExists(atPath: (copy ?? source).path) else { throw EsclopError.fileNotFound(source.path) }
         // ponytail: every origin, so a link in a watched folder to a file without an extension
         // there shows this failure too; skip links in `WatchPlan.decide` if that card is seen.
         if PathInput.isLink(source) { throw EsclopError.leftAsIs(PathInput.unnamedLink) }
@@ -142,8 +144,8 @@ public struct JobExecutor: Sendable {
         case let .upload(target):
             guard let uploader else { throw EsclopError.appNotRunning }
             let started = Date()
-            let size = Self.size(of: source)
-            let link = try await uploader.upload(source, to: target) { fraction in
+            let size = Self.size(of: copy ?? source)
+            let link = try await uploader.upload(copy ?? source, of: source, to: target) { fraction in
                 progress(OptimisationProgress(requestID: request.id, source: source, fraction: fraction, message: "upload"))
             }
             return OptimisationResult(

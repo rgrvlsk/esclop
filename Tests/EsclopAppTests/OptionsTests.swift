@@ -295,6 +295,23 @@ import UniformTypeIdentifiers
         #expect(options.quality != 40)
     }
 
+    /// Closed while the card works, the popover still stops its estimates: the card has no original then.
+    @Test func closingWhileTheCardWorksStopsTheEstimates() async throws {
+        // Far longer than the test: only a stop ends the estimate.
+        let harness = Harness(delay: .seconds(600))
+        let file = harness.temp.file("a.png", bytes: 100_000)
+        let result = OptimisationResult(source: file, output: file, kind: .image, bytesBefore: 100_000, bytesAfter: 40_000, startedAt: Date(), finishedAt: Date())
+        let card = ResultCard(jobID: result.id, source: file, origin: .dropZone, bytesBefore: 100_000, phase: .done(result))
+        let options = OptionsModel(card: card, app: harness.model)
+        let load = Task { await options.load(EstimateRequest(choice: OptimiseChoice(format: .webp))) }
+        #expect(await eventually { harness.requests.requests.count == 1 })
+        card.phase = .working(fraction: 0)
+        try #require(options.original == nil)
+        options.disappear()
+        await load.value
+        #expect(options.estimate(EstimateRequest(choice: OptimiseChoice(format: .webp))) == nil, "stopped, not finished")
+    }
+
     /// A re-run that fails closes the popover: a failed card has no "…", and its Retry shows.
     @Test func aFailedRunClosesThePopover() async throws {
         let harness = Harness(failure: .toolMissing("ffmpeg"))

@@ -98,12 +98,22 @@ enum CropMetadata {
         }
     }
 
-    /// Whether a text is, or has in it, a picture written as base64 or hex, told by how a JPEG,
-    /// PNG, WebP or GIF starts, so of any length (the engine's `holds_picture` has the same rule).
+    /// Whether data is, or has in it, a picture as bytes or written out (the engine's `meta.rs` has
+    /// the same rule).
+    static func holdsPictureBytes(_ data: Data) -> Bool {
+        let starts = [
+            Data([0xFF, 0xD8, 0xFF]), Data([0x89, 0x50, 0x4E, 0x47]), Data("GIF87a".utf8), Data("GIF89a".utf8), Data("WEBPVP8".utf8),
+            Data("ftyp".utf8), Data([0x49, 0x49, 0x2A, 0]), Data([0x4D, 0x4D, 0, 0x2A]),
+        ]
+        return starts.contains { data.range(of: $0) != nil } || holdsPicture(data)
+    }
+
+    /// Whether a text is, or has in it, a picture written as base64 (also as in web addresses) or
+    /// hex, told by how a JPEG, PNG, WebP, GIF, HEIC, AVIF or TIFF starts, so of any length (the engine's `holds_picture` has the same rule).
     static func holdsPicture(_ text: some Sequence<UInt8>) -> Bool {
         let text = Data(text.filter { $0 != 0 && $0 != 0x20 && !(9 ... 13).contains($0) })
         let lower = Data(text.map { (0x41 ... 0x5A).contains($0) ? $0 | 0x20 : $0 })
-        return ["/9j/", "iVBORw0KGgo", "UklGR", "R0lGODl"].contains { text.range(of: Data($0.utf8)) != nil }
-            || ["data:image/", "ffd8ff", "89504e470d0a"].contains { lower.range(of: Data($0.utf8)) != nil }
+        return ["/9j/", "_9j_", "iVBORw0KGgo", "UklGR", "R0lGOD", "Z0eXB", "SUkqA", "TU0AK"].contains { text.range(of: Data($0.utf8)) != nil }
+            || ["data:image/", "ffd8ff", "89504e470d0a", "52494646", "47494638", "66747970", "49492a00", "4d4d002a"].contains { lower.range(of: Data($0.utf8)) != nil }
     }
 }

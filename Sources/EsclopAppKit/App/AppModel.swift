@@ -530,6 +530,9 @@ public final class AppModel {
             activeFiles -= 1
             if let cardless { cardlessWork.removeAll { $0.id == cardless } }
         }
+        // An upload sends the file as it is now, not what its path holds when its turn comes.
+        var sent: Result<UploadCopy, EsclopError>?
+        if case .upload = job.operation { sent = await UploadCopy.make(of: source) }
         // A batch's links go on the clipboard against the clipboard as its first job started.
         if let batch, let linksSince, batch.linksSince == nil { batch.linksSince = await linksSince.value }
         if let batch {
@@ -550,18 +553,24 @@ public final class AppModel {
         var partial: OptimisationResult?
         // Taken for every outcome: a stale entry must never settle a later file at that path.
         let dropOriginal = dropCopies.removeValue(forKey: source.standardizedFileURL.path)
+        let read = FileVersion(source)
+        var madeNothing = false
         if Task.isCancelled {
             outcome = .failure(.cancelled)
         } else {
             let cardID = card?.id ?? cardless
             do {
-                var result = try await executor.process(source, job: job) { [weak self, weak row] progress in
+                var result = try await executor.process(source, job: job, sending: sent?.get().file) { [weak self, weak row] progress in
                     Task { @MainActor in
                         if let cardID { self?.progress(progress.fraction, cardID: cardID) }
                         if let row, case let .working(current) = row.state, progress.fraction > current { row.state = .working(progress.fraction) }
                     }
                 }
                 result.origin = job.request.origin
+                // A pipeline whose filter turned the file away, or whose steps left it as it was.
+                if case .pipeline = job.operation {
+                    madeNothing = result.output.standardizedFileURL == source.standardizedFileURL && FileVersion(source) == read
+                }
                 if let dropOriginal {
                     result = Self.dropCopySettled(result, workingCopy: source, version: dropOriginal.version, of: dropOriginal.original)
                     row?.source = result.source
@@ -582,10 +591,11 @@ public final class AppModel {
                 outcome = .failure(Task.isCancelled ? .cancelled : .wrap(error))
             }
         }
+        if case let .success(copy) = sent { copy.remove() }
         await gate.release()
         // Before anyone sees the result and can restore it.
         var uploadCopy: Result<UploadCopy, EsclopError>?
-        if case let .success(result) = outcome, result.link == nil, uploadsAutomatically(job) { uploadCopy = await UploadCopy.make(of: result.output) }
+        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsAutomatically(job) { uploadCopy = await UploadCopy.make(of: result.output) }
 
         switch outcome {
         case let .success(result):

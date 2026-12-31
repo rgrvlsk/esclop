@@ -180,9 +180,11 @@ fn harmless(e: &IfdEntry) -> bool {
         }
 }
 
-/// Whether a text has a picture in it, as bytes or written out.
+/// Whether a text has a picture in it, as bytes or written out. The app has the same rule.
 fn holds_picture(b: &[u8]) -> bool {
-    b.windows(3).any(|w| w == [0xFF, 0xD8, 0xFF]) || crate::xmp::holds_picture(b)
+    const STARTS: [&[u8]; 8] =
+        [b"\xFF\xD8\xFF", b"\x89PNG", b"GIF87a", b"GIF89a", b"WEBPVP8", b"ftyp", b"II\x2a\0", b"MM\0\x2a"];
+    STARTS.iter().any(|start| b.windows(start.len()).any(|w| w == *start)) || crate::xmp::holds_picture(b)
 }
 
 const EXIF_IFD: u16 = 0x8769;
@@ -1004,7 +1006,10 @@ pub fn webp_strip(b: &[u8], keep: &[Keep]) -> Result<Vec<u8>> {
     let icc = if keep.contains(&Keep::Icc) { w.get(b"ICCP") } else { None };
     let orientation = w.get(b"EXIF").map(tiff_payload).and_then(exif_orientation).unwrap_or(1);
     let min = (keep.contains(&Keep::Orientation) && orientation != 1).then(|| minimal_exif(orientation));
-    webp_build(&w.chunks, icc, min.as_deref(), None)
+    // Only what shows the picture: a chunk of an unknown kind can hold anything.
+    let shown = [b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF"];
+    let image: Vec<_> = w.chunks.iter().copied().filter(|c| shown.contains(&&c.0)).collect();
+    webp_build(&image, icc, min.as_deref(), None)
 }
 
 // MARK: GIF
@@ -1171,7 +1176,7 @@ mod tests {
             let source = camera_exif(le);
             assert_eq!(source.windows(PREVIEW.len()).filter(|w| *w == PREVIEW).count(), 2);
             let kept = exif_without_previews(&source).unwrap();
-            assert!(!holds_picture(&kept), "little endian {le}");
+            assert!(!holds_picture(&kept[4..]), "little endian {le}");
             assert_eq!(kept[..2], source[..2], "the byte order stays");
             let tags = |entries: &[IfdEntry]| entries.iter().map(|e| e.tag).collect::<Vec<_>>();
             let next = |entries: &[IfdEntry], tag| ifd_pointer(entries, tag, le).unwrap() as usize;
@@ -1190,13 +1195,45 @@ mod tests {
         }
     }
 
+    /// The app's test has the same list.
+    #[test]
+    fn a_picture_of_any_kind_is_known_by_its_start() {
+        let base64 = |b: &[u8]| -> String {
+            const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let digit = |n: u32, by: u32| DIGITS[(n >> by & 63) as usize] as char;
+            let group = |c: &[u8; 3]| [18, 12, 6, 0].map(|by| digit(u32::from_be_bytes([0, c[0], c[1], c[2]]), by));
+            b.as_chunks::<3>().0.iter().flat_map(group).collect()
+        };
+        for bytes in [
+            &b"\xFF\xD8\xFF\xE0\0\x10"[..],
+            b"\x89PNG\r\n\x1A\n",
+            b"GIF87a\x30\0",
+            b"GIF89a\x30\0",
+            b"RIFF\x09\x08\x07\0WEBPVP8 ",
+            b"\0\0\0\x18ftypheic",
+            b"\0\0\0\x20ftypavif",
+            b"II\x2a\0\x08\0\0\0",
+            b"MM\0\x2a\0\0\0\x08",
+        ] {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let written = base64(&[bytes, &[0; 4]].concat());
+            for text in [written.replace('/', "_"), written, hex.to_uppercase(), hex] {
+                assert!(crate::xmp::holds_picture(format!("A note: {text}").as_bytes()), "{text}");
+            }
+            assert!(holds_picture(&[b"A note: ", bytes].concat()), "{bytes:?}");
+        }
+        for text in ["Harbour wall at dusk, 2026-01-02 03:04", "GIF, RIFF and TIFF", "Barcelona 41.38, 2.17"] {
+            assert!(!holds_picture(text.as_bytes()), "{text}");
+        }
+    }
+
     #[test]
     fn damaged_or_hostile_exif_neither_crashes_nor_grows() {
         for le in [true, false] {
             let source = camera_exif(le);
             for end in 0..source.len() {
                 if let Some(kept) = exif_without_previews(&source[..end]) {
-                    assert!(!holds_picture(&kept), "cut at {end}");
+                    assert!(!holds_picture(&kept[4..]), "cut at {end}");
                 }
             }
             for at in 0..source.len().min(400) {

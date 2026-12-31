@@ -79,15 +79,18 @@ pub fn for_crop(xmp: &[u8]) -> Option<Vec<u8>> {
 
 /// Whether a text (also UTF-16) is, or has in it, a picture written as base64 or hex. Known
 /// properties are texts to read, but some tool may use a comment as a place for data. Told by how
-/// a JPEG, PNG, WebP or GIF starts, so of any length; the app has the same rule.
+/// a JPEG, PNG, WebP, GIF, HEIC, AVIF or TIFF starts, so of any length; the app has the same rule.
 pub fn holds_picture(text: &[u8]) -> bool {
     let text: Vec<u8> = text.iter().copied().filter(|b| *b != 0 && !b.is_ascii_whitespace()).collect();
     let has = |start: &str| text.windows(start.len()).any(|w| w.eq_ignore_ascii_case(start.as_bytes()));
     PICTURE_STARTS.iter().any(|start| text.windows(start.len()).any(|w| w == start.as_bytes()))
-        || ["data:image/", "ffd8ff", "89504e470d0a"].into_iter().any(has)
+        || HEX_STARTS.into_iter().any(has)
 }
 
-const PICTURE_STARTS: [&str; 4] = ["/9j/", "iVBORw0KGgo", "UklGR", "R0lGODl"];
+/// In base64, also the one for web addresses.
+const PICTURE_STARTS: [&str; 8] = ["/9j/", "_9j_", "iVBORw0KGgo", "UklGR", "R0lGOD", "Z0eXB", "SUkqA", "TU0AK"];
+const HEX_STARTS: [&str; 8] =
+    ["data:image/", "ffd8ff", "89504e470d0a", "52494646", "47494638", "66747970", "49492a00", "4d4d002a"];
 
 /// A prefix and a property of [`KEPT`].
 type Name = (&'static str, &'static str);

@@ -449,12 +449,15 @@ struct ImageEngine: Sendable {
             args += ["--resize", "\(geometry.width)x\(geometry.height)", "--resize-colors=256"]
             steps.append("Resized to \(geometry.width)x\(geometry.height)")
         }
-        if strip {
+        if strip || geometry.crop != nil {
+            // gifsicle keeps a comment, a name or an extension (XMP, or any program's own) whole or
+            // not at all, and each can hold the uncropped picture. The loop count is not one of them.
             args += ["--no-comments", "--no-names", "--no-extensions"]
-        } else if geometry.crop != nil {
-            // gifsicle keeps an extension (XMP, or any program's own) whole or not at all, and
-            // each can hold the uncropped picture. The loop count is not one of them.
-            args.append("--no-extensions")
+        }
+        if !strip, geometry.crop != nil {
+            if let data = try? Data(contentsOf: source), ImageIOCodec.hasGIFComment(data) {
+                steps.append("Removed the comments: they can hold a preview of the uncropped picture")
+            }
             if ImageIOCodec.gifHasXMP(source) {
                 steps.append("Removed the XMP metadata: it can hold a preview of the uncropped picture")
             }
@@ -838,7 +841,7 @@ extension ImageIOCodec {
             guard end <= record.count else { break }
             let value = record[at + 5 ..< end]
             if (1 ... 2).contains(record[at + 1]), record[at + 2] <= 135, record[at + 2] != 125,
-               !CropMetadata.holdsPicture(value), Data(value).range(of: Data([0xFF, 0xD8, 0xFF])) == nil
+               !CropMetadata.holdsPictureBytes(Data(value))
             { kept += record[at ..< end] }
             at = end
         }

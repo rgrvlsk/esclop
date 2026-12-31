@@ -273,6 +273,19 @@ import UniformTypeIdentifiers
         #expect(roomy.output == jpeg)
         #expect(roomy.bytesAfter == roomy.bytesBefore)
 
+        // Elsewhere, a copy lands where asked, also over a file that is there.
+        let content = try Data(contentsOf: jpeg)
+        for name in ["new.jpg", "taken.jpg"] {
+            let named = world.file(name)
+            if name == "taken.jpg" { try Data("older".utf8).write(to: named) }
+            var request = world.request(jpeg, location: .path(named.path))
+            request.stripMetadata = false
+            let copied = try await world.engine.fit(jpeg, underBytes: content.count * 2, request: request, progress: { _ in })
+            #expect(copied.output.lastPathComponent == name)
+            #expect(try Data(contentsOf: named) == content, "\(name)")
+        }
+        #expect(try world.backups.entries().contains { try Data(contentsOf: $0.backup) == Data("older".utf8) })
+
         // Impossible targets fail without touching the file.
         let before = Inspect.bytes(jpeg)
         await #expect(throws: EsclopError.self) {

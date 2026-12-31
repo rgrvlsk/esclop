@@ -581,6 +581,55 @@ struct SilentServer {
         uploader.answer()
     }
 
+    /// An upload asked for by the command line or an agent sends the file as it was then, whatever
+    /// takes its place while it waits; one that cannot be copied is not sent.
+    @Test func aWaitingExplicitUploadSendsTheFileAsItWas() async throws {
+        let uploads = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: uploads)
+        let first = Task { await harness.model.run(uploadJob(harness, ["ahead.png"])) }
+        #expect(await eventually { uploader.active == 1 })
+        let job = uploadJob(harness, ["asked.png", "gone.png", "stopped.png"])
+        try FileManager.default.removeItem(at: job.request.sources[1])
+        let asked = job.request.sources[0], before = try Data(contentsOf: asked)
+        var only = job
+        only.request.sources = [asked, job.request.sources[1]]
+        var other = job
+        other.request.sources = [job.request.sources[2]]
+        let waiting = Task { [only] in await harness.model.run(only) }
+        let stopped = Task { [other] in await harness.model.run(other) }
+        #expect(await eventually { !copies(named: "asked.png").isEmpty && !copies(named: "stopped.png").isEmpty })
+        #expect(await queued(3, at: uploads))
+        try Data("the original, with its place".utf8).write(to: asked)
+        stopped.cancel()
+        uploader.answer()
+        _ = await (first.value, stopped.value)
+        let report = await waiting.value
+        #expect(uploader.sent["asked.png"] == before)
+        #expect(report.results.first?.link?.lastPathComponent == "asked.png" && report.results.first?.source == asked)
+        #expect(report.failures.map(\.source.lastPathComponent) == ["gone.png"])
+        #expect(!uploader.started.contains("gone.png") && !uploader.started.contains("stopped.png"))
+        for name in ["ahead.png", "asked.png", "stopped.png"] { #expect(copies(named: name).isEmpty, "\(name)") }
+    }
+
+    /// A workflow that left the file as it was made nothing to send: the original stays here.
+    @Test func aWorkflowThatDidNothingUploadsNothing() async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
+        for (name, steps) in [("Rejects", "if(regex: \"^never$\") -> optimise"), ("Only a filter", "if(regex: \"png\")")] {
+            try harness.model.service.context.pipelines.save(PipelineParser.parse(steps, name: name))
+            var job = harness.job(harness.temp.png("\(name).png"), origin: .dropZone)
+            job.operation = .pipeline(name)
+            #expect(await harness.model.run(job).results.count == 1, "\(name)")
+        }
+        var job = harness.job(harness.temp.png("made.png"), origin: .dropZone)
+        try harness.model.service.context.pipelines.save(PipelineParser.parse("optimise", name: "Works"))
+        job.operation = .pipeline("Works")
+        await harness.model.run(job)
+        #expect(await eventually { uploader.started.contains("made.png") })
+        #expect(uploader.started == ["made.png"])
+    }
+
     func copies(named name: String) -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: UploadCopy.folder, includingPropertiesForKeys: nil)) ?? [])
             .map { $0.appendingPathComponent(name) }.filter { FileManager.default.fileExists(atPath: $0.path) }

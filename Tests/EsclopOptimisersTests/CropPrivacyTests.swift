@@ -328,6 +328,8 @@ struct HostileFile {
         var extensions = Data([0x21, 0xFF, 0x0B]) + Data("XMP DataXMP".utf8) + file.xmp("xmp") + Data([1])
         extensions += Data((0 ... 255).reversed().map { UInt8($0) }) + Data([0])
         extensions += Data([0x21, 0xFF, 0x0B]) + Data("OWNPREVW1.0".utf8) + blocks(file.picture("application").data)
+        extensions += Data([0x21, 0xFE]) + blocks(file.picture("comment").data)
+        extensions += Data([0x21, 0xFE]) + blocks(Data(file.picture("comment-base64").base64.utf8))
         let table = file.data[10] & 0x80 == 0 ? 0 : 3 << (Int(file.data[10] & 7) + 1)
         file.data.insert(contentsOf: extensions, at: 13 + table)
         file.data += file.picture("after-the-end").data
@@ -461,6 +463,27 @@ struct HostileFile {
                     }
                 }
             }
+        }
+    }
+
+    /// How each kind of picture starts, as text and as bytes. The engine's test has the same list.
+    @Test func aPictureOfAnyKindIsKnownByItsStart() {
+        let starts: [(String, [UInt8])] = [
+            ("JPEG", [0xFF, 0xD8, 0xFF, 0xE0, 0, 16]), ("PNG", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+            ("GIF87a", Array("GIF87a".utf8) + [48, 0]), ("GIF89a", Array("GIF89a".utf8) + [48, 0]),
+            ("WebP", Array("RIFF".utf8) + [9, 8, 7, 0] + Array("WEBPVP8 ".utf8)), ("HEIC", [0, 0, 0, 24] + Array("ftypheic".utf8)),
+            ("AVIF", [0, 0, 0, 32] + Array("ftypavif".utf8)), ("TIFF", [0x49, 0x49, 0x2A, 0, 8, 0, 0, 0]), ("TIFF, big-endian", [0x4D, 0x4D, 0, 0x2A, 0, 0, 0, 8]),
+        ]
+        for (name, bytes) in starts {
+            let base64 = Data(bytes + [0, 0, 0, 0]).base64EncodedString()
+            let hex = bytes.map { String(format: "%02x", $0) }.joined()
+            for text in [base64, base64.replacingOccurrences(of: "/", with: "_"), hex, hex.uppercased()] {
+                #expect(CropMetadata.holdsPicture("A note: \(text)".utf8), "\(name): \(text)")
+            }
+            #expect(CropMetadata.holdsPictureBytes(Data("A note: ".utf8) + bytes), "\(name)")
+        }
+        for text in ["Harbour wall at dusk, 2026-01-02 03:04", "GIF, RIFF and TIFF", "Barcelona 41.38, 2.17"] {
+            #expect(!CropMetadata.holdsPictureBytes(Data(text.utf8)), "\(text)")
         }
     }
 
