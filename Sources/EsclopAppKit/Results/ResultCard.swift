@@ -100,6 +100,7 @@ public final class ResultCard: Identifiable {
     /// The target the last upload went to, for "Upload again".
     var uploadTarget: String?
     var uploadTask: Task<Void, Never>?
+    @ObservationIgnored var uploadTurn: UUID?
     /// Runs the job again after an error.
     var retry: (() -> Void)?
     /// A notice's one action and what it runs: a watched folder's "Optimise Them Anyway", a

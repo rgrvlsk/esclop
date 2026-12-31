@@ -385,7 +385,7 @@ public final class AppModel {
         row.runAgain = { [weak self, weak row, weak batch] change in
             guard let self, let row, let batch, row.isFinished else { return }
             row.state = .waiting
-            row.upload = nil
+            self.forgetUpload(of: row)
             row.restoreError = nil
             row.editInTrash = false
             var again = single
@@ -557,6 +557,9 @@ public final class AppModel {
         // Taken for every outcome: a stale entry must never settle a later file at that path.
         let dropOriginal = dropCopies.removeValue(forKey: source.standardizedFileURL.path)
         let read = FileVersion(source)
+        var job = job
+        // The copy as it was made for this drop: someone may have saved under its name since.
+        if let dropOriginal { job.request.sourceVersion = dropOriginal.version }
         var madeNothing = false
         if Task.isCancelled {
             outcome = .failure(.cancelled)
@@ -628,7 +631,7 @@ public final class AppModel {
                 }
             }
             onResult?(result)
-        case let .failure(error) where watched && error == .changedMeanwhile:
+        case let .failure(error) where watched && error == .changedMeanwhile && partial == nil && FileVersion(source) != read:
             // The folder's next look at the file shows it, not this one.
             card?.cancelWork = nil
             if let card { dismiss(card) }
@@ -797,6 +800,7 @@ public final class AppModel {
     /// A card runs again in place: back to working with its new choice.
     private func restart(_ card: ResultCard, context: CardContext?) {
         card.phase = .working(fraction: 0)
+        forgetUpload(of: card)
         // A copy saved from the last result is not this one: Save is offered again.
         card.savedCopy = nil
         if let context {

@@ -660,6 +660,54 @@ struct SilentServer {
         #expect(uploader.started.isEmpty)
     }
 
+    /// The working copy of an ⌥-drop that waits for its turn is the one made for it, or none.
+    @Test func aQueuedDropsCopyIsNotSomeoneElsesFile() async throws {
+        let gate = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: gate, uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let input = harness.temp.png("source.png"), copy = harness.temp.url.appendingPathComponent("source-optimised.png")
+        let theirs = try Data(contentsOf: input) + Data("theirs".utf8)
+        try harness.model.service.context.pipelines.save(PipelineParser.parse("upload(to: \"Fake\")", name: "Send"))
+        await gate.acquire()
+        harness.model.runPresetZone("Send", on: [input], keepOriginals: true)
+        try #require(await queued(1, at: gate))
+        try theirs.write(to: copy, options: .atomic)
+        await gate.release()
+        #expect(await eventually { harness.model.cards.first?.isWorking == false })
+        #expect(uploader.started.isEmpty)
+        #expect(try Data(contentsOf: copy) == theirs)
+    }
+
+    /// A result changed from its card while it uploads: the link is of the new one, never the old.
+    @Test func aCardShowsNoLinkOfItsEarlierFile() async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
+        let file = harness.temp.file("full.png")
+        await harness.model.run(harness.job(file, origin: .dropZone))
+        let card = try #require(harness.model.cards.first)
+        try #require(await eventually { uploader.active == 1 })
+        let earlier = uploader.sent["full.png"]
+        harness.afterwards.edit { try? Data("another size".utf8).write(to: $0) }
+        harness.model.downscale(card, to: 0.5)
+        #expect(await eventually { harness.requests.requests.count == 2 && !card.isWorking })
+        #expect(card.link == nil)
+        uploader.answer()
+        // The second was changed before its upload, so nothing of it goes, nor the first one's link.
+        #expect(await eventually { if case .failed = card.upload { true } else { false } })
+        #expect(uploader.started.count == 1)
+
+        harness.model.upload(card)
+        #expect(await eventually { card.link != nil })
+        #expect(try uploader.sent["full.png"] == Data(contentsOf: file) && uploader.sent["full.png"] != earlier)
+        // Nor does the link stay while the file is made again.
+        uploader.hold()
+        harness.model.downscale(card, to: 0.25)
+        #expect(await eventually { harness.requests.requests.count == 3 && !card.isWorking })
+        #expect(card.link == nil)
+        uploader.answer()
+        #expect(await eventually { card.link != nil })
+    }
+
     /// An upload asked for by the command line or an agent sends the file as it was then, whatever
     /// takes its place while it waits; one that cannot be copied is not sent.
     @Test func aWaitingExplicitUploadSendsTheFileAsItWas() async throws {

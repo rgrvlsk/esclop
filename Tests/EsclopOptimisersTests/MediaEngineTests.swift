@@ -314,6 +314,20 @@ import UniformTypeIdentifiers
         #expect(PDFDocument(url: result.output) != nil)
     }
 
+    @Test func aCancelledPageExportLeavesNoPages() async throws {
+        let world = try await TestWorld()
+        defer { Task { await world.finish() } }
+        let pdf = world.file("doc.pdf"), folder = world.file("pages"), engine = world.engine
+        try Fixture.pdf(pdf, pages: 2)
+        let export = Task {
+            while !Task.isCancelled { await Task.yield() }
+            _ = try await engine.extractPDFPages(pdf, format: .png, dpi: 72, to: folder)
+        }
+        export.cancel()
+        await #expect(throws: CancellationError.self) { try await export.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
     /// The pipelines' page export (`extractPDFPages`, which `esclop pdf pages` also uses)
     /// optimises every page it writes: it used to leave them as rendered.
     @Test func exportedPagesAreOptimised() async throws {

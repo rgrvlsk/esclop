@@ -466,6 +466,20 @@ import UniformTypeIdentifiers
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
     }
 
+    /// An export that fails takes back its folder, unless someone put a file in it.
+    @Test(arguments: [true, false]) func aFailedExportDeletesNothingElse(shared: Bool) async throws {
+        let harness = Harness()
+        let pdf = harness.temp.file("doc.pdf")
+        let card = ResultCard(jobID: UUID(), source: pdf, origin: .app, bytesBefore: 1000, phase: .unchanged(bytes: 1000))
+        harness.model.exportPages(card)
+        let folder = harness.temp.url.appendingPathComponent("doc pages", isDirectory: true)
+        let mine = folder.appendingPathComponent("keep.txt")
+        if shared { try Data("mine".utf8).write(to: mine) }
+        #expect(await eventually { !harness.model.cards.contains { $0.isWorking } })
+        #expect(FileManager.default.fileExists(atPath: folder.path) == shared)
+        #expect(FileManager.default.fileExists(atPath: mine.path) == shared)
+    }
+
     /// A typed size is kept for next time: five at most, newest first, in one setting.
     @Test func typedSizesAreSavedNewestFirst() {
         let harness = Harness()

@@ -45,6 +45,8 @@ public final class BatchRow: Identifiable {
     public var editInTrash = false
     /// An automatic upload of the row's result (`uploadAutomatically`).
     public var upload: ResultCard.UploadState?
+    @ObservationIgnored var uploadTask: Task<Void, Never>?
+    @ObservationIgnored var uploadTurn: UUID?
     /// Runs the file again from its original, as it last ran with the change made to its job (a
     /// choice, a crop, a scale): Try again, and the selection's re-runs (`AppModel.rerun`).
     var runAgain: (((inout OptimisationJob) -> Void) -> Void)?

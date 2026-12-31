@@ -234,6 +234,8 @@ import UniformTypeIdentifiers
         let calls = OSAllocatedUnfairLock(initialState: Calls())
         let apps: [String: URL]
         let installedIDs: Set<String>
+        /// What someone does while the apps are looked up.
+        nonisolated(unsafe) var meanwhile: (() -> Void)?
 
         init(apps: [String: URL] = [:], installed: Set<String> = []) {
             self.apps = apps
@@ -244,7 +246,8 @@ import UniformTypeIdentifiers
         func copy(imageData: Data, type: UTType) async { calls.withLock { $0.images.append(type) } }
         func app(named name: String, toOpen file: URL) async -> URL? { apps[name] }
         func installed(_ bundleIDs: [String]) async -> [URL] {
-            bundleIDs.filter(installedIDs.contains).map { URL(fileURLWithPath: "/Applications/\($0).app") }
+            meanwhile?()
+            return bundleIDs.filter(installedIDs.contains).map { URL(fileURLWithPath: "/Applications/\($0).app") }
         }
         func open(_ file: URL, with app: URL) async throws { calls.withLock { $0.opened.append((file, app)) } }
         func presentFork(_ file: URL) async { calls.withLock { $0.forks.append(file) } }
@@ -296,6 +299,20 @@ import UniformTypeIdentifiers
         // Every shelf app the language names has bundle ids, and the Share tab offers them.
         #expect(Set(AppPipelineHost.shelves.map(\.name)) == Set(EsclopPipelines.shelfApps))
         #expect(AppModel.shelfApps.contains("com.Ebullioscopic.Atoll"))
+    }
+
+    /// An upload app gets the file as the workflow left it, for as long as it needs; a shelf keeps
+    /// the file itself, so another version of it is not handed over.
+    @Test func anotherAppGetsOnlyTheWorkflowsFile() async throws {
+        let file = temp.png("result.png"), result = try Data(contentsOf: file)
+        let desktop = FakeDesktop(installed: ["net.mkswap.Dropshare5", "me.damir.dropover-mac"])
+        desktop.meanwhile = { try? Data("the original, with its place".utf8).write(to: file, options: .atomic) }
+        #expect(try await perform(.upload(app: "dropshare"), on: desktop, file: file) == .handled(nil))
+        let given = try #require(desktop.calls.withLock { $0.opened.first?.0 })
+        #expect(try Data(contentsOf: given) == result && given.lastPathComponent == "result.png")
+        try FileManager.default.removeItem(at: given.deletingLastPathComponent())
+        await #expect(throws: EsclopError.changedMeanwhile) { try await perform(.shelve(app: "dropover"), on: desktop, file: file) }
+        #expect(desktop.calls.withLock { $0.opened.count } == 1)
     }
 
     /// Dropshare from Setapp: either of its bundle ids, or the app found by its name, as Clop does.

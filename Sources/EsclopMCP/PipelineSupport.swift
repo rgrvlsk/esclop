@@ -188,6 +188,7 @@ public struct StorePipelineRunner: PipelineRunning {
             quality: request.quality, temporaryDirectory: temporaryDirectory
         )
         options.protectedOriginals = request.protectedOriginals
+        options.sourceVersion = request.sourceVersion
         options.backups = backups
         let requestID = request.id
         let report = await PipelineRunner(engine: engine, host: host).run(resolved, on: [source], options: options) { step in
@@ -197,11 +198,7 @@ public struct StorePipelineRunner: PipelineRunning {
         let log = file.log.map { entry in
             "\(entry.step): \(entry.outcome.rawValue)\(entry.message.map { " (\($0))" } ?? "")"
         }
-        // Whether any step other than a filter did something (an engine step, a file operation, a
-        // script).
-        let untouched = !file.log.contains { entry in
-            entry.outcome == .done && (try? PipelineParser.parseSteps(entry.step))?.first?.isFilter != true
-        }
+        let untouched = !file.didSomething
         func result(_ prefix: [String] = []) -> OptimisationResult {
             let last = file.results.last
             var result = OptimisationResult(

@@ -204,21 +204,27 @@ extension AppModel {
 
     /// A PDF's pages as optimised images in a new folder beside it, named as `esclop pdf pages`
     /// names it ("Dossier pages", else "Dossier pages 2"), on a card of its own that stands for
-    /// the folder. The folder holds only this export, so the card's Trash, and Stop or a failure
-    /// (which remove it), never touch anything else.
+    /// the folder. The folder is new, made for this export, and Stop or a failure removes the
+    /// pages and then the folder when nothing else is in it.
     func exportPages(_ card: ResultCard) {
         let pdf = card.shownFile
-        let folder = OutputLocation.unique(pdf.deletingLastPathComponent()
-            .appendingPathComponent(pdf.deletingPathExtension().lastPathComponent + " pages", isDirectory: true))
+        let folder: URL
+        do {
+            folder = try Self.newFolder(beside: pdf, named: pdf.deletingPathExtension().lastPathComponent + " pages")
+        } catch {
+            return failed(Strings.format("Could not save the pages of %@", pdf.lastPathComponent), error)
+        }
         let pagesCard = ResultCard(jobID: UUID(), source: pdf, origin: .app, bytesBefore: Self.size(of: pdf))
         pagesCard.displayName = folder.lastPathComponent
         add(pagesCard)
         let engine = EsclopEngine(settings: settings)
         let started = now()
         let task = Task { [weak self, weak pagesCard] in
+            var made: [MadeFile] = []
             do {
-                let pages = try await engine.extractPDFPages(pdf, format: nil, to: folder).map(\.url)
+                made = try await engine.extractPDFPages(pdf, format: nil, to: folder)
                 try Task.checkCancellation()
+                let pages = made.map(\.url)
                 guard let self, let pagesCard else { return }
                 noteWritten(pages + [folder])
                 pagesCard.pages = pages.count
@@ -232,13 +238,30 @@ extension AppModel {
                     ? Strings.format("Saved 1 page in %@", folder.lastPathComponent)
                     : Strings.format("Saved %d pages in %@", pages.count, folder.lastPathComponent))
             } catch {
-                try? FileManager.default.removeItem(at: folder)
+                // Only what the export made. Someone may have put a file in the folder meanwhile: then
+                // the folder stays too, as `rmdir` takes only an empty one.
+                for page in made { page.withdraw() }
+                rmdir(folder.path)
                 guard let self else { return }
                 if let pagesCard { dismiss(pagesCard) }
                 if !Task.isCancelled { failed(Strings.format("Could not save the pages of %@", pdf.lastPathComponent), error) }
             }
         }
         pagesCard.cancelWork = { task.cancel() }
+    }
+
+    /// A folder that was not there before: one that exists, or appears meanwhile, is never taken.
+    static func newFolder(beside file: URL, named name: String) throws -> URL {
+        for _ in 0 ..< 100 {
+            let folder = OutputLocation.unique(file.deletingLastPathComponent().appendingPathComponent(name, isDirectory: true))
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                return folder
+            } catch CocoaError.fileWriteFileExists {
+                continue
+            }
+        }
+        throw CocoaError(.fileWriteFileExists)
     }
 
     /// An audio file's cover art, saved beside it and optimised as a result of its own. It comes

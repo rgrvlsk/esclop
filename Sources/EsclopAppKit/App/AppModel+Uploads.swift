@@ -28,7 +28,7 @@ extension AppModel {
             if case let .success(copy) = copy { copy.remove() }
             return
         }
-        card.uploadTask?.cancel()
+        forgetUpload(of: card)
         card.uploadTarget = target
         // Stays on screen while it goes.
         card.machine.refreshed(at: now(), hideAfter: nil)
@@ -38,6 +38,15 @@ extension AppModel {
             self.settle(card)
         }
         afterChange(card)
+    }
+
+    /// The file is about to be another one: an upload under way is of the old one, so it stops, and
+    /// neither its outcome nor a link the card already has shows beside the new one.
+    func forgetUpload(of view: any ShowsUpload) {
+        view.uploadTask?.cancel()
+        view.uploadTask = nil
+        view.uploadTurn = nil
+        view.upload = nil
     }
 
     /// Uploads `file` at a turn of the upload gate, with its progress and outcome on `view` (a card,
@@ -51,10 +60,12 @@ extension AppModel {
         copy: Result<UploadCopy, EsclopError>? = nil, finished: @escaping @MainActor () -> Void = {}
     ) -> Task<Void, Never> {
         let uploader = uploader, gate = uploadGate
+        let turn = UUID()
+        view?.uploadTurn = turn
         view?.upload = .uploading(fraction: 0)
         if let batch, let since, batch.linksSince == nil { batch.linksSince = since }
         let asked = FileVersion(file)
-        return Task { [weak self] in
+        let task = Task { [weak self] in
             let sent: Result<UploadCopy, EsclopError> = if let copy { copy } else { await UploadCopy.make(of: file, version: asked) }
             await gate.acquire()
             let outcome: Result<URL, EsclopError>
@@ -62,7 +73,7 @@ extension AppModel {
                 try Task.checkCancellation()
                 let link = try await uploader.upload(sent.get().file, of: sent.get().original, to: target) { fraction in
                     Task { @MainActor in
-                        guard let view, case let .uploading(current) = view.upload, fraction > current else { return }
+                        guard let view, view.uploadTurn == turn, case let .uploading(current) = view.upload, fraction > current else { return }
                         view.upload = .uploading(fraction: fraction)
                     }
                 }
@@ -73,6 +84,12 @@ extension AppModel {
             if case let .success(copy) = sent { copy.remove() }
             await gate.release()
             guard let self else { return }
+            // The view shows another file by now, or the upload of one.
+            @MainActor func isStale() -> Bool { view.map { $0.uploadTurn != turn } ?? false }
+            guard !isStale() else {
+                if let batch { self.copyLinks(of: batch) }
+                return
+            }
             switch outcome {
             case let .success(link):
                 if batch != nil {
@@ -81,6 +98,7 @@ extension AppModel {
                 } else {
                     // On the clipboard before the card says so; "link ready" when it stayed off.
                     let copied = await self.copyToClipboard(links: [link], since: since)
+                    guard !isStale() else { return }
                     view?.upload = .uploaded(link, copied: copied)
                     self.announce(copied
                         ? Strings.format("%@ uploaded, the link is on the clipboard", file.lastPathComponent)
@@ -102,6 +120,8 @@ extension AppModel {
             if let batch { self.copyLinks(of: batch) }
             finished()
         }
+        view?.uploadTask = task
+        return task
     }
 
     /// Copy Link: the link on the clipboard as L'Esclop's own, whatever it holds (the person asked).
@@ -169,6 +189,8 @@ extension AppModel {
 /// Restore, with the place and camera the result left out.
 struct UploadCopy: Sendable {
     static var folder: URL { Paths.temporary.appendingPathComponent("uploads", isDirectory: true) }
+    /// Copies given to another app, which may still read them after L'Esclop quits.
+    static var handedOver: URL { Paths.temporary.appendingPathComponent("handed-over", isDirectory: true) }
 
     /// In a folder of its own, under the file's name.
     let file: URL
@@ -179,7 +201,7 @@ struct UploadCopy: Sendable {
     /// space. Clone inside that volume if large videos on external disks make uploads wait.
     /// `version` is what the file held when the upload was asked for: another one is not
     /// sent, nor any where there was none (nil).
-    static func make(of file: URL, version: FileVersion?) async -> Result<UploadCopy, EsclopError> {
+    static func make(of file: URL, version: FileVersion?, in folder: URL = folder) async -> Result<UploadCopy, EsclopError> {
         let copy = UploadCopy(file: folder.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent(file.lastPathComponent), original: file)
         do {
             guard let version, FileManager.default.fileExists(atPath: file.path) else { throw EsclopError.fileNotFound(file.path) }
@@ -203,4 +225,7 @@ struct UploadCopy: Sendable {
 /// Where an upload shows its progress and outcome: a floating result or a batch window row.
 @MainActor protocol ShowsUpload: AnyObject, Sendable {
     var upload: ResultCard.UploadState? { get set }
+    var uploadTask: Task<Void, Never>? { get set }
+    /// Which upload `upload` is about: an older one no longer changes it.
+    var uploadTurn: UUID? { get set }
 }

@@ -105,18 +105,21 @@ package struct Occupant: Sendable {
     }
 }
 
-/// A pipeline's input file. Any step may write to its path; none may replace a version that the
-/// run neither read nor wrote. The runner and the engine share one, which the engine updates as it
+/// A pipeline's input file, and the files the run made. Any step may write to their paths; none may
+/// replace a version there that the run neither read nor wrote. The runner and the engine share one, which the engine updates as it
 /// writes: a look at the path afterwards could take someone else's version for the run's own.
 package final class PipelineInput: @unchecked Sendable, Codable {
     package let url: URL
     private let lock = NSLock()
     private var version: FileVersion?
     private var lastPlaced: FileVersion?
+    /// The other files the run made, each as it left it.
+    private var made: [(url: URL, version: FileVersion)] = []
 
-    package init(_ url: URL) {
+    /// `version`: the one the run is for, when whoever asked has seen it; else the one there now.
+    package init(_ url: URL, version: FileVersion? = nil) {
         self.url = url.standardizedFileURL
-        version = FileVersion(url)
+        self.version = version ?? FileVersion(url)
     }
 
     package convenience init(from decoder: any Decoder) throws {
@@ -146,18 +149,27 @@ package final class PipelineInput: @unchecked Sendable, Codable {
     /// Restore may replace. Never what was found there after a script: that can be someone's edit.
     package var placed: FileVersion? { lock.withLock { lastPlaced } }
 
-    /// The only version a step may replace or delete at `destination`; nil for any other file.
+    /// The only version a step may replace or delete at `destination`, the input or a file the run
+    /// made; nil for any other file.
     package func known(at destination: URL) -> FileVersion? {
-        isAt(destination) ? lock.withLock { version } : nil
+        if let mine = lock.withLock({ made }).last(where: { isSameName($0.url, destination) }) { return mine.version }
+        return isAt(destination) ? lock.withLock { version } : nil
     }
 
     /// The run put `placed` at `destination`.
     package func wrote(_ placed: FileVersion?, at destination: URL) {
-        guard let placed, isAt(destination) else { return }
+        guard let placed else { return }
+        guard isAt(destination) else { return keep(placed, at: destination) }
         lock.withLock {
             version = placed
             lastPlaced = placed
         }
+    }
+
+    /// `version` at `destination`, not the input, counts as the run's from now on.
+    package func keep(_ version: FileVersion, at destination: URL) {
+        let others = lock.withLock { made }.filter { !isSameName($0.url, destination) }
+        lock.withLock { made = others + [(destination, version)] }
     }
 
     /// After a script or a Shortcut, which may write the input: takes what is there as the run's
@@ -287,6 +299,9 @@ public struct MadeFile: Sendable {
         self.url = url
         self.version = version
     }
+
+    /// Takes the file back, unless another one is there by now.
+    package func withdraw() { Occupant.withdraw(version, at: url) }
 }
 
 /// Files that only count as a set, such as a PDF's pages: all of them land, or none.
@@ -318,7 +333,7 @@ public enum StagedFiles {
                 published.append(MadeFile(url: target, version: version))
             }
         } catch {
-            for file in published { Occupant.withdraw(file.version, at: file.url) }
+            for file in published { file.withdraw() }
             throw error
         }
         return published

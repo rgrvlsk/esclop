@@ -266,6 +266,22 @@ func eachStepWorksOnWhatTheLastOneLeft(next: String, inPlace: Bool) async throws
     #expect(report.files[0].finalVersion != FileVersion(file))
 }
 
+/// A step that writes again where the run wrote before replaces only what the run left there.
+@Test(arguments: ["copy(to: \"export.png\")", "fork(location: \"export.png\")", "copy(to: \"export.png\") -> optimise"], ["copy(to: \"export.png\")", "delete(path: \"export.png\")"])
+func aFileTheRunMadeIsReplacedOnlyAsItLeftIt(first: String, last: String) async throws {
+    for edited in [true, false] {
+        let tmp = try TempDir()
+        let png = try tmp.file("cat.png"), export = tmp.url.appendingPathComponent("export.png")
+        let theirs = Data(repeating: 0x62, count: 700)
+        let steps = try PipelineParser.parseSteps("\(first) -> copy(to: \"temp.png\") -> \(last)")
+        let report = await runner(Recorder()).run(steps: steps, on: [png], options: options(tmp)) { progress in
+            if edited, progress.stepIndex == steps.count - 1, progress.stepFraction == 0 { try? theirs.write(to: export, options: .atomic) }
+        }
+        #expect(report.files[0].cause == (edited ? .otherFileChanged : nil), "\(report.files[0].log)")
+        if edited { #expect(try Data(contentsOf: export) == theirs) }
+    }
+}
+
 /// A link to the original in the place of a file the run made is the original put back too.
 @Test(arguments: [true, false])
 func aLinkToTheInputIsNotTheRunsFile(hard: Bool) async throws {

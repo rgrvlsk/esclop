@@ -29,6 +29,9 @@ public struct PipelineRunOptions: Sendable {
     public var trialFolder: URL?
     package var protectedOriginals: ProtectedOriginals?
     package var backups: BackupStore?
+    /// The version of the file the run is for, when whoever asks has seen one. nil: the one there
+    /// when the run starts. For a run of a single file.
+    package var sourceVersion: FileVersion?
     /// For a host step: the version of its file the run knows.
     package var fileVersion: FileVersion?
 
@@ -118,8 +121,12 @@ public struct PipelineFileReport: Codable, Sendable {
     public var error: String?
     /// The error that stopped the file, when it failed: `error` keeps its text.
     public var cause: EsclopError?
+    /// A step other than a filter did something: made, moved or sent a file, or ran a script. Then
+    /// the run is not to be repeated by itself, whatever stopped it: a second one would write over
+    /// what the first left.
+    package var didSomething = false
 
-    /// Without `finalVersion`, which is for the process that ran it.
+    /// Without `finalVersion` and `didSomething`, which are for the process that ran it.
     private enum CodingKeys: String, CodingKey {
         case source, kind, status, finalFile, extraOutputs, results, originalBackup, log, error, cause
     }
@@ -214,7 +221,7 @@ struct FileRun {
         self.pipeline = pipeline
         self.source = source.standardizedFileURL
         inputIdentity = FileIdentity(self.source)
-        input = PipelineInput(self.source)
+        input = PipelineInput(self.source, version: options.sourceVersion)
         currentVersion = input.current
         self.index = index
         self.count = count
@@ -280,6 +287,7 @@ struct FileRun {
                 // A missing file is each step's to report. What a deletion takes is checked there.
                 if !step.isFilter, !step.isDelete, FileVersion(current) != nil { try currentVersion?.checkStillThere(current) }
                 let (outcome, message) = try await perform(step, at: i, of: steps, kind: currentKind, report: stepReport)
+                if outcome == .done, !step.isFilter { self.report.didSomething = true }
                 log(outcome, message)
             } catch let error as EsclopError where error.isUnchanged {
                 log(.unchanged, error.description)
@@ -370,6 +378,8 @@ struct FileRun {
             let made = try await ops.extractPages(current, format: format, scale: quality.scale, into: dir, request: request, progress: engineProgress)
             guard !made.isEmpty else { throw EsclopError.other("No pages were exported from \(current.lastPathComponent)") }
             self.report.extraOutputs += made.map(\.url)
+            self.report.didSomething = true
+            for page in made { input.wrote(page.version, at: page.url) }
             try currentVersion?.checkStillThere(current)
             if made.count == 1 {
                 current = made[0].url
@@ -503,6 +513,7 @@ struct FileRun {
     mutating func acceptWhatIsThere() {
         if input.acceptCurrent() { inputMayBeForeign = true }
         currentVersion = FileVersion(current)
+        if let currentVersion, !input.isAt(current) { input.keep(currentVersion, at: current) }
     }
 
     func require(_ ops: (any PipelineMediaOperations)?, _ step: String) throws -> any PipelineMediaOperations {
@@ -646,6 +657,7 @@ struct FileRun {
             if isOriginal || (isForeign && exists) { backup = try options.backups?.backUp(source) }
             try read?.checkStillThere(current)
             placed = try there.replace(with: staging)
+            report.didSomething = true
             input.wrote(placed, at: dest)
             // Only now, with the version: a backup that names an output and no version is judged by
             // size and date, as those of earlier versions are.

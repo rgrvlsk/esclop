@@ -638,6 +638,29 @@ final class Flag: @unchecked Sendable {
         }
     }
 
+    /// Nor does a change of the watched file once the workflow made or moved something: the second
+    /// run would put the new file over that, here the only original left.
+    @Test(arguments: ["fork(location: \"OUT/kept.png\") -> optimise", "move(to: \"OUT/kept.png\") -> copy(to: \"OUT/work.png\") -> optimise -> copy(to: \"IN/shot.png\")"])
+    func aWorkflowThatMadeSomethingDoesNotRunAgain(steps: String) async throws {
+        let out = TempDir(), inbox = TempDir()
+        let kept = out.url.appendingPathComponent("kept.png"), source = inbox.png("shot.png")
+        let original = try Data(contentsOf: source), next = Data(repeating: 0x44, count: 131_072)
+        let parsed = try PipelineParser.parseSteps(steps.replacingOccurrences(of: "OUT", with: out.url.path).replacingOccurrences(of: "IN", with: inbox.url.path))
+        let rig = try Rig(pipelines: [Pipeline(name: "Keep", triggers: [.folder(inbox.url.path)], sections: [PipelineSection(kind: .image, steps: parsed)])], events: false)
+        defer { rig.folders.stop() }
+        rig.folders.settle = { _, _ in .steady }
+        rig.harness.meanwhile.edit { _ in try? next.write(to: source, options: .atomic) }
+        rig.folders.received([source])
+        #expect(await eventually { !rig.harness.requests.requests.isEmpty && rig.folders.inFlight.isEmpty })
+        #expect(rig.harness.requests.requests.count == 1)
+        #expect(try Data(contentsOf: kept) == original)
+        #expect(try Data(contentsOf: source) == next)
+        guard case .failed = rig.harness.model.cards.first?.phase else {
+            Issue.record("the file is not tried again by itself, so the result says what happened")
+            return
+        }
+    }
+
     /// A file edited while its job runs gets one more pass, which waits until it is still, and the
     /// first run shows nothing: the early screenshot, an ordinary file, and one in a batch.
     @Test func aFileEditedDuringItsJobRunsAgainOnce() async throws {

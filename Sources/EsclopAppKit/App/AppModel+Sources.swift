@@ -491,9 +491,9 @@ extension AppModel {
                     // A watched folder must not take the copy for a new file to optimise.
                     let copy = try OutputPlanner.destination(for: file, location: .sameFolder, suffix: "optimised")
                     noteWritten([copy])
-                    try await Self.copy(file, to: copy)
+                    let version = try await Self.copy(file, to: copy)
                     noteWritten([copy])
-                    dropCopies[copy.standardizedFileURL.path] = (file, FileVersion(copy))
+                    dropCopies[copy.standardizedFileURL.path] = (file, version)
                     sources.append(copy)
                 } catch {
                     notice(Strings.format("Could not copy %@", file.lastPathComponent), CardPresentation.message(for: error))
@@ -525,8 +525,16 @@ extension AppModel {
 
     /// Copies off the main thread. The copy beside the original is "photo-optimised.jpg",
     /// the default same-folder name, whatever `sameFolderNameTemplate` says.
-    nonisolated static func copy(_ file: URL, to copy: URL) async throws {
-        try FileManager.default.copyItem(at: file, to: copy)
+    /// Returns the version put there.
+    nonisolated static func copy(_ file: URL, to copy: URL) async throws -> FileVersion? {
+        let staging = copy.deletingLastPathComponent().appendingPathComponent(".\(copy.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        do {
+            try FileManager.default.copyItem(at: file, to: staging)
+            return try Occupant(copy).replace(with: staging)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
+        }
     }
 
     /// The saved pipelines with this trigger, by name: read once per copy or drop.

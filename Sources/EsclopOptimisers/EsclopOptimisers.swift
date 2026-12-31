@@ -153,8 +153,11 @@ public struct EsclopEngine: OptimisationEngine {
     public func extractPDFPages(_ source: URL, pages: [Int]? = nil, format: OutputFormat?, dpi: Double = 144, to folder: URL) async throws -> [MadeFile] {
         var written = try PDFEngine(env: env).extractPages(source, pages: pages, format: format, dpi: dpi, to: folder)
         for index in written.indices {
-            // A cancelled export stops here; the pages written so far stay (the app removes its folder).
-            try Task.checkCancellation()
+            // A cancelled export leaves no pages, as one that fails.
+            if Task.isCancelled {
+                for page in written { page.withdraw() }
+                throw CancellationError()
+            }
             written[index] = await optimiseNewImage(written[index])
         }
         return written
