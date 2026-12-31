@@ -216,6 +216,9 @@ public struct OptimisationRequest: Codable, Identifiable, Sendable {
     /// The same for each of `sources`, by path, as they were when the person or agent asked: a job
     /// can wait for its turn, or for the app to start.
     package var askedVersions: [String: FileVersion]?
+    /// Its results are never uploaded on their own: nobody can tell that the source is still the
+    /// file the person means.
+    package var staysHere: Bool?
 
     /// The request for one of its sources, held to the version it was asked for.
     package func asked(for source: URL) -> OptimisationRequest {
@@ -290,6 +293,9 @@ public struct OptimisationResult: Codable, Identifiable, Sendable {
     /// The version put at `output`: the one an upload of this result sends, and the only one
     /// Restore replaces. Not in the log or on the wire: it is for the process that made it.
     package var placed: FileVersion?
+    /// The version of `source` it was made from, when the original stayed where it was and so has no
+    /// backup. In the log (`ResultsLog`), not on the wire; nil in lines written before 0.2.4.
+    package var madeFrom: FileVersion?
 
     private enum CodingKeys: String, CodingKey {
         case id, source, output, backup, kind, bytesBefore, bytesAfter, width, height, duration, startedAt, finishedAt

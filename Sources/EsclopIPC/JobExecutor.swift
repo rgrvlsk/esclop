@@ -121,6 +121,18 @@ public struct JobExecutor: Sendable {
         let request = job.request
         // Not what was asked for: refused before any work.
         if copy == nil { try request.sourceVersion?.checkStillThere(source) }
+        // Read before the work: a save during it makes this another version than the one there after.
+        let read = request.sourceVersion ?? FileVersion(source)
+        var result = try await perform(source, job: job, sending: copy, progress: progress)
+        if result.backup == nil, !isSameName(result.output, source) { result.madeFrom = read }
+        return result
+    }
+
+    private func perform(
+        _ source: URL, job: OptimisationJob, sending copy: URL?,
+        progress: @escaping @Sendable (OptimisationProgress) -> Void
+    ) async throws -> OptimisationResult {
+        let request = job.request
         switch job.operation {
         case .optimise:
             return try await engine.optimise(source, request: request, progress: progress)

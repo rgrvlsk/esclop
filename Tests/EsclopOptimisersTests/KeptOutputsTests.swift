@@ -156,6 +156,7 @@ import Testing
         var held = request
         held.sourceVersion = .asked(file)
         held.askedVersions = [file.path: .asked(file)]
+        held.staysHere = true
         #expect(KeptOutputs.Key(file, kind: .image, plan: Plan(operation: .optimise, request: held, env: rig.engine.env), env: rig.engine.env) == key)
         let produced = Produced(url: file, steps: [], allowLarger: true)
         let started = rig.kept.closings

@@ -81,6 +81,8 @@ public final class ResultCard: Identifiable {
     public var editInTrash = false
     /// The original as the last restore put it back.
     @ObservationIgnored var restoredVersion: FileVersion?
+    /// Its job's `staysHere`, for the runs that start from the card.
+    @ObservationIgnored var staysHere: Bool?
     /// The detail's name is being edited: the card's keys stand aside, and come back after.
     public var renaming = false
     /// The "Go to the newest result" hotkey asked for this card to take the keys; the card

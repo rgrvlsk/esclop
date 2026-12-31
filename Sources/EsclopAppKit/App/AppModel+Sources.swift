@@ -410,11 +410,13 @@ extension AppModel {
         guard !matches.isEmpty else {
             return optimise(media, origin: .clipboard, aggressive: true, copy: copy, copied: copied)
         }
-        // One only the log knew: what is there may have come since the click, so it counts only as the
-        // file the result was made from.
-        for result in matches where copy.versions[result.source.path] == nil {
-            let there = FileVersion(result.source)
-            copy.versions[result.source.path] = there?.canBeOriginal(of: result) == true ? there : .never
+        // An original with no backup may be another file by now, also since the click for one only the
+        // log knew. Harder still works on it, but what it makes is not uploaded on its own.
+        var unverified = Set<String>()
+        for result in matches where result.backup == nil && !Self.isCopiedImage(result.source) {
+            let there = copy.versions[result.source.path] ?? .asked(result.source)
+            copy.versions[result.source.path] = there
+            if there != result.madeFrom { unverified.insert(result.source.path) }
         }
         let backups = BackupStore(root: service.context.locations.backups)
         var items: [URL] = []
@@ -439,7 +441,9 @@ extension AppModel {
             items.append(result.output)
         }
         guard !items.isEmpty else { return }
-        optimise(items, origin: .clipboard, aggressive: true, copy: copy, copied: copied, originals: originals)
+        optimise(items, origin: .clipboard, aggressive: true, copy: copy, copied: copied, originals: originals, adjust: { [unverified] job in
+            if job.request.sources.contains(where: { unverified.contains($0.path) }) { job.request.staysHere = true }
+        })
     }
 
     /// A file L'Esclop saved from copied pixels (it is optimised in place; the backup is the copy).
@@ -559,9 +563,10 @@ extension AppModel {
                     // A watched folder must not take the copy for a new file to optimise.
                     let copy = try OutputPlanner.destination(for: file, location: .sameFolder, suffix: "optimised")
                     noteWritten([copy])
+                    let madeFrom = asked ?? FileVersion(file)
                     let version = try await Self.copy(file, to: copy, asked: asked)
                     noteWritten([copy])
-                    dropCopies[copy.standardizedFileURL.path] = (file, version)
+                    dropCopies[copy.standardizedFileURL.path] = (file, version, madeFrom)
                     sources.append(copy)
                 } catch {
                     notice(Strings.format("Could not copy %@", file.lastPathComponent), CardPresentation.message(for: error))
@@ -580,7 +585,7 @@ extension AppModel {
     /// Once the pipeline has written elsewhere, compare and new choices use the retained
     /// original. A move or rename may already have consumed the working copy.
     /// A failed or cancelled run keeps the copy: what it holds may be what the earlier steps made.
-    nonisolated static func dropCopySettled(_ result: OptimisationResult, workingCopy copy: URL, version: FileVersion?, of original: URL) -> OptimisationResult {
+    nonisolated static func dropCopySettled(_ result: OptimisationResult, workingCopy copy: URL, version: FileVersion?, of original: URL, madeFrom: FileVersion? = nil) -> OptimisationResult {
         guard result.backup == nil, result.output.standardizedFileURL != copy.standardizedFileURL,
               !result.steps.contains(ResultSummary.alsoWroteStep(copy))
         else { return result }
@@ -588,6 +593,7 @@ extension AppModel {
         Occupant.withdraw(version, at: copy)
         var settled = result
         settled.source = original
+        settled.madeFrom = madeFrom
         return settled
     }
 

@@ -79,7 +79,7 @@ public struct ResultsLog: Sendable {
             data.append(0x0A)
         }
         for result in results {
-            guard let line = try? encoder.encode(result) else { continue }
+            guard let line = try? encoder.encode(Line(result: result)) else { continue }
             data.append(line)
             data.append(0x0A)
         }
@@ -141,7 +141,7 @@ public struct ResultsLog: Sendable {
         })
         var results: [OptimisationResult] = []
         for line in lines.reversed() where !isWithdrawn(line) {
-            guard let result = try? decoder.decode(OptimisationResult.self, from: Data(line)), seen.insert(result.id).inserted else { continue }
+            guard let result = try? decoder.decode(Line.self, from: Data(line)).result, seen.insert(result.id).inserted else { continue }
             results.append(result)
             if results.count >= limit { break }
         }
@@ -151,6 +151,26 @@ public struct ResultsLog: Sendable {
     /// How `wireEncoder` writes a withdrawn line's mark. A name cannot hold it: its quotes would be
     /// escaped.
     private static let withdrawnMark = Data(#""withdrawn":true"#.utf8)
+
+    /// A result as the log keeps it: with the version of its original, which nothing else needs.
+    private struct Line: Codable {
+        var result: OptimisationResult
+
+        private enum CodingKeys: String, CodingKey { case madeFrom }
+
+        init(result: OptimisationResult) { self.result = result }
+
+        init(from decoder: any Decoder) throws {
+            result = try OptimisationResult(from: decoder)
+            result.madeFrom = try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(FileVersion.self, forKey: .madeFrom)
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            try result.encode(to: encoder)
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeIfPresent(result.madeFrom, forKey: .madeFrom)
+        }
+    }
 
     /// What one line says about the saving, whether a whole result or a cleared one.
     public struct Saving: Codable, Sendable, Equatable {

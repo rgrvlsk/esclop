@@ -169,6 +169,7 @@ extension AppModel {
     /// Whether this job's results are uploaded on their own (`uploadAutomatically`).
     func uploadsAutomatically(_ job: OptimisationJob, held: HeldPipeline?) -> Bool {
         if case .upload = job.operation { return false }
+        if job.request.staysHere == true { return false }
         // A pipeline with its own upload step has uploaded already.
         if held?.usesUploads == true { return false }
         let sources = EsclopSettings.uploadAutomatically.value(in: settings)

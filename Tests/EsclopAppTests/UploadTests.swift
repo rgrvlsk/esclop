@@ -1075,23 +1075,58 @@ struct SilentServer {
         #expect(uploader.started.isEmpty)
     }
 
-    /// Harder on a copied result only the log still knows: its original is uploaded only as the file
-    /// the result was made from.
-    @Test(arguments: [false, true]) func harderKnowsTheOriginalOfAnOldResult(replaced: Bool) async throws {
+    /// Harder on a copied result: what it makes goes up on its own only when its original is the file
+    /// the result was made from. Any other is still worked on.
+    @Test(arguments: ["as it was", "replaced", "unknown", "in memory", "replaced in memory", "replaced while the log is read"])
+    func harderKnowsTheOriginalOfAnOldResult(way: String) async throws {
         let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
         uploader.answer()
-        let model = harness.model, source = harness.temp.file("old.png"), output = harness.temp.file("old-optimised.png", bytes: 40_000)
+        let model = harness.model, log = model.service.results, source = harness.temp.file("old.png")
+        var job = harness.job(source)
+        job.request.location = .sameFolder
+        let made = try #require(await model.run(job).results.first)
+        try #require(made.backup == nil && made.output != source)
+        model.cards.forEach(model.dismiss)
+        if way == "unknown" {
+            // As 0.2.3 wrote it.
+            var old = made
+            old.id = UUID()
+            old.madeFrom = nil
+            log.append([old], withdrawing: [made])
+        }
         try EsclopSettings.uploadAutomatically.set(["clipboard"], in: harness.settings.store)
-        let result = OptimisationResult(source: source, output: output, kind: .image, bytesBefore: 100_000, bytesAfter: 40_000, startedAt: Date(), finishedAt: Date())
-        model.service.results.append([result])
-        model.writeClipboard(files: [output])
+        model.writeClipboard(files: [made.output])
         try #require(await eventually { Clipboard.isOwnWrite(harness.pasteboard) })
         await harness.clipboardSettles()
-        model.forget(result)
-        if replaced { try Data(repeating: 0x43, count: 150_000).write(to: source, options: .atomic) }
-        await model.optimiseClipboard(aggressive: true)
+        if !way.hasSuffix("in memory") { model.forget(made) }
+        // The same size, and older than the run.
+        @Sendable func replace() throws {
+            try Data(repeating: 0x55, count: 100_000).write(to: source, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: made.startedAt.addingTimeInterval(-1000)], ofItemAtPath: source.path)
+        }
+        let requests = harness.requests.requests.count
+        if way == "replaced while the log is read" {
+            let lock = open(log.url.path + ".lock", O_RDWR)
+            try #require(lock >= 0 && flock(lock, LOCK_EX) == 0)
+            log.append([], withdrawing: [OptimisationResult(source: source, output: source, kind: .image, bytesBefore: 1, bytesAfter: 1, startedAt: Date(), finishedAt: Date())], wait: false)
+            // On a thread of its own: other tests can wait for the log's queue on every shared one.
+            let engine = harness.requests, swapped = OSAllocatedUnfairLock(initialState: false)
+            Thread.detachNewThread {
+                Thread.sleep(forTimeInterval: 0.2)
+                let waits = engine.requests.count == requests
+                swapped.withLock { $0 = waits && (try? replace()) != nil }
+                flock(lock, LOCK_UN)
+                close(lock)
+            }
+            await model.optimiseClipboard(aggressive: true)
+            #expect(swapped.withLock { $0 })
+        } else {
+            if way.hasPrefix("replaced") { try replace() }
+            await model.optimiseClipboard(aggressive: true)
+        }
         #expect(await eventually { model.activeFiles == 0 && !model.cards.isEmpty && model.cards.allSatisfy { !$0.isWorking } && model.uploadsUnderWay.isEmpty })
-        #expect(uploader.started.count == (replaced ? 0 : 1))
+        #expect(harness.requests.requests.count == requests + 1 && model.cards.first?.result != nil)
+        #expect(uploader.started.count == (way == "as it was" || way == "in memory" ? 1 : 0))
     }
 
     /// A folder that took a card's file's name goes to no upload app.
@@ -1237,6 +1272,47 @@ struct SilentServer {
         uploader.answer()
         await task?.value
         #expect(card.link == nil && card.upload == nil)
+        // Every card shows its original, so none offers to upload it as the result.
+        let cards = harness.model.cards.filter { if case .notice = $0.phase { false } else { true } }
+        #expect(cards.count == 2)
+        for card in cards {
+            guard case .restored = card.phase else { Issue.record("still shows its result"); continue }
+            #expect(card.restoredVersion == FileVersion(card.source))
+        }
+    }
+
+    /// Restored from Originals, whose results have ids of their own, while the job that made it ends.
+    @Test(arguments: [1, 2]) func aJobEndingDuringARestoreStaysUndone(restored: Int) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, slow = WorkGate(limit: 1), end = DispatchSemaphore(value: 0)
+        try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
+        if restored == 2 { await model.run(harness.job(harness.temp.file("before.png"), origin: .app)) }
+        let file = harness.temp.file("during.png")
+        await slow.acquire()
+        model.restoreBackup = { service, result in
+            await slow.acquire()
+            await slow.release()
+            return try await service.restoreBackup(of: result, deleteBackup: false)
+        }
+        harness.afterwards.edit { _ in _ = end.wait(timeout: .now() + 7) }
+        let run = Task { await model.run(harness.job(file, origin: .dropZone)) }
+        try #require(await eventually { AppModel.size(of: file) == 40_000 })
+        let originals = OriginalsModel(app: model)
+        await originals.load()
+        try #require(originals.items.count == restored)
+        let undo = Task { await originals.restore(originals.items) }
+        try #require(await queued(1, at: slow))
+        end.signal()
+        _ = await run.value
+        try #require(!model.recent.isEmpty)
+        await slow.release()
+        await undo.value
+        #expect(model.recent.isEmpty && model.service.results.recent(limit: 100).isEmpty)
+        #expect(model.cards.filter { $0.source == file }.count == 1)
+        #expect(model.cards.allSatisfy { $0.result == nil })
+        #expect(await eventually { model.uploadsUnderWay.isEmpty })
+        #expect(uploader.started.isEmpty, "\(uploader.started)")
     }
 
     /// `openWith` an upload app is a step that sends files: held to its version, and from the

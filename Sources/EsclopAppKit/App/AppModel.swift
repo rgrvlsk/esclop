@@ -86,7 +86,7 @@ public final class AppModel {
     /// Reads Recent from the log at launch; Clear stops it, so cleared names never come back.
     @ObservationIgnored private var loadingRecent: Task<Void, Never>?
     /// An ⌥-drop's copies a pipeline runs on, by path, with the original each stands for.
-    @ObservationIgnored var dropCopies: [String: (original: URL, version: FileVersion?)] = [:]
+    @ObservationIgnored var dropCopies: [String: (original: URL, version: FileVersion?, madeFrom: FileVersion?)] = [:]
     @ObservationIgnored var onCardsChange: (() -> Void)?
     /// Replaces the auto-hide delays from the settings (tests).
     @ObservationIgnored public var hideDelayOverride: Duration?
@@ -515,13 +515,13 @@ public final class AppModel {
             return (outcome, outcome.version)
         }.value
         restoredIDs.formUnion(keys)
-        forget(result)
-        if outcome != nil {
-            noteWritten([result.source, result.output])
-        } else {
-            // Put back outside this app: out of the saving and Recent, as the service's restore does.
-            service.results.append([], withdrawing: [result], wait: false)
-        }
+        // Also as a job that ended meanwhile recorded it: Originals knew the result by its backup alone.
+        let others = recent.filter { $0.id != result.id && !keys.isDisjoint(with: Self.restoreKeys(of: $0)) }
+        ([result] + others).forEach(forget)
+        if outcome != nil { noteWritten([result.source, result.output]) }
+        // Put back outside this app: out of the saving and Recent, as the service's restore does.
+        let standing = outcome == nil ? [result] + others : others
+        if !standing.isEmpty { service.results.append([], withdrawing: standing, wait: false) }
         let editInTrash = Self.editWentToTrash(trashed: outcome?.movedToTrash?.count ?? 0, restoring: result)
         markRestored(result, editInTrash: editInTrash, version: version)
         return (editInTrash, version)
@@ -554,7 +554,24 @@ public final class AppModel {
         for card in cards {
             guard let done = card.result, !keys.isDisjoint(with: Self.restoreKeys(of: done)) else { continue }
             forgetUpload(of: card)
+            showRestored(done, on: card, editInTrash: editInTrash, version: version)
+            afterChange(card)
         }
+    }
+
+    private func showRestored(_ result: OptimisationResult, on card: ResultCard, editInTrash: Bool, version: FileVersion?) {
+        card.phase = .restored(result)
+        card.loupe = nil
+        card.editInTrash = editInTrash
+        card.restoredVersion = version
+        // The original is back as it was: no crop or scale left to make again, and a copy
+        // saved from the result is not it (Show in Finder shows the original).
+        card.crop = nil
+        card.downscale = 1
+        card.fit = nil
+        card.adjusted = false
+        card.savedCopy = nil
+        loadThumbnail(card, url: result.source)
     }
 
     /// Why a result with no backup has no original to put back.
@@ -663,7 +680,7 @@ public final class AppModel {
                     madeNothing = result.leftNothing == true || (FileIdentity(result.output).map { $0 == FileIdentity(source) } == true && FileVersion(source) == read)
                 }
                 if let dropOriginal {
-                    result = Self.dropCopySettled(result, workingCopy: source, version: dropOriginal.version, of: dropOriginal.original)
+                    result = Self.dropCopySettled(result, workingCopy: source, version: dropOriginal.version, of: dropOriginal.original, madeFrom: dropOriginal.madeFrom)
                     row?.source = result.source
                 }
                 outcome = .success(result)
@@ -879,6 +896,7 @@ public final class AppModel {
             aggressive: job.request.quality.tier == .aggressive, bytesBefore: Self.size(of: source)
         )
         card.displayName = displayName
+        card.staysHere = job.request.staysHere
         if let context {
             card.fileOrigin = context.origin
             card.inputType = context.inputType
@@ -1254,6 +1272,7 @@ public final class AppModel {
             var job = factory.job(for: source, origin: origin, location: wasClipboardImage ? .inPlace : nil)
             // Its card is on screen, whatever "Show floating results" says; Retry shows it too.
             job.request.showResultUI = true
+            job.request.staysHere = card.staysHere
             if besideOriginal, job.request.location == .inPlace {
                 job.request.location = .sameFolder
                 job.request.locationFromSettings = false
@@ -1325,23 +1344,24 @@ public final class AppModel {
             notice(Strings.format("Could not restore %@", result.source.lastPathComponent), Self.noBackupMessage(for: result))
             return false
         }
-        let shown = cards.first { $0.result?.id == result.id }
+        let keys = Self.restoreKeys(of: result)
+        func showing() -> ResultCard? {
+            cards.first { card in
+                switch card.phase {
+                case let .done(shown), let .restored(shown): !keys.isDisjoint(with: Self.restoreKeys(of: shown))
+                default: false
+                }
+            }
+        }
+        let shown = showing()
         do {
             let (editInTrash, version) = try await putBack(result)
-            let card = shown ?? ResultCard(jobID: result.requestID ?? result.id, source: result.source, origin: result.origin ?? .app, bytesBefore: result.bytesBefore, phase: .restored(result))
-            if shown == nil { add(card) }
-            card.phase = .restored(result)
-            card.loupe = nil
-            card.editInTrash = editInTrash
-            card.restoredVersion = version
-            // The original is back as it was: no crop or scale left to make again, and a copy
-            // saved from the result is not it (Show in Finder shows the original).
-            card.crop = nil
-            card.downscale = 1
-            card.fit = nil
-            card.adjusted = false
-            card.savedCopy = nil
-            loadThumbnail(card, url: result.source)
+            // Also the card of a job that ended meanwhile.
+            let known = shown ?? showing()
+            let card = known ?? ResultCard(jobID: result.requestID ?? result.id, source: result.source, origin: result.origin ?? .app, bytesBefore: result.bytesBefore, phase: .done(result))
+            if known == nil { add(card) }
+            // `putBack` did this for the cards on screen, not for a new one or one that has gone since.
+            if case .done = card.phase { showRestored(result, on: card, editInTrash: editInTrash, version: version) }
             settle(card)
             // The optimised copy was on the clipboard: the original replaces it there too.
             await putBackOnClipboard([(result.output, result.source)])

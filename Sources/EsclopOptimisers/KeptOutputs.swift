@@ -34,6 +34,7 @@ public final class KeptOutputs: @unchecked Sendable {
             // Which version it must be is the job's to check; its content is in the key.
             request.sourceVersion = nil
             request.askedVersions = nil
+            request.staysHere = nil
             // The origin counts only through these two.
             request.origin = .app
             request.stripMetadata = plan.strip
