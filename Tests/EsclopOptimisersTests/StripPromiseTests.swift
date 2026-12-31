@@ -363,6 +363,8 @@ import UniformTypeIdentifiers
         let after = Data([0, 0, 0, 12]) + Data("freeKEEP".utf8)
         let avif = try #require(UTType("public.avif"))
         for (name, type, tail) in [("a.jpg", UTType.jpeg, video), ("b.heic", .heic, box), ("c.heic", .heic, box + after), ("d.avif", avif, box)] {
+            // macOS 15 may have no AVIF writer.
+            guard ImageIOCodec.canWrite(type) else { continue }
             let photo = world.file(name)
             try Personal.plant(photo, type: type, noise: true, width: 400, height: 300)
             var request = world.request(photo)

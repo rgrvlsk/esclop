@@ -301,11 +301,21 @@ struct HostileFile {
     /// A HEIC as ImageIO writes one, with its own thumbnail and as much of `jpeg` as it takes.
     static func heic(at url: URL) throws -> HostileFile {
         var file = HostileFile()
-        let packet = file.xmp("xmp")
+        let hidden = file.picture("xmp")
         let photo = PreviewedPhoto([.exif, .maker], make: "Apple")
         let source = try #require(CGImageSourceCreateWithData(photo.data as CFData, nil))
         let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString, 1, nil))
-        let metadata = try #require(CGImageMetadataCreateFromXMPData(packet as CFData))
+        // Built tag by tag: macOS 15 does not read the packet the other formats get.
+        func tag(_ space: String, _ prefix: String, _ name: String, _ type: CGImageMetadataType, _ value: CFTypeRef) throws -> CGImageMetadataTag {
+            try #require(CGImageMetadataTagCreate(space as CFString, prefix as CFString, name as CFString, type, value))
+        }
+        let xmp = "http://ns.adobe.com/xap/1.0/", inner = "http://ns.adobe.com/xap/1.0/g/img/"
+        let thumbnail = try tag(xmp, "xmp", "Thumbnails", .structure, [
+            "format": tag(inner, "xmpGImg", "format", .string, "JPEG" as CFString),
+            "image": tag(inner, "xmpGImg", "image", .string, hidden.wrapped(32, by: "\n") as CFString),
+        ] as CFDictionary)
+        let metadata = CGImageMetadataCreateMutable()
+        try #require(CGImageMetadataSetTagWithPath(metadata, nil, "xmp:Thumbnails" as CFString, tag(xmp, "xmp", "Thumbnails", .alternateArray, [thumbnail] as CFArray)))
         let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
         var properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
         properties[kCGImageDestinationEmbedThumbnail] = true
