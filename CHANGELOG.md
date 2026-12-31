@@ -31,6 +31,7 @@ into the body of its GitHub release.
 - Cropping a PDF's pages onto another existing PDF keeps that file in Originals first, as every other tool does.
 - A cropped or downscaled animation keeps the length of its last frame when it becomes a GIF.
 - Long colour scans, about 130 A4 pages or more at 300 dpi, are no longer refused for needing too much memory after most of the work is done.
+- PDFs built to exhaust memory or keep L'Esclop busy, with images of extreme shape or streams that expand without end, are held to the same limits as any other.
 
 ## [0.2.3] - 2026-12-20
 

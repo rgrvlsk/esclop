@@ -54,6 +54,7 @@ mod images;
 mod inline;
 mod integrity;
 mod jpeg;
+mod jpx;
 mod mono;
 mod placement;
 mod rewrite;

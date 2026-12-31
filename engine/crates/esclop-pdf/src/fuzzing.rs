@@ -63,7 +63,7 @@ pub fn load(data: &[u8]) {
         return;
     }
     if integrity::check(data, &doc, ctx).is_ok() {
-        let _ = rewrite::check_complete(&doc, &ctx);
+        let _ = rewrite::check_complete(&doc, data.len(), &ctx);
     }
 }
 

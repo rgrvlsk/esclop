@@ -2,7 +2,7 @@
 //! 1-bit images: CCITT Group 4 (the `fax` crate) and downsampling by area coverage. Samples are
 //! one byte per pixel holding the PDF sample value (0 or 1), so `/Decode` keeps its meaning.
 
-use fax::{Color, VecWriter, decoder, encoder::Encoder};
+use fax::{BitWriter, Bits, Color, decoder, encoder::Encoder};
 
 /// Decodes Group 4 data as a PDF reader does for `/K -1`: with `black_is_1` false, black runs
 /// are samples of 0.
@@ -16,14 +16,46 @@ pub fn decode_g4(data: &[u8], width: u32, height: u32, black_is_1: bool) -> Opti
     (out.len() == width as usize * height as usize).then_some(out)
 }
 
-/// Group 4 with `/BlackIs1 false`: samples of 0 are coded as black.
-pub fn encode_g4(samples: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    let w = u16::try_from(width).ok()?;
-    let mut enc = Encoder::new(VecWriter::new());
+/// Bits into a buffer that never grows: an error once it is full.
+struct Capped {
+    data: Vec<u8>,
+    limit: usize,
+    partial: u32,
+    bits: u8,
+}
+
+impl BitWriter for Capped {
+    type Error = ();
+    fn write(&mut self, bits: Bits) -> Result<(), ()> {
+        self.partial |= u32::from(bits.data) << (32 - self.bits - bits.len);
+        self.bits += bits.len;
+        while self.bits >= 8 {
+            if self.data.len() == self.limit {
+                return Err(());
+            }
+            self.data.push((self.partial >> 24) as u8);
+            self.partial <<= 8;
+            self.bits -= 8;
+        }
+        Ok(())
+    }
+}
+
+/// Group 4 with `/BlackIs1 false`: samples of 0 are coded as black. `None` when that takes more
+/// than `limit` bytes, or the rows are over 32,767 samples: past that the encoder adds positions
+/// beyond 16 bits, and could take a black run for a white one.
+pub fn encode_g4(samples: &[u8], width: u32, height: u32, limit: usize) -> Option<Vec<u8>> {
+    let w = u16::try_from(width).ok().filter(|w| *w <= i16::MAX as u16)?;
+    let mut enc = Encoder::new(Capped { data: Vec::with_capacity(limit), limit, partial: 0, bits: 0 });
     for row in samples.chunks_exact(width as usize).take(height as usize) {
         enc.encode_line(row.iter().map(|&s| if s == 0 { Color::Black } else { Color::White }), w).ok()?;
     }
-    Some(enc.finish().ok()?.finish())
+    let mut out = enc.finish().ok()?;
+    if out.bits > 0 {
+        let padding = Bits { data: 0, len: 8 - out.bits };
+        out.write(padding).ok()?;
+    }
+    Some(out.data)
 }
 
 /// Unpacks rows of 1-bit samples (each row padded to a byte).
@@ -90,7 +122,7 @@ mod tests {
     fn g4_round_trips() {
         let (w, h) = (203, 77);
         let px = page(w, h);
-        let enc = encode_g4(&px, w, h).unwrap();
+        let enc = encode_g4(&px, w, h, 1 << 20).unwrap();
         assert_eq!(decode_g4(&enc, w, h, false).unwrap(), px);
         let inverted: Vec<u8> = px.iter().map(|s| 1 - s).collect();
         assert_eq!(decode_g4(&enc, w, h, true).unwrap(), inverted);
