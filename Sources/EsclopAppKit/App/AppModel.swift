@@ -654,7 +654,10 @@ public final class AppModel {
         // As the job starts: turned on later, nobody asked for this version to go up.
         let uploadsResult = uploadsAutomatically(job, held: held)
         // What sends the file away is for the version whoever asked saw; anything else takes the one there.
-        let asked = sendsFiles(job, held: held) ? seen : nil
+        // An agent's workflow keeps to the version it came with, too: that is the copy made for it, and
+        // without the overwrite permission it may not touch what someone saved there since.
+        let isAgentsCopy = held != nil && job.request.origin == .mcp && job.request.askedVersions?[source.path] != nil
+        let asked = isAgentsCopy || sendsFiles(job, held: held) ? seen : nil
         activeFiles += 1
         defer {
             activeFiles -= 1

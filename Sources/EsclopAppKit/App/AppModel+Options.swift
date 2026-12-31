@@ -354,9 +354,12 @@ extension AppModel {
         guard AppPipelineHost.isUploadApp(app) else { return openWithApp(file, app) }
         let asked = FileVersion(file)
         Task {
-            switch await UploadCopy.make(of: file, version: asked, in: UploadCopy.handedOver) {
-            case let .success(copy): openWithApp(copy.file, app)
-            case let .failure(error): failed(Strings.format("%@ was not uploaded", file.lastPathComponent), error)
+            let made = await UploadCopy.make(of: file, version: asked, in: UploadCopy.handedOver)
+            do {
+                try openWithApp(made.get().checked(), app)
+            } catch {
+                if case let .success(copy) = made { copy.remove() }
+                failed(Strings.format("%@ was not uploaded", file.lastPathComponent), EsclopError.wrap(error))
             }
         }
     }

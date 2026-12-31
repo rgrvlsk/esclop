@@ -1380,6 +1380,34 @@ struct SilentServer {
         #expect(uploader.started.count == (replaced ? 0 : 1))
     }
 
+    /// The copy an agent's workflow runs on, saved over by someone while the job waits: without the
+    /// permission to overwrite, it stays as they left it, though nothing is uploaded.
+    @Test(arguments: [true, false]) func anAgentsCopySavedOverMeanwhileIsLeftAlone(edited: Bool) async throws {
+        let gate = WorkGate(limit: 1)
+        let (harness, _) = try heldUploads(gate: gate, uploadGate: WorkGate(limit: 1))
+        let model = harness.model, file = harness.temp.png("mine.png"), other = pngData(width: 211, height: 177)
+        try model.service.context.pipelines.save(PipelineParser.parse("rename(to: \"moved.png\")", name: "Move"))
+        let ports = IPCPorts(prefix: "dev.esclop.app-tests.\(UUID().uuidString.prefix(8))")
+        let server = AppServer(handler: AppIPCHandler(model: model) {}, ports: ports)
+        try server.start()
+        defer { server.stop() }
+        var context = model.service.context
+        (context.origin, context.useApp, context.app) = (.mcp, true, AppClient(ports: ports, replyTimeout: 30))
+        var job = harness.job(file, origin: .mcp, location: .sameFolder)
+        job.operation = .pipeline("Move")
+        await gate.acquire()
+        let running = Task { [context, job] in try await EsclopService(context).perform(job) }
+        try #require(await queued(1, at: gate))
+        let copy = try #require(model.cards.first).source
+        try #require(copy.lastPathComponent != file.lastPathComponent)
+        if edited { try other.write(to: copy, options: .atomic) }
+        await gate.release()
+        let report = try await running.value
+        #expect(report.failures.count == (edited ? 1 : 0))
+        #expect(FileManager.default.fileExists(atPath: copy.path) == edited)
+        if edited { #expect(try Data(contentsOf: copy) == other) }
+    }
+
     /// The copy an upload waits with is sent only as it was made.
     @Test func anotherFileInAnUploadCopysPlaceIsNotSent() async throws {
         let gate = WorkGate(limit: 1)
