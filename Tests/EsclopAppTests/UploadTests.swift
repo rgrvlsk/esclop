@@ -118,6 +118,13 @@ struct SilentServer {
         // A public link template is what is copied.
         let cdn = server.target(publicURL: "https://files.example.com/{path}")
         #expect(cdn.link(key: "tests/photo one.png")?.absoluteString == "https://files.example.com/tests/photo%20one.png")
+        // A copy goes up under the file's own folder and name.
+        var byFolder = target
+        byFolder.path = "%P/%f.%e"
+        let settings = Self.settings(with: byFolder), store = MemoryCredentialStore([target.name: server.keys])
+        let copy = temp.file("elsewhere/other.png", bytes: 5)
+        let copied = try await AppUploader(settings: settings.store, credentials: store).upload(copy, of: file, to: nil) { _ in }
+        #expect(copied.path.hasSuffix(file.path))
     }
 
     @Test func theTestUploadChecksTheLinkOpensWithoutKeys() async throws {
@@ -523,6 +530,62 @@ struct SilentServer {
         #expect(await harness.model.run(uploadJob(harness, ["after.png"])).results.count == 1)
     }
 
+    /// Restored while its upload waits for a turn, a file goes up as the result it was, never as
+    /// the original with the place it was taken: on its own or by hand.
+    @Test func aWaitingUploadNeverSendsTheRestoredOriginal() async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 4), uploadGate: WorkGate(limit: 1))
+        let first = Task { await harness.model.run(uploadJob(harness, ["first.png"])) }
+        #expect(await eventually { uploader.active == 1 })
+        var results: [String: Data] = [:], originals: [String: Data] = [:]
+        func optimised(_ file: URL, _ original: Data) throws {
+            results[file.lastPathComponent] = try Data(contentsOf: file)
+            originals[file.lastPathComponent] = original
+        }
+
+        // By hand.
+        let byHand = harness.temp.file("by hand.png"), byHandOriginal = try Data(contentsOf: byHand)
+        await harness.model.run(harness.job(byHand, origin: .app))
+        let handCard = try #require(harness.model.cards.last)
+        try optimised(byHand, byHandOriginal)
+        harness.model.upload(handCard)
+        #expect(await eventually { !copies(named: "by hand.png").isEmpty })
+
+        // On its own.
+        try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
+        let own = harness.temp.file("own.png"), ownOriginal = try Data(contentsOf: own)
+        await harness.model.run(harness.job(own, origin: .dropZone))
+        let ownCard = try #require(harness.model.cards.last)
+        try optimised(own, ownOriginal)
+
+        for (card, file) in [(handCard, byHand), (ownCard, own)] {
+            guard case let .done(result) = card.phase else { Issue.record("not done"); continue }
+            _ = try await harness.model.restoreBackup(harness.model.service, result)
+            #expect(try Data(contentsOf: file) == originals[file.lastPathComponent])
+        }
+
+        uploader.answer()
+        _ = await first.value
+        for name in ["by hand.png", "own.png"] {
+            #expect(await eventually { uploader.sent[name] != nil })
+            #expect(uploader.sent[name] == results[name] && uploader.sent[name] != originals[name])
+            #expect(await eventually { copies(named: name).isEmpty }, "its copy goes with it")
+        }
+
+        // The person's own upload is already on its way: the automatic one stands back.
+        uploader.hold()
+        #expect(await eventually { ownCard.upload.map { if case .uploading = $0 { false } else { true } } ?? true })
+        harness.model.upload(ownCard)
+        let spare = await UploadCopy.make(of: harness.temp.file("spare.png"))
+        harness.model.upload(ownCard, to: nil, since: 0, copy: spare)
+        #expect(copies(named: "spare.png").isEmpty)
+        uploader.answer()
+    }
+
+    func copies(named name: String) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: UploadCopy.folder, includingPropertiesForKeys: nil)) ?? [])
+            .map { $0.appendingPathComponent(name) }.filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     /// Pausing a batch of uploads holds the ones that wait for a turn.
     @Test func aPausedBatchHoldsItsUploads() async throws {
         let uploads = WorkGate(limit: 1)
@@ -567,11 +630,13 @@ struct SilentServer {
     /// Sendable by hand: the state is behind `lock`.
     final class HeldUploader: FileUploading, @unchecked Sendable {
         private let lock = NSLock()
-        private var state = (held: true, fails: false, active: 0, peak: 0, started: [String]())
+        private var state = (held: true, fails: false, active: 0, peak: 0, started: [String](), sent: [String: Data]())
 
         var active: Int { lock.withLock { state.active } }
         var peak: Int { lock.withLock { state.peak } }
         var started: [String] { lock.withLock { state.started } }
+        /// The bytes of each file when its turn came.
+        var sent: [String: Data] { lock.withLock { state.sent } }
         func hold() { lock.withLock { state.held = true } }
         func answer(failing: Bool = false) { lock.withLock { (state.held, state.fails) = (false, failing) } }
 
@@ -580,6 +645,7 @@ struct SilentServer {
                 state.active += 1
                 state.peak = max(state.peak, state.active)
                 state.started.append(file.lastPathComponent)
+                state.sent[file.lastPathComponent] = try? Data(contentsOf: file)
             }
             defer { lock.withLock { state.active -= 1 } }
             while lock.withLock({ state.held }) { try await Task.sleep(for: .milliseconds(5)) }

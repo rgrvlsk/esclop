@@ -46,6 +46,14 @@ extension PipelineRunning {
 /// credentials are in its Keychain, so the command line and the MCP server send uploads there.
 public protocol FileUploading: Sendable {
     func upload(_ file: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL
+    /// Sends `copy`, made of `file` earlier, under the name and place `file` gives it.
+    func upload(_ copy: URL, of file: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL
+}
+
+public extension FileUploading {
+    func upload(_ copy: URL, of _: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        try await upload(copy, to: target, progress: progress)
+    }
 }
 
 public struct JobExecutor: Sendable {

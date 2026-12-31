@@ -583,6 +583,9 @@ public final class AppModel {
             }
         }
         await gate.release()
+        // Before anyone sees the result and can restore it.
+        var uploadCopy: Result<UploadCopy, EsclopError>?
+        if case let .success(result) = outcome, result.link == nil, uploadsAutomatically(job) { uploadCopy = await UploadCopy.make(of: result.output) }
 
         switch outcome {
         case let .success(result):
@@ -599,12 +602,16 @@ public final class AppModel {
             if row == nil { announce(CardPresentation.announcement(for: result)) }
             if let link = result.link {
                 await copyToClipboard(links: [link])
-            } else if uploadsAutomatically(job) {
+            } else if let uploadCopy {
                 // Every result, also a batch row's or one shown nowhere (a quiet pipeline). The
                 // setting turned on during the job: the clipboard as it is now.
                 var since = await linksSince?.value
                 if since == nil { since = await clipboard.run { $0.changeCount() } }
-                if let card { upload(card, since: since) } else { upload(result.output, to: nil, on: row, batch: batch, since: since) }
+                if let card {
+                    upload(card, to: nil, since: since, copy: uploadCopy)
+                } else {
+                    upload(result.output, to: nil, on: row, batch: batch, since: since, copy: uploadCopy)
+                }
             }
             onResult?(result)
         case let .failure(error) where watched && error == .changedMeanwhile:

@@ -24,11 +24,15 @@ public struct AppUploader: FileUploading {
     }
 
     public func upload(_ file: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        try await upload(file, of: file, to: target, progress: progress)
+    }
+
+    public func upload(_ copy: URL, of file: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         let target = try UploadTarget.resolve(target, in: settings)
         guard let keys = try credentials.credentials(for: target.name) else {
             throw EsclopError.invalidArgument(Strings.format("The keys for “%@” are missing. Enter them in Settings › Uploads (esclop://settings/uploads).", target.name))
         }
-        return try await s3.upload(file, to: target, key: target.key(for: file), credentials: keys, progress: progress)
+        return try await s3.upload(copy, to: target, key: target.key(for: file), credentials: keys, progress: progress)
     }
 }
 

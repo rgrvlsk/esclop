@@ -20,12 +20,19 @@ extension AppModel {
     /// upload, the `uploadAutomatically` setting) the link goes on the clipboard only if nothing
     /// was copied after that change count: the clipboard as the job started.
     public func upload(_ card: ResultCard, to target: String? = nil, since: Int? = nil) {
-        guard card.draggableFile != nil, card.upload.map({ if case .uploading = $0 { false } else { true } }) ?? true else { return }
+        upload(card, to: target, since: since, copy: nil)
+    }
+
+    func upload(_ card: ResultCard, to target: String?, since: Int?, copy: Result<UploadCopy, EsclopError>?) {
+        guard card.draggableFile != nil, card.upload.map({ if case .uploading = $0 { false } else { true } }) ?? true else {
+            if case let .success(copy) = copy { copy.remove() }
+            return
+        }
         card.uploadTask?.cancel()
         card.uploadTarget = target
         // Stays on screen while it goes.
         card.machine.refreshed(at: now(), hideAfter: nil)
-        card.uploadTask = upload(card.shownFile, to: target, on: card, since: since) { [weak self, weak card] in
+        card.uploadTask = upload(card.shownFile, to: target, on: card, since: since, copy: copy) { [weak self, weak card] in
             guard let self, let card else { return }
             card.uploadTask = nil
             self.settle(card)
@@ -36,21 +43,23 @@ extension AppModel {
     /// Uploads `file` at a turn of the upload gate, with its progress and outcome on `view` (a card,
     /// a batch row, or nothing for a result shown nowhere). The link goes on the clipboard; an
     /// automatic upload's (`since`) only if nothing was copied after that change count, and a
-    /// batch's links all at once when the batch and its uploads are over.
+    /// batch's links all at once when the batch and its uploads are over. What goes up is `copy`,
+    /// or without one the file as it is now, never what its path holds when the turn comes.
     @discardableResult
     func upload(
         _ file: URL, to target: String?, on view: (any ShowsUpload)?, batch: Batch? = nil, since: Int? = nil,
-        finished: @escaping @MainActor () -> Void = {}
+        copy: Result<UploadCopy, EsclopError>? = nil, finished: @escaping @MainActor () -> Void = {}
     ) -> Task<Void, Never> {
         let uploader = uploader, gate = uploadGate
         view?.upload = .uploading(fraction: 0)
         if let batch, let since, batch.linksSince == nil { batch.linksSince = since }
         return Task { [weak self] in
+            let sent: Result<UploadCopy, EsclopError> = if let copy { copy } else { await UploadCopy.make(of: file) }
             await gate.acquire()
             let outcome: Result<URL, EsclopError>
             do {
                 try Task.checkCancellation()
-                let link = try await uploader.upload(file, to: target) { fraction in
+                let link = try await uploader.upload(sent.get().file, of: sent.get().original, to: target) { fraction in
                     Task { @MainActor in
                         guard let view, case let .uploading(current) = view.upload, fraction > current else { return }
                         view.upload = .uploading(fraction: fraction)
@@ -60,6 +69,7 @@ extension AppModel {
             } catch {
                 outcome = .failure(Task.isCancelled ? .cancelled : .wrap(error))
             }
+            if case let .success(copy) = sent { copy.remove() }
             await gate.release()
             guard let self else { return }
             switch outcome {
@@ -151,6 +161,38 @@ extension AppModel {
 
     /// The sources automatic uploads can follow, in the order Settings lists them.
     public static let automaticUploadSources: [RequestOrigin] = [.clipboard, .dropZone, .watchedFolder, .finder]
+}
+
+/// The file an upload sends, as it was when the upload was asked for. An upload can wait a long
+/// time for its turn, and by then the file's path may hold another one: the original put back by
+/// Restore, with the place and camera the result left out.
+struct UploadCopy: Sendable {
+    static var folder: URL { Paths.temporary.appendingPathComponent("uploads", isDirectory: true) }
+
+    /// In a folder of its own, under the file's name.
+    let file: URL
+    /// Where the file was: the link's name comes from it.
+    let original: URL
+
+    /// ponytail: a clone on the startup disk; from another volume it takes the file's time and
+    /// space. Clone inside that volume if large videos on external disks make uploads wait.
+    static func make(of file: URL) async -> Result<UploadCopy, EsclopError> {
+        let copy = UploadCopy(file: folder.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent(file.lastPathComponent), original: file)
+        do {
+            guard FileManager.default.fileExists(atPath: file.path) else { throw EsclopError.fileNotFound(file.path) }
+            try Paths.ensure(copy.file.deletingLastPathComponent())
+            try FileManager.default.copyItem(at: file.resolvingSymlinksInPath(), to: copy.file)
+            return .success(copy)
+        } catch {
+            copy.remove()
+            return .failure(.wrap(error))
+        }
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+
+    /// Copies an app that quit during an upload left behind.
+    static func removeLeftovers() { try? FileManager.default.removeItem(at: folder) }
 }
 
 /// Where an upload shows its progress and outcome: a floating result or a batch window row.

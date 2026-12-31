@@ -175,6 +175,7 @@ public final class AppServices {
             folders.refresh()
         }
         PipelineEditorModel.removeLeftovers()
+        UploadCopy.removeLeftovers()
         let backups = BackupStore(root: model.service.context.locations.backups)
         let settings = model.settings
         sweep = Task.detached(priority: .utility) {
