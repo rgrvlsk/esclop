@@ -67,6 +67,7 @@ public final class KeptOutputs: @unchecked Sendable {
     private let root: URL
     private let lock = NSLock()
     private var entries: [Entry] = []
+    private var closed = 0
 
     public init(root: URL = Paths.temporary.appendingPathComponent("kept", isDirectory: true), maximumBytes: Int = 200_000_000) {
         self.root = root
@@ -75,8 +76,12 @@ public final class KeptOutputs: @unchecked Sendable {
 
     var isEmpty: Bool { lock.withLock { entries.isEmpty } }
 
-    /// Keeps a copy of `produced` (a clone on APFS, so it takes no time or space of its own).
-    func keep(_ produced: Produced, for key: Key) {
+    /// How many times the popover has closed: an estimate reads it as it starts.
+    var closings: Int { lock.withLock { closed } }
+
+    /// Keeps a copy of `produced` (a clone on APFS, so it takes no time or space of its own),
+    /// unless the popover closed since `closings` was read: nothing would delete it then.
+    func keep(_ produced: Produced, for key: Key, closings: Int) {
         let bytes = fileSize(produced.url)
         guard bytes > 0, bytes <= maximumBytes else { return }
         let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -90,6 +95,10 @@ public final class KeptOutputs: @unchecked Sendable {
             return
         }
         lock.withLock {
+            guard closed == closings else {
+                try? FileManager.default.removeItem(at: folder)
+                return
+            }
             drop { $0.key == key }
             entries.append(Entry(key: key, produced: kept, bytes: bytes))
             while entries.count > Self.maximumFiles || entries.reduce(0, { $0 + $1.bytes }) > maximumBytes {
@@ -112,7 +121,10 @@ public final class KeptOutputs: @unchecked Sendable {
 
     /// The popover closed.
     public func removeAll() {
-        lock.withLock { drop { _ in true } }
+        lock.withLock {
+            closed += 1
+            drop { _ in true }
+        }
     }
 
     private func drop(_ matches: (Entry) -> Bool) {

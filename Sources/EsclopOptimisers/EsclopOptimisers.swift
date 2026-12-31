@@ -329,13 +329,14 @@ public struct EsclopEngine: OptimisationEngine {
         try await perform(source, request: request, operation: operation, progress: progress) { plan, work, sink in
             var plan = plan
             adjust(&plan)
+            let closings = env.kept?.closings ?? 0
             // An estimate made this very file: place it instead of encoding again.
             let key = env.kept.flatMap { env.keepsOutputs || !$0.isEmpty ? KeptOutputs.Key(source, kind: kind, plan: plan, env: env) : nil }
             if let key, let ready = env.kept?.copy(for: key, into: work) { return ready }
             let produced = try await produce(operation, kind, source, request: request, plan: plan, work: work, sink: sink)
             // The key was read before the encode: one of a source or a setting that changed since is not kept.
             if env.keepsOutputs, let key, !Task.isCancelled, KeptOutputs.Key(source, kind: kind, plan: plan, env: env) == key {
-                env.kept?.keep(produced, for: key)
+                env.kept?.keep(produced, for: key, closings: closings)
             }
             return produced
         }

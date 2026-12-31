@@ -130,7 +130,7 @@ import Testing
         let made = rig.world.file("made.jpg")
         func keep(_ bytes: Int, _ key: KeptOutputs.Key) throws {
             try Data(repeating: 1, count: bytes).write(to: made)
-            rig.kept.keep(Produced(url: made, steps: [], allowLarger: true), for: key)
+            rig.kept.keep(Produced(url: made, steps: [], allowLarger: true), for: key, closings: rig.kept.closings)
         }
         let work = try WorkFolder(root: rig.world.file("work"))
         try keep(600, key(1))
@@ -142,5 +142,24 @@ import Testing
         #expect(try rig.kept.copy(for: key(3), into: work) == nil, "one file past the limit is not kept")
         for factor in 10 ..< 10 + KeptOutputs.maximumFiles + 3 { try keep(1, key(factor)) }
         #expect(rig.files().count == KeptOutputs.maximumFiles)
+    }
+
+    /// An estimate that ends as the popover closes, past its last look at whether it was stopped.
+    @Test func nothingIsKeptOnceThePopoverHasClosed() async throws {
+        let rig = try await Rig()
+        defer { Task { await rig.world.finish() } }
+        let file = rig.world.file("shot.png")
+        try Fixture.png(file)
+        let request = OptimisationRequest(sources: [file], origin: .app)
+        let key = try #require(KeptOutputs.Key(file, kind: .image, plan: Plan(operation: .optimise, request: request, env: rig.engine.env), env: rig.engine.env))
+        let produced = Produced(url: file, steps: [], allowLarger: true)
+        let started = rig.kept.closings
+        rig.engine.dropKeptOutputs()
+        rig.kept.keep(produced, for: key, closings: started)
+        #expect(rig.kept.isEmpty)
+        #expect(rig.files().isEmpty)
+        // Open again, it keeps as before.
+        rig.kept.keep(produced, for: key, closings: rig.kept.closings)
+        #expect(rig.files().count == 1)
     }
 }
