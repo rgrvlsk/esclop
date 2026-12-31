@@ -35,6 +35,9 @@ extension AppModel {
         // ponytail: `.path` expands %f, %e and %d, so a folder or name holding one of them lands
         // wrong; add an exact-file location case if someone hits it.
         var job = factory.job(for: original, origin: .app, location: .path(target.path))
+        // What it is made from may not be the file the card's result was made from.
+        let isVerified = card.result.map { Self.isVerified($0, there: .asked($0.source)) } ?? true
+        job.request.staysHere = isVerified ? card.staysHere : true
         // Asked for on a card on screen: the copy shows, whatever "Show floating results" says.
         job.request.showResultUI = true
         var choice = card.choice
@@ -403,6 +406,7 @@ extension AppModel {
     public func runPipeline(_ name: String, on card: ResultCard) {
         var job = factory.job(for: card.shownFile, origin: .app)
         job.operation = .pipeline(name)
+        job.request.staysHere = card.staysHere
         // Asked for on a card on screen: its result shows, whatever "Show floating results" says.
         job.request.showResultUI = true
         // The file the card shows now, not one put back before the job starts.

@@ -124,7 +124,7 @@ public struct JobExecutor: Sendable {
         // Read before the work: a save during it makes this another version than the one there after.
         let read = request.sourceVersion ?? FileVersion(source)
         var result = try await perform(source, job: job, sending: copy, progress: progress)
-        if result.backup == nil, !isSameName(result.output, source) { result.madeFrom = read }
+        if result.backup == nil { result.madeFrom = isSameName(result.output, source) ? result.placed ?? read : read }
         return result
     }
 

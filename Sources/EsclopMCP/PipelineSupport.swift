@@ -164,6 +164,23 @@ package struct HeldPipeline: Sendable {
         self.pipeline = .success(pipeline)
     }
 
+    /// The one a client held when it asked the app for `job`, else its pipeline as it is now; nil when
+    /// it runs none.
+    package init?(for job: OptimisationJob, in store: PipelineStore) throws {
+        guard case let .pipeline(name) = job.operation else { return nil }
+        guard let asked = job.request.askedPipeline else {
+            self.init(name, in: store)
+            return
+        }
+        self.init(name: name, pipeline: .success(try JSONCoding.wireDecoder().decode(Pipeline.self, from: asked)))
+    }
+
+    private init(name: String, pipeline: Result<Pipeline, any Error>) {
+        (self.name, self.pipeline) = (name, pipeline)
+    }
+
+    package var encoded: Data? { (try? pipeline.get()).flatMap { try? JSONCoding.wireEncoder().encode($0) } }
+
     package var sendsFiles: Bool { (try? pipeline.get())?.sendsFiles ?? false }
     package var usesUploads: Bool { (try? pipeline.get())?.usesUploads ?? false }
 }

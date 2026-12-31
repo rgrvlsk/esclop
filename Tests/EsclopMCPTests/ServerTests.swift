@@ -368,6 +368,8 @@ final class HoldingApp: AppRequestHandler, @unchecked Sendable {
         #expect(source.lastPathComponent == (workflow ? "photo-esclop.png" : "photo.png"))
         #expect(request.askedVersions?[source.path] == FileVersion(source))
         #expect(request.asked(for: source).sourceVersion == FileVersion(source))
+        // And which workflow, whatever its name stands for when the app gets to it.
+        #expect(try request.askedPipeline.map { try JSONCoding.wireDecoder().decode(Pipeline.self, from: $0) } == (workflow ? service.context.pipelines.resolve("upload(to: \"Fake\")") : nil))
         service.stop([try #require(app.jobs.first).id])
         _ = try? await call.value
     }

@@ -35,6 +35,7 @@ public final class KeptOutputs: @unchecked Sendable {
             request.sourceVersion = nil
             request.askedVersions = nil
             request.staysHere = nil
+            request.askedPipeline = nil
             // The origin counts only through these two.
             request.origin = .app
             request.stripMetadata = plan.strip

@@ -219,6 +219,9 @@ public struct OptimisationRequest: Codable, Identifiable, Sendable {
     /// Its results are never uploaded on their own: nobody can tell that the source is still the
     /// file the person means.
     package var staysHere: Bool?
+    /// The job's pipeline as it was when asked for, encoded, for the app to run and check instead of
+    /// what its name stands for by then. Only on the way to the app.
+    package var askedPipeline: Data?
 
     /// The request for one of its sources, held to the version it was asked for.
     package func asked(for source: URL) -> OptimisationRequest {
@@ -293,8 +296,8 @@ public struct OptimisationResult: Codable, Identifiable, Sendable {
     /// The version put at `output`: the one an upload of this result sends, and the only one
     /// Restore replaces. Not in the log or on the wire: it is for the process that made it.
     package var placed: FileVersion?
-    /// The version of `source` it was made from, when the original stayed where it was and so has no
-    /// backup. In the log (`ResultsLog`), not on the wire; nil in lines written before 0.2.4.
+    /// The version of `source` another run starts from, when there is no backup: the one it was made
+    /// from, or the one left there when `output` is the same file. In the log (`ResultsLog`), not on the wire; nil in lines written before 0.2.4.
     package var madeFrom: FileVersion?
     /// Its request's `staysHere`: another run of this result is not uploaded on its own either. In
     /// the log, not on the wire.

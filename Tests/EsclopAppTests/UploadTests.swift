@@ -1176,6 +1176,49 @@ struct SilentServer {
         #expect(model.recent.first?.staysHere == true)
     }
 
+    /// Harder on a file L'Esclop left as it was: uploaded on its own only as the log knows it.
+    @Test(arguments: ["as it was", "replaced", "cleared"]) func harderOnAnUntouchedFile(way: String) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, file = harness.temp.file("untouched.png")
+        try model.service.context.pipelines.save(PipelineParser.parse("if(regex: \"^never$\") -> optimise", name: "Filter"))
+        var job = harness.job(file)
+        job.operation = .pipeline("Filter")
+        let left = try #require(await model.run(job).results.first)
+        try #require(left.backup == nil && left.output == file)
+        try EsclopSettings.uploadAutomatically.set(["clipboard"], in: harness.settings.store)
+        model.writeClipboard(files: [file])
+        try #require(await eventually { Clipboard.isOwnWrite(harness.pasteboard) })
+        await harness.clipboardSettles()
+        if way == "replaced" { try Data(repeating: 0x55, count: 100_000).write(to: file, options: .atomic) }
+        if way == "cleared" { model.clearRecent() }
+        await model.optimiseClipboard(aggressive: true)
+        #expect(await eventually { harness.requests.requests.count == 1 && model.activeFiles == 0 && model.uploadsUnderWay.isEmpty })
+        #expect(uploader.started.count == (way == "as it was" ? 1 : 0))
+    }
+
+    /// Convert and keep both, or a workflow, from a card whose original was replaced: what they make
+    /// is no better known.
+    @Test(arguments: ["keep both", "keep both, first", "workflow"]) func whatACardMakesStaysHereToo(way: String) async throws {
+        let harness = Harness(), model = harness.model, file = harness.temp.file("replaced.png")
+        let made = try #require(await model.run(harness.job(file, location: .sameFolder)).results.first)
+        let card = try #require(model.cards.first)
+        try Data(repeating: 0x55, count: 120_000).write(to: file, options: .atomic)
+        if way != "keep both, first" {
+            model.reprocess(card, choice: OptimiseChoice(compression: .aggressive))
+            #expect(await eventually { model.recent.first?.id != made.id && !card.isWorking && card.staysHere == true })
+        }
+        let last = model.recent.first?.id
+        if way == "workflow" {
+            try model.service.context.pipelines.save(PipelineParser.parse("copy(to: \"%f-copy.png\")", name: "Copy"))
+            model.runPipeline("Copy", on: card)
+        } else {
+            model.convertKeepingBoth(card, to: .webp)
+        }
+        #expect(await eventually { model.recent.first?.id != last && model.activeFiles == 0 })
+        #expect(model.recent.first?.staysHere == true)
+    }
+
     /// A folder that took a card's file's name goes to no upload app.
     @Test func aFolderIsNotHandedOver() async throws {
         let harness = Harness(), model = harness.model, file = harness.temp.file("card.png"), fm = FileManager.default

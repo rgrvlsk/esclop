@@ -364,7 +364,8 @@ extension AppModel {
                 optimise(media, origin: .clipboard, aggressive: aggressive, copy: copy, copied: files, pipeline: { _ in pipeline })
             }
         case let .path(url):
-            optimise([url], origin: .clipboard, aggressive: aggressive, copy: copy, pipeline: { _ in pipeline })
+            // A path L'Esclop wrote there says nothing about which file it was.
+            optimise([url], origin: .clipboard, aggressive: aggressive, copy: copy, adjust: Self.keepingHere(now.marked ? [url.path] : []), pipeline: { _ in pipeline })
         case let .image(data, type), let .base64Image(data, type):
             optimiseImageData(data, type: type, aggressive: aggressive, copy: copy, pipeline: { _ in pipeline })
         case let .address(address):
@@ -408,7 +409,11 @@ extension AppModel {
         }
         let matches = media.compactMap { results[$0.standardizedFileURL] }.filter { $0.backup != nil || $0.output != $0.source }
         guard !matches.isEmpty else {
-            return optimise(media, origin: .clipboard, aggressive: true, copy: copy, copied: copied)
+            // The file itself, which L'Esclop put on the clipboard: only as the log knows it.
+            let unverified = Set(media.filter { file in
+                results[file.standardizedFileURL].map { Self.isVerified($0, there: copy.versions[file.path] ?? .asked(file)) } != true
+            }.map(\.path))
+            return optimise(media, origin: .clipboard, aggressive: true, copy: copy, copied: copied, adjust: Self.keepingHere(unverified))
         }
         // An original with no backup may be another file by now, also since the click for one only the
         // log knew. Harder still works on it, but what it makes is not uploaded on its own.
@@ -443,9 +448,12 @@ extension AppModel {
             items.append(result.output)
         }
         guard !items.isEmpty else { return }
-        optimise(items, origin: .clipboard, aggressive: true, copy: copy, copied: copied, originals: originals, adjust: { [unverified] job in
-            if job.request.sources.contains(where: { unverified.contains($0.path) }) { job.request.staysHere = true }
-        })
+        optimise(items, origin: .clipboard, aggressive: true, copy: copy, copied: copied, originals: originals, adjust: Self.keepingHere(unverified))
+    }
+
+    /// Jobs on any of `paths` are not uploaded on their own.
+    private static func keepingHere(_ paths: Set<String>) -> (inout OptimisationJob) -> Void {
+        { job in if job.request.sources.contains(where: { paths.contains($0.path) }) { job.request.staysHere = true } }
     }
 
     /// Whether another run of `result` may be uploaded on its own: it starts from its backup, or from

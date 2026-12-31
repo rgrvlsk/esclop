@@ -26,12 +26,18 @@ public final class AppIPCHandler: AppRequestHandler {
         let policy = AgentPolicy(origin: job.request.origin, permissions: settings)
         var usesScripts = false
         var uploads = false
-        if case let .pipeline(pipeline) = job.operation, let runner = await model.executor(for: job.request.origin).pipelineRunner {
+        // One pipeline from the check to the run: the one the client held.
+        let held = try HeldPipeline(for: job, in: model.service.context.pipelines)
+        var executor = await model.executor(for: job.request.origin)
+        executor.hold(held)
+        if case let .pipeline(pipeline) = job.operation, let runner = executor.pipelineRunner {
             usesScripts = try runner.usesScripts(pipeline)
             uploads = try runner.usesUploads(pipeline)
         }
         try policy.check(job, pipelineUsesScripts: usesScripts, pipelineUploads: uploads)
-        await model.run(job, events: events)
+        var job = job
+        job.request.askedPipeline = nil
+        await model.run(job, held: held, events: events)
         try Task.checkCancellation()
     }
 

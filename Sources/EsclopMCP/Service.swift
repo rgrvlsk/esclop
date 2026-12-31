@@ -134,6 +134,7 @@ public struct EsclopService: Sendable {
             usesScripts = try runner.usesScripts(pipeline)
             uploads = try runner.usesUploads(pipeline)
             sends = try runner.resolve(pipeline).sendsFiles
+            job.request.askedPipeline = runner.held?.encoded
         }
         try policy.check(job, pipelineUsesScripts: usesScripts, pipelineUploads: uploads)
         // What goes away is each file as it is now, whatever its path holds when its turn comes.
