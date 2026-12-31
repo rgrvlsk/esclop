@@ -108,9 +108,39 @@ enum CropMetadata {
         return starts.contains { data.range(of: $0) != nil } || holdsPicture(data)
     }
 
+    /// Whether a text is, or has in it, encoded data of any kind: 64 characters or more in words
+    /// that are no words, or one word of 128. That holds no picture's 50 bytes; a longer serial
+    /// number or checksum goes with it. The engine has the same rule (`xmp.rs`).
+    private static func isEncoded(_ text: some Sequence<UInt8>) -> Bool {
+        var run = 0
+        let separators = Set(" \t\n\r\u{B}\u{C},;".utf8), inLinks = Set("/?&=.:#%".utf8)
+        for word in text.filter({ $0 != 0 }).split(whereSeparator: separators.contains) {
+            let isLink = (word.starts(with: "http://".utf8) || word.starts(with: "https://".utf8)) && word.count <= 1024
+            let longest = isLink ? word.split(whereSeparator: inLinks.contains).map(\.count).max() ?? 0
+                : word.allSatisfy { $0 < 0x80 } ? word.count / 2 : 0
+            run = !isLink && isCode(word) ? run + word.count : 0
+            if run >= 64 || longest >= 64 { return true }
+        }
+        return false
+    }
+
+    /// Whether a word looks like a piece of base64, hex or a list of numbers.
+    private static func isCode(_ word: ArraySlice<UInt8>) -> Bool {
+        func isDigit(_ byte: UInt8) -> Bool { (0x30 ... 0x39).contains(byte) }
+        func isUpper(_ byte: UInt8) -> Bool { (0x41 ... 0x5A).contains(byte) }
+        func isLower(_ byte: UInt8) -> Bool { (0x61 ... 0x7A).contains(byte) }
+        func isHex(_ byte: UInt8) -> Bool { isDigit(byte) || (0x41 ... 0x46).contains(byte & 0xDF) }
+        let signs = Set("+/=_-".utf8)
+        guard word.allSatisfy({ isDigit($0) || isUpper($0) || isLower($0) || signs.contains($0) }) else { return false }
+        return word.count >= 16 || word.count <= 4 && word.allSatisfy(isHex)
+            || word.contains(where: isDigit) && word.contains { isUpper($0) || isLower($0) }
+            || word.dropFirst().contains(where: isUpper) && word.contains(where: isLower)
+    }
+
     /// Whether a text is, or has in it, a picture written as base64 (also as in web addresses) or
     /// hex, told by how a JPEG, PNG, WebP, GIF, HEIC, AVIF or TIFF starts, so of any length (the engine's `holds_picture` has the same rule).
     static func holdsPicture(_ text: some Sequence<UInt8>) -> Bool {
+        if isEncoded(text) { return true }
         let text = Data(text.filter { $0 != 0 && $0 != 0x20 && !(9 ... 13).contains($0) })
         let lower = Data(text.map { (0x41 ... 0x5A).contains($0) ? $0 | 0x20 : $0 })
         return ["/9j/", "_9j_", "iVBORw0KGgo", "UklGR", "R0lGOD", "Z0eXB", "SUkqA", "TU0AK"].contains { text.range(of: Data($0.utf8)) != nil }

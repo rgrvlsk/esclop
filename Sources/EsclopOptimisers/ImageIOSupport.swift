@@ -334,52 +334,9 @@ enum ImageIOCodec {
         return found
     }
 
-    /// Whether a PNG, WebP or JPEG has something `metadata.strip` removes and ImageIO does not show:
-    /// a PNG's texts of any name, its date, private chunks and data after the end; a WebP's XMP and
-    /// unknown chunks; a JPEG's segments of other programs. None is left after a strip. What is only
-    /// technical is not counted: the colour, a gain map's index, Apple's index of a PNG's data.
-    static func hasPrivateBlocks(_ url: URL) -> Bool {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return false }
-        func number(_ at: Int, little: Bool) -> Int {
-            (0 ..< 4).reduce(0) { $0 | Int(data[at + $1]) << (8 * (little ? $1 : 3 - $1)) }
-        }
-        func name(_ at: Int) -> String { String(decoding: data[at ..< at + 4], as: UTF8.self) }
-        if data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
-            let plain: Set = ["tRNS", "bKGD", "sBIT", "hIST", "sPLT", "pHYs", "acTL", "fcTL", "fdAT", "iCCP", "sRGB", "gAMA", "cHRM", "cICP", "mDCV", "cLLI", "iDOT", "eXIf"]
-            var at = 8
-            while at + 12 <= data.count {
-                let chunk = name(at + 4), isCritical = data[at + 4] & 0x20 == 0
-                if !isCritical, !plain.contains(chunk) { return true }
-                at += 12 + number(at, little: false)
-                if chunk == "IEND" { return at < data.count }
-            }
-        } else if data.count > 12, data.starts(with: Data("RIFF".utf8)), name(8) == "WEBP" {
-            let plain: Set = ["VP8 ", "VP8L", "VP8X", "ALPH", "ANIM", "ANMF", "ICCP", "EXIF"]
-            var at = 12
-            while at + 8 <= data.count {
-                if !plain.contains(name(at)) { return true }
-                let size = number(at + 4, little: true)
-                at += 8 + size + size % 2
-            }
-        } else {
-            return jpegHeaderSegments(data).contains { marker, range in
-                func starts(_ texts: String...) -> Bool { texts.contains { data[(range.lowerBound + 4)...].starts(with: Data($0.utf8)) } }
-                return switch marker {
-                case 0xE0: !starts("JFIF\0")
-                case 0xE1: !starts("Exif\0", "http://ns.adobe.com/")
-                case 0xE2: !starts("ICC_PROFILE\0", "MPF\0", "urn:iso:std:iso:ts:21496")
-                case 0xEE: !starts("Adobe")
-                case 0xE3 ... 0xEF: true
-                default: false
-                }
-            }
-        }
-        return false
-    }
-
     /// Whether a JPEG has a COM segment before its first scan, walking the segments by their
-    /// lengths (the bytes 0xFF 0xFE can sit inside another segment). ponytail: a progressive
-    /// JPEG's comment between scans, or one after the end, is not seen; walk the scans if one turns up.
+    /// lengths (the bytes 0xFF 0xFE can sit inside another segment). One between a progressive JPEG's
+    /// scans, or after the end, is the engine's to see (`ImageEngine.hasPrivateData`).
     static func hasJPEGComment(_ data: Data) -> Bool {
         let bytes = [UInt8](data)
         guard bytes.starts(with: [0xFF, 0xD8]) else { return false }

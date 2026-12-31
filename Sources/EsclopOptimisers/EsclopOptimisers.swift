@@ -329,7 +329,9 @@ public struct EsclopEngine: OptimisationEngine {
         let strip = kind == .audio ? request.stripMetadata == true : Plan(operation: .optimise, request: request, env: env).strip
         guard strip else { return false }
         switch kind {
-        case .image: return !ImageIOCodec.personalMetadata(source).isEmpty || ImageIOCodec.hasPrivateBlocks(source)
+        case .image: 
+            if !ImageIOCodec.personalMetadata(source).isEmpty { return true }
+            return await ImageEngine(env: env).hasPrivateData(source)
         case .video, .audio: return await (try? MediaInfo.probe(source, tools: env.tools))?.personalTags.isEmpty == false
         case .pdf: return PDFEngine.hasPersonalMetadata(source)
         }
@@ -447,12 +449,15 @@ public struct EsclopEngine: OptimisationEngine {
                 sameFolderTemplate: env.value(EsclopSettings.sameFolderNameTemplate)
             )
             // A template naming the source itself leaves it as it is.
-            if destination.standardizedFileURL.path != source.standardizedFileURL.path {
+            if !isSameName(destination, source) {
                 let fm = FileManager.default
+                if case .path = request.location { try OutputLocation.checkExtension(of: destination, matches: source.pathExtension) }
                 try request.protectedOriginals?.checkWrite(to: destination)
                 try Paths.ensure(destination.deletingLastPathComponent())
                 let there = Occupant(destination, known: request.pipelineInput?.known(at: destination))
-                let overwritten = there.version == nil ? nil : try env.backups.backUp(destination, requestID: request.id)
+                let original = request.pipelineInput?.original(at: destination) ?? destination
+                let overInput = request.pipelineInput.map { isSameName($0.url, destination) } == true
+                let overwritten = there.version == nil ? nil : try env.backups.backUp(original, requestID: request.id)
                 let staging = destination.deletingLastPathComponent()
                     .appendingPathComponent(".\(destination.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
                 do {
@@ -466,7 +471,7 @@ public struct EsclopEngine: OptimisationEngine {
                     throw error
                 }
                 output = destination
-                if request.pipelineInput?.isAt(destination) == true { backup = overwritten?.backup }
+                if overInput { backup = overwritten?.backup }
             }
         }
         return OptimisationResult(

@@ -606,6 +606,10 @@ pub struct ProbeInfo {
     /// drops those when it rewrites the file; route such files to ImageIO to keep them.
     #[serde(default)]
     pub multi_picture: bool,
+    /// JPEG, PNG and WebP: has something `metadata.strip` removes that says more than how to show
+    /// the picture. Absent for a file whose structure it cannot follow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_data: Option<bool>,
 }
 
 /// `result` of `hello`.

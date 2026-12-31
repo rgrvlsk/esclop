@@ -567,9 +567,10 @@ public final class AppModel {
                     }
                 }
                 result.origin = job.request.origin
-                // A pipeline whose filter turned the file away, or whose steps left it as it was.
+                // A pipeline whose filter stopped the file (an earlier step may have copied it, its
+                // place and all), or whose steps left it as it was.
                 if case .pipeline = job.operation {
-                    madeNothing = result.output.standardizedFileURL == source.standardizedFileURL && FileVersion(source) == read
+                    madeNothing = result.stoppedByFilter == true || (result.output.standardizedFileURL == source.standardizedFileURL && FileVersion(source) == read)
                 }
                 if let dropOriginal {
                     result = Self.dropCopySettled(result, workingCopy: source, version: dropOriginal.version, of: dropOriginal.original)

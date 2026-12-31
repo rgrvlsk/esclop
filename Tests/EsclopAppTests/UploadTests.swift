@@ -579,6 +579,8 @@ struct SilentServer {
         harness.model.upload(ownCard, to: nil, since: 0, copy: spare)
         #expect(copies(named: "spare.png").isEmpty)
         uploader.answer()
+        // Gone before the test ends: a copy left behind would fail the next run.
+        #expect(await eventually { copies(named: "own.png").isEmpty })
     }
 
     /// An upload asked for by the command line or an agent sends the file as it was then, whatever
@@ -616,7 +618,7 @@ struct SilentServer {
         let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
         uploader.answer()
         try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
-        for (name, steps) in [("Rejects", "if(regex: \"^never$\") -> optimise"), ("Only a filter", "if(regex: \"png\")")] {
+        for (name, steps) in [("Rejects", "if(regex: \"^never$\") -> optimise"), ("Only a filter", "if(regex: \"png\")"), ("Copies first", "copy(to: \"before-filter.png\") -> if(regex: \"^never$\") -> stripExif")] {
             try harness.model.service.context.pipelines.save(PipelineParser.parse(steps, name: name))
             var job = harness.job(harness.temp.png("\(name).png"), origin: .dropZone)
             job.operation = .pipeline(name)

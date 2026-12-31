@@ -24,7 +24,7 @@ pub fn strip(req: &Request, ctx: &Ctx) -> Result<OpResult> {
                 .map(|x| (meta::APP1, meta::exif_app1(&x)))
                 .into_iter()
                 .collect();
-            (meta::jpeg_rebuild(&parts, &extra, |s| !s.is_metadata() || (keep_icc && s.is_icc())), jpeg_size(&parts))
+            (meta::jpeg_rebuild(&parts, &extra, |s| !s.is_metadata() || (keep_icc && s.is_icc()))?, jpeg_size(&parts))
         }
         Format::Png => {
             let chunks = meta::png_chunks(&bytes)?;
@@ -40,6 +40,10 @@ pub fn strip(req: &Request, ctx: &Ctx) -> Result<OpResult> {
         Format::Gif => (meta::gif_strip(&bytes)?, gif_size(&bytes)),
         other => return Err(EngineError::unsupported(format!("metadata.strip does not handle {}", other.name()))),
     };
+    // Read back by the same rules: a strip never says it removed what stayed.
+    if meta::has_private_data(&data)? == Some(true) {
+        return Err(EngineError::encode("some of the metadata could not be removed"));
+    }
     let enc = Encoded { bytes: data, width: w, height: h, format: Some(fmt), lossy: false, ..Default::default() };
     finish(&target, bytes.len() as u64, enc, p.allow_larger.unwrap_or(true), ignored, ctx)
 }

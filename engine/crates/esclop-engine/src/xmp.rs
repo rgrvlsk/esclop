@@ -81,10 +81,46 @@ pub fn for_crop(xmp: &[u8]) -> Option<Vec<u8>> {
 /// properties are texts to read, but some tool may use a comment as a place for data. Told by how
 /// a JPEG, PNG, WebP, GIF, HEIC, AVIF or TIFF starts, so of any length; the app has the same rule.
 pub fn holds_picture(text: &[u8]) -> bool {
+    if is_encoded(text) {
+        return true;
+    }
     let text: Vec<u8> = text.iter().copied().filter(|b| *b != 0 && !b.is_ascii_whitespace()).collect();
     let has = |start: &str| text.windows(start.len()).any(|w| w.eq_ignore_ascii_case(start.as_bytes()));
     PICTURE_STARTS.iter().any(|start| text.windows(start.len()).any(|w| w == start.as_bytes()))
         || HEX_STARTS.into_iter().any(has)
+}
+
+/// Whether a text is, or has in it, encoded data of any kind: 64 characters or more in words that
+/// are no words, or one word of 128. That holds no picture's 50 bytes; a longer serial number or
+/// checksum goes with it. The app has the same rule.
+fn is_encoded(text: &[u8]) -> bool {
+    let text: Vec<u8> = text.iter().copied().filter(|b| *b != 0).collect();
+    let mut run = 0;
+    for word in text.split(|b| b.is_ascii_whitespace() || matches!(b, b',' | b';')).filter(|w| !w.is_empty()) {
+        let is_link = [&b"http://"[..], b"https://"].iter().any(|s| word.starts_with(s)) && word.len() <= 1024;
+        let longest = if is_link {
+            word.split(|b| b"/?&=.:#%".contains(b)).map(<[u8]>::len).max().unwrap_or(0)
+        } else if word.is_ascii() {
+            word.len() / 2
+        } else {
+            0
+        };
+        run = if !is_link && is_code(word) { run + word.len() } else { 0 };
+        if run >= 64 || longest >= 64 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a word looks like a piece of base64, hex or a list of numbers.
+fn is_code(word: &[u8]) -> bool {
+    let any = |of: fn(&u8) -> bool| word.iter().any(of);
+    word.iter().all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(b))
+        && (word.len() >= 16
+            || word.len() <= 4 && word.iter().all(u8::is_ascii_hexdigit)
+            || any(u8::is_ascii_digit) && any(u8::is_ascii_alphabetic)
+            || word[1..].iter().any(u8::is_ascii_uppercase) && any(u8::is_ascii_lowercase))
 }
 
 /// In base64, also the one for web addresses.
@@ -432,6 +468,40 @@ mod tests {
             assert!(!out.contains("PICTURE"), "{out}");
         }
         assert_eq!(kept("g:image='x'", ""), None);
+    }
+
+    /// The app's test has the same lists.
+    #[test]
+    fn encoded_data_of_any_kind_is_no_text() {
+        let line = "Qk02AAAAAAAAADYAAAAoAAAAIAAAABIAAAABABgAAAAAAMAGAAATCwAAEwsAAAAAAAAAAAAAGRnmGRnmGRnm";
+        let hex =
+            "42 4d 36 00 00 00 00 00 36 00 00 00 28 00 00 00 20 00 00 00 12 00 00 00 01 00 18 00 00 00 00 00 c0 06";
+        let spaced = |n: usize| line.as_bytes().chunks(n).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>();
+        for text in [
+            line.to_string(),
+            format!("Preview: {line}"),
+            spaced(40).join("\n"),
+            spaced(20).join(" "),
+            hex.to_string(),
+            hex.replace(' ', ", "),
+            hex.replace(' ', ""),
+            "\\x42\\x4d\\x36".repeat(12),
+            format!("https://example.com/{line}"),
+        ] {
+            assert!(holds_picture(text.as_bytes()), "{text}");
+        }
+        for text in [
+            "Harbour wall at dusk, seen from the old customs house. Photographed 2026-01-02 03:04:05 +0100.",
+            "Donaudampfschifffahrtsgesellschaftskapitän Rechtsschutzversicherungsgesellschaften",
+            "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.ca?utm_source=lesclop&ref=caption",
+            "3F2504E0-4F89-11D3-9A0C-0305E82C3301",
+            "IMG_2026_0102_030405_Barcelona_Port-Vell_edited-3.jpg",
+            "41.38, 2.17; 12 31 2026 10 20 30; ISO 100 f/2.8 1/250 s 35 mm",
+            "NASA ESA CSA STSCI WEBB HUBBLE CHANDRA SPITZER KEPLER TESS CASSINI HUYGENS GALILEO",
+            "港の壁の夕暮れ、古い税関から見た風景。写真は二〇二六年一月二日に撮影されました。港の壁の夕暮れ、古い税関から見た風景。",
+        ] {
+            assert!(!holds_picture(text.as_bytes()), "{text}");
+        }
     }
 
     #[test]

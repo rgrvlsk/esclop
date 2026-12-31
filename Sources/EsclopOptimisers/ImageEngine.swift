@@ -682,6 +682,16 @@ struct ImageEngine: Sendable {
 
     // MARK: Metadata
 
+    /// Whether a JPEG, PNG or WebP has something the engine's strip removes and ImageIO does not
+    /// show: texts of any name, data of unknown kinds, unknown tags. The engine finds it with the
+    /// rules it strips by, so a file it stripped has none.
+    func hasPrivateData(_ source: URL) async -> Bool {
+        guard let format = ImageInfo.probe(source)?.format, [.jpeg, .png, .webp].contains(format),
+              await env.images.capabilitiesIfAvailable() != nil
+        else { return false }
+        return (try? await env.images.call("probe", input: source))?.raw["probe"]?.objectValue?["private_data"]?.boolValue == true
+    }
+
     func stripMetadata(_ source: URL, work: WorkFolder) async throws -> Produced {
         guard let info = ImageInfo.probe(source), let format = info.format else {
             throw Self.unreadableOrUnsupported(source)
@@ -841,7 +851,9 @@ extension ImageIOCodec {
             guard end <= record.count else { break }
             let value = record[at + 5 ..< end]
             if (1 ... 2).contains(record[at + 1]), record[at + 2] <= 135, record[at + 2] != 125,
-               !CropMetadata.holdsPictureBytes(Data(value))
+               !CropMetadata.holdsPictureBytes(Data(value)),
+               // The short ones are numbers and codes; a longer one with control characters is no text.
+               value.count <= 16 || !value.contains(where: { (1 ... 8).contains($0) || (14 ... 26).contains($0) || (28 ... 31).contains($0) })
             { kept += record[at ..< end] }
             at = end
         }

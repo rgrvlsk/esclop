@@ -220,6 +220,13 @@
           "maximum": 255,
           "minimum": 0
         },
+        "private_data": {
+          "description": "JPEG, PNG and WebP: has something `metadata.strip` removes that says more than how to show\nthe picture. Absent for a file whose structure it cannot follow.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "progressive": {
           "description": "JPEG: progressive scans.",
           "type": [

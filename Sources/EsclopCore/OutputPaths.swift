@@ -30,7 +30,7 @@ package struct FileIdentity: Hashable, Codable, Sendable {
 /// Which content a file held at one moment: the same file, size and modification date. Extended
 /// attributes do not count, so a Finder tag or L'Esclop's own mark is no change.
 // ponytail: no hash; an edit that keeps the size and puts the exact date back passes.
-package struct FileVersion: Equatable, Sendable {
+package struct FileVersion: Hashable, Codable, Sendable {
     private let inode: ino_t
     private let size: off_t
     private let seconds: Int
@@ -54,6 +54,21 @@ package struct FileVersion: Equatable, Sendable {
         guard let now = FileVersion(url) else { throw EsclopError.fileNotFound(url.path) }
         if now != self { throw EsclopError.changedMeanwhile }
     }
+}
+
+/// Whether two paths name one file by one name: written with another case or accent, or through a
+/// linked folder. A hard link or a symbolic link of its own is another name.
+package func isSameName(_ one: URL, _ other: URL) -> Bool {
+    if one.standardizedFileURL.path == other.standardizedFileURL.path { return true }
+    func canonical(_ url: URL) -> String? {
+        var info = stat()
+        // New URLs: one that is kept remembers what it was once told.
+        let url = URL(fileURLWithPath: url.path)
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT != S_IFLNK else { return nil }
+        return (try? url.resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath
+    }
+    guard let first = canonical(one) else { return false }
+    return first == canonical(other)
 }
 
 /// What is at a path that a result is about to take. Made before the backup of it, so that the
@@ -118,6 +133,13 @@ package final class PipelineInput: @unchecked Sendable, Codable {
         guard let file = FileIdentity(url) else { return false }
         return file == FileIdentity(other)
     }
+
+    /// The input's own path when `other` is another spelling of it: what a backup made there is
+    /// the original of. Any other file is its own.
+    package func original(at other: URL) -> URL { isSameName(url, other) ? url : other }
+
+    /// The version the run last read or wrote at the input's path.
+    package var current: FileVersion? { lock.withLock { version } }
 
     /// The only version a step may replace or delete at `destination`; nil for any other file.
     package func known(at destination: URL) -> FileVersion? {

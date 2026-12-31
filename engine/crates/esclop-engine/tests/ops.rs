@@ -222,6 +222,90 @@ fn metadata_strip_is_lossless_for_every_container() {
     assert!(size(&out) <= size(&gif));
 }
 
+/// A progressive JPEG has segments between its scans. They hold any bytes, also those of an end of
+/// image, and can say as much as those before the first scan.
+#[test]
+fn metadata_strip_follows_a_jpeg_to_its_end() {
+    let d = Dir::new();
+    let src = d.write("s.jpg", &photo_jpeg(160, 120, 90));
+    let made = d.path("progressive.jpg");
+    ok(&one_shot("jpeg.optimise", req(&src, &made, json!({"strip": true, "progressive": true, "allow_larger": true}))));
+    let clean = std::fs::read(&made).unwrap();
+    // The second scan's tables: after the first scan's data.
+    let first = clean.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+    let at = (first + 2..clean.len()).find(|i| clean[*i] == 0xFF && matches!(clean[i + 1], 0xC4 | 0xDA)).unwrap();
+    let segment =
+        |marker: u8, data: &[u8]| [&[0xFF, marker][..], &(data.len() as u16 + 2).to_be_bytes(), data].concat();
+    let with = |extra: &[u8]| [&clean[..at], extra, &clean[at..]].concat();
+    let probe = |bytes: &[u8]| {
+        let file = d.write("probe.jpg", bytes);
+        let r = one_shot("probe", json!({"input": file}));
+        ok(&r)["probe"]["private_data"].clone()
+    };
+    assert_eq!(probe(&clean), json!(false));
+    for (name, bytes) in [
+        ("APP13", with(&segment(0xED, b"private \xFF\xD9 private"))),
+        ("comment", with(&segment(0xFE, b"taken by someone"))),
+        ("fill bytes", with(&[&[0xFF, 0xFF][..], &segment(0xFE, b"\xFF\xD9")].concat())),
+        ("JFXX", [&clean[..2], &segment(0xE0, b"JFXX\0\x10 thumbnail"), &clean[2..]].concat()),
+        ("after the end", [&clean[..], b"private"].concat()),
+    ] {
+        assert_eq!(probe(&bytes), json!(true), "{name}");
+        let (file, out) = (d.write("p.jpg", &bytes), d.path("o.jpg"));
+        ok(&one_shot("metadata.strip", req(&file, &out, json!({}))));
+        assert_eq!(std::fs::read(&out).unwrap(), clean, "{name}");
+    }
+    // Cut inside a segment: refused, and nothing is written.
+    let cut = with(&segment(0xED, &[7; 300]));
+    let (file, out) = (d.write("cut.jpg", &cut[..at + 100]), d.path("cut-out.jpg"));
+    assert!(one_shot("metadata.strip", req(&file, &out, json!({}))).get("error").is_some());
+    assert!(!out.exists());
+}
+
+/// Tags no reader shows, a thumbnail and a chunk inside a frame.
+#[test]
+fn private_data_is_seen_where_it_is_removed() {
+    let d = Dir::new();
+    let entry = |tag: u16, kind: u16, count: u32, value: u32| {
+        [&tag.to_le_bytes()[..], &kind.to_le_bytes(), &count.to_le_bytes(), &value.to_le_bytes()].concat()
+    };
+    let exif = |entries: &[Vec<u8>], next: u32| {
+        [&b"II\x2a\0\x08\0\0\0"[..], &(entries.len() as u16).to_le_bytes(), &entries.concat(), &next.to_le_bytes()]
+            .concat()
+    };
+    let plain = photo_jpeg(64, 48, 90);
+    for (name, block, private) in [
+        ("orientation", exif(&[entry(0x0112, 3, 1, 6)], 0), false),
+        ("an unknown tag", exif(&[entry(0x0112, 3, 1, 6), entry(0xC7EF, 2, 4, 0x0074_6573)], 0), true),
+        ("another directory", exif(&[entry(0x0112, 3, 1, 6)], 8), true),
+        ("no directory", b"II\x2a\0".to_vec(), true),
+    ] {
+        let app1 = [&b"Exif\0\0"[..], &block].concat();
+        let head = [&[0xFF, 0xD8, 0xFF, 0xE1][..], &(app1.len() as u16 + 2).to_be_bytes(), &app1].concat();
+        let file = d.write("e.jpg", &[&head[..], &plain[2..]].concat());
+        assert_eq!(ok(&one_shot("probe", json!({"input": file})))["probe"]["private_data"], json!(private), "{name}");
+        let out = d.path("e-out.jpg");
+        ok(&one_shot("metadata.strip", req(&file, &out, json!({}))));
+        assert_eq!(ok(&one_shot("probe", json!({"input": out})))["probe"]["private_data"], json!(false), "{name}");
+    }
+
+    let gif = d.write("a.gif", &anim_gif(40, 30, 2));
+    let webp = d.path("a.webp");
+    ok(&one_shot("webp.encode", req(&gif, &webp, json!({"strip": true}))));
+    let clean = std::fs::read(&webp).unwrap();
+    let at = clean.windows(4).position(|w| w == b"ANMF").unwrap();
+    let length = u32::from_le_bytes(clean[at + 4..at + 8].try_into().unwrap());
+    let end = at + 8 + length as usize;
+    let mut bytes = [&clean[..end], b"PRIV\x08\0\0\0secret!!", &clean[end..]].concat();
+    bytes[at + 4..at + 8].copy_from_slice(&(length + 16).to_le_bytes());
+    let riff = bytes.len() as u32 - 8;
+    bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+    let (file, out) = (d.write("p.webp", &bytes), d.path("o.webp"));
+    assert_eq!(ok(&one_shot("probe", json!({"input": file})))["probe"]["private_data"], json!(true));
+    ok(&one_shot("metadata.strip", req(&file, &out, json!({}))));
+    assert_eq!(std::fs::read(&out).unwrap(), clean);
+}
+
 #[test]
 fn webp_and_avif_encode_from_png_and_jpeg() {
     let d = Dir::new();
@@ -615,7 +699,7 @@ fn a_crop_keeps_metadata_but_no_preview_of_the_whole_picture() {
     let parts = meta::JpegParts::parse(&photo).unwrap();
     let markers = [(meta::APP1, meta::exif_app1(&exif)), (meta::APP1, xmp)];
     let d = Dir::new();
-    let src = d.write("p.jpg", &meta::jpeg_rebuild(&parts, &markers, |_| true));
+    let src = d.write("p.jpg", &meta::jpeg_rebuild(&parts, &markers, |_| true).unwrap());
     let has = |p: &std::path::Path, what: &[u8]| std::fs::read(p).unwrap().windows(what.len()).any(|w| w == what);
     let (binary, hex) = (&thumbnail[200..240], &text.as_bytes()[400..480]);
     assert!(has(&src, binary) && has(&src, hex));

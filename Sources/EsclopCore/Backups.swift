@@ -28,6 +28,9 @@ public struct BackupEntry: Codable, Hashable, Sendable, Identifiable {
     public var requestID: UUID?
     public var createdAt: Date
     public var bytes: Int
+    /// What the result was as it took the original's place: a restore replaces only that, and puts
+    /// anything else aside. nil in backups made before 0.2.4.
+    package var placed: FileVersion?
 
     public init(id: UUID, original: URL, backup: URL, output: URL?, requestID: UUID?, createdAt: Date, bytes: Int) {
         self.id = id
@@ -99,8 +102,15 @@ public struct BackupStore: Sendable {
     /// Records what replaced the original once the result is in place.
     @discardableResult
     public func setOutput(_ output: URL, for entry: BackupEntry) throws -> BackupEntry {
+        try setOutput(output, for: entry, placed: FileVersion(output))
+    }
+
+    /// The same with the version put there, which may no longer be the one at `output`.
+    @discardableResult
+    package func setOutput(_ output: URL, for entry: BackupEntry, placed: FileVersion?) throws -> BackupEntry {
         var updated = entry
         updated.output = output.standardizedFileURL
+        updated.placed = placed
         try write(updated)
         return updated
     }
@@ -172,7 +182,7 @@ public struct BackupStore: Sendable {
             // Seen before it is judged: an edit saved right after is not replaced.
             let there = Occupant(original)
             if there.version != nil {
-                if Self.holdsOutput(of: result) {
+                if entry(forBackup: backup)?.placed.map({ $0 == there.version }) ?? Self.holdsOutput(of: result) {
                     try there.replace(with: staging)
                 } else {
                     do {
@@ -204,8 +214,9 @@ public struct BackupStore: Sendable {
     /// One sentence for people, translated by the app (no file name: the card names it).
     public static let untrashableEdit = "The file changed after it was optimised and could not go to the Trash, so it was left as it is."
 
-    /// Whether the file at the source path is still the output `result` wrote: same file, same
-    /// size, and not modified after the result finished.
+    /// For a backup that does not know the version put in place (before 0.2.4): whether the file at
+    /// the source path is still the output `result` wrote: same file, same size, and not modified
+    /// after the result finished.
     // ponytail: size and date, no hash; an edit that keeps the exact size and backdates the file
     // passes. Store a hash in the result if that ever matters.
     static func holdsOutput(of result: OptimisationResult) -> Bool {

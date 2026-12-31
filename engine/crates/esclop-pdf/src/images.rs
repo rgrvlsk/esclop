@@ -363,7 +363,9 @@ fn jpx_image(
     let target = (((w as f64 * need).ceil() as u32).max(1), ((h as f64 * need).ceil() as u32).max(1));
     let settings = hayro_jpeg2000::DecodeSettings { target_resolution: Some(target), ..Default::default() };
     let stored = stream.content.len();
-    let Some(kept) = jpx::Bookkeeping::of(&stream.content).filter(|k| k.bytes <= MAX_IMAGE as u64) else {
+    let Some(kept) =
+        jpx::Bookkeeping::of(&stream.content).filter(|k| k.bytes <= MAX_IMAGE as u64 && k.to_open(stored) <= MAX_IMAGE)
+    else {
         return Ok(None);
     };
     let open = || hayro_jpeg2000::Image::new(&stream.content, &settings).ok();

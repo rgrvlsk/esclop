@@ -171,13 +171,29 @@ fn harmless(e: &IfdEntry) -> bool {
             (0x9286 | 0x001B | 0x001C, 7) => {
                 let set = e.value.get(..8).unwrap_or_default();
                 [&b"ASCII\0\0\0"[..], b"UNICODE\0", b"JIS\0\0\0\0\0", &[0; 8]].contains(&set)
-                    && !holds_picture(&e.value)
+                    && if set == b"UNICODE\0" { is_utf16(&e.value[8..]) } else { !has_controls(&e.value[8..]) }
+                    && !holds_picture(&e.value[8..])
             }
-            (0x9C9B..=0x9C9F, 1 | 7) => !holds_picture(&e.value),
-            (_, 2) => !e.value.iter().any(|b| matches!(b, 1..=8 | 14..=31)) && !holds_picture(&e.value),
+            (0x9C9B..=0x9C9F, 1 | 7) => is_utf16(&e.value) && !holds_picture(&e.value),
+            (_, 2) => !has_controls(&e.value) && !holds_picture(&e.value),
             // The longest number is the six fractions of PrimaryChromaticities.
             _ => e.value.len() <= 48,
         }
+}
+
+/// Whether bytes said to be a text have control characters no text has (an escape sets the
+/// character set of a Japanese one).
+fn has_controls(b: &[u8]) -> bool {
+    b.iter().any(|b| matches!(b, 1..=8 | 14..=26 | 28..=31))
+}
+
+/// Whether bytes are UTF-16 to read, in the order that has its zeros where a text has them.
+fn is_utf16(b: &[u8]) -> bool {
+    let (pairs, _) = b.as_chunks::<2>();
+    let zeros = |at: usize| pairs.iter().filter(|p| p[at] == 0).count();
+    let big = zeros(0) > zeros(1);
+    let units = pairs.iter().map(|p| if big { u16::from_be_bytes(*p) } else { u16::from_le_bytes(*p) });
+    char::decode_utf16(units).all(|c| c.is_ok_and(|c| !matches!(c as u32, 1..=8 | 14..=31)))
 }
 
 /// Whether a text has a picture in it, as bytes or written out. The app has the same rule.
@@ -345,7 +361,7 @@ impl Segment<'_> {
         self.marker == APP2 && self.data.starts_with(MPF_ID)
     }
     pub fn is_jfif(&self) -> bool {
-        self.marker == APP0 && (self.data.starts_with(b"JFIF\0") || self.data.starts_with(b"JFXX\0"))
+        self.marker == APP0 && self.data.starts_with(b"JFIF\0")
     }
     pub fn is_adobe(&self) -> bool {
         self.marker == APP14 && self.data.starts_with(b"Adobe")
@@ -401,15 +417,10 @@ impl<'a> JpegParts<'a> {
 
     /// Fails when the image data stops before its end-of-image marker: a file cut short (a broken
     /// download or copy). Decoders fill the missing rows with grey and say nothing, so the result
-    /// would look like a saving. In scan data a 0xFF byte is always stuffed or a marker, so 0xFF
-    /// 0xD9 there is the end; an EXIF thumbnail's own end lies before the first scan. Without
-    /// it, a file whose rows all decode from data that is there (only the marker is missing, and
-    /// Preview opens it) passes: `bytes` is the whole file.
-    /// ponytail: searches everything after the first scan, so a progressive file cut short whose
-    /// later tables (DHT, DQT, COM between scans) hold those two bytes still passes. Walk the
-    /// segments between scans if such a file is ever seen.
+    /// would look like a saving. Without the marker, a file whose rows all decode from data that
+    /// is there (only the marker is missing, and Preview opens it) passes: `bytes` is the whole file.
     pub fn check_complete(&self, bytes: &[u8]) -> Result<()> {
-        if self.scan.windows(2).any(|w| w == [0xFF, 0xD9]) || crate::codec::jpeg::decodes_every_row(bytes) {
+        if JpegTail::parse(self.scan).is_ok_and(|t| t.complete) || crate::codec::jpeg::decodes_every_row(bytes) {
             Ok(())
         } else {
             Err(EngineError::decode("JPEG is cut short: it has no end-of-image marker"))
@@ -518,7 +529,7 @@ pub fn jpeg_markers_to_carry(
     let keep_icc = keep.contains(&Keep::Icc);
     let keep_orientation = keep.contains(&Keep::Orientation);
     for s in &parts.segments {
-        if !matches!(s.marker, 0xE0..=0xEF | COM) || s.is_jfif() || s.is_adobe() || s.is_mpf() {
+        if !matches!(s.marker, 0xE1..=0xEF | COM) || s.is_adobe() || s.is_mpf() {
             continue;
         }
         if strip {
@@ -641,13 +652,16 @@ pub fn icc_app2(icc: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Rebuilds a JPEG with only the segments `keep_segment` accepts, then the scan data verbatim.
-/// Anything after the end-of-image marker (MPF secondary images) is dropped with the index.
+/// Rebuilds a JPEG with only the segments `keep_segment` accepts, before the first scan and
+/// between scans; the coded picture stays byte for byte. What follows the end-of-image marker (MPF
+/// secondary images) is dropped with the index, and so is a thumbnail in the JFIF header. Fails for
+/// a file it cannot follow to its end, instead of cutting it short.
 pub fn jpeg_rebuild(
     parts: &JpegParts,
     extra_app: &[(u8, Vec<u8>)],
     keep_segment: impl Fn(&Segment) -> bool,
-) -> Vec<u8> {
+) -> Result<Vec<u8>> {
+    let tail = JpegTail::parse(parts.scan)?;
     let mut out = Vec::with_capacity(parts.scan.len() + 4096);
     out.extend_from_slice(&[0xFF, 0xD8]);
     let mut wrote_extra = extra_app.is_empty();
@@ -660,7 +674,7 @@ pub fn jpeg_rebuild(
             wrote_extra = true;
         }
         if keep_segment(s) {
-            push_segment(&mut out, s.marker, s.data);
+            push_kept(&mut out, s);
         }
     }
     if !wrote_extra {
@@ -668,8 +682,29 @@ pub fn jpeg_rebuild(
             push_segment(&mut out, *m, d);
         }
     }
-    out.extend_from_slice(scan_until_eoi(parts.scan));
-    out
+    for piece in &tail.pieces {
+        match piece {
+            Piece::Picture(bytes) => out.extend_from_slice(bytes),
+            Piece::Segment(s) if keep_segment(s) => push_kept(&mut out, s),
+            Piece::Segment(_) => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The bytes of a JFIF and an Adobe header that mean something; a thumbnail or anything else follows.
+const JFIF_LENGTH: usize = 14;
+const ADOBE_LENGTH: usize = 12;
+
+fn push_kept(out: &mut Vec<u8>, s: &Segment) {
+    if s.is_jfif() && s.data.len() > JFIF_LENGTH {
+        // Without its thumbnail: 0 by 0.
+        push_segment(out, s.marker, &[&s.data[..JFIF_LENGTH - 2], &[0, 0]].concat());
+    } else if s.is_adobe() {
+        push_segment(out, s.marker, &s.data[..s.data.len().min(ADOBE_LENGTH)]);
+    } else {
+        push_segment(out, s.marker, s.data);
+    }
 }
 
 fn push_segment(out: &mut Vec<u8>, marker: u8, data: &[u8]) {
@@ -678,18 +713,159 @@ fn push_segment(out: &mut Vec<u8>, marker: u8, data: &[u8]) {
     out.extend_from_slice(data);
 }
 
-/// The scan data up to and including the first EOI that ends the primary image.
-fn scan_until_eoi(scan: &[u8]) -> &[u8] {
-    // Inside entropy-coded data 0xFF is always followed by 0x00 or a restart marker, so the
-    // first FFD9 is the end of the primary image.
-    let mut i = 0;
-    while i + 1 < scan.len() {
-        if scan[i] == 0xFF && scan[i + 1] == 0xD9 {
-            return &scan[..i + 2];
-        }
-        i += 1;
+/// A JPEG from its first scan on: a progressive one has more scans, with tables and any other
+/// segment between them.
+struct JpegTail<'a> {
+    pieces: Vec<Piece<'a>>,
+    /// Whether it ends with the end-of-image marker; without it, it ends where the file does.
+    complete: bool,
+    /// Where the picture ends in the data.
+    end: usize,
+}
+
+enum Piece<'a> {
+    /// Scans and tables, as they are.
+    Picture(&'a [u8]),
+    /// An APPn or a comment.
+    Segment(Segment<'a>),
+}
+
+impl<'a> JpegTail<'a> {
+    /// `scan` starts at the first SOS marker. A segment is skipped by its length: it can hold any
+    /// bytes, those of an end-of-image marker too.
+    fn parse(scan: &'a [u8]) -> Result<Self> {
+        let corrupt = || EngineError::decode("corrupt JPEG between its scans");
+        let (mut pieces, mut from, mut pos) = (Vec::new(), 0, 0);
+        let mut coded = false;
+        let (complete, end) = loop {
+            if coded {
+                // In coded data 0xFF is stuffed with a zero, or a marker.
+                pos = scan[pos..].iter().position(|b| *b == 0xFF).map_or(scan.len(), |n| pos + n);
+            }
+            let start = pos;
+            while scan.get(pos) == Some(&0xFF) && scan.get(pos + 1) == Some(&0xFF) {
+                pos += 1;
+            }
+            let (Some(0xFF), Some(&marker)) = (scan.get(pos).copied(), scan.get(pos + 1)) else {
+                if pos + 1 < scan.len() {
+                    return Err(corrupt());
+                }
+                break (false, scan.len());
+            };
+            match marker {
+                0xD9 => break (true, pos + 2),
+                0x00 | 0x01 | 0xD0..=0xD7 if coded => pos += 2,
+                0xC0..=0xCF | 0xDA..=0xFE => {
+                    let length = read_u16(scan, pos + 2, false).map_or(0, usize::from);
+                    let end = pos + 2 + length;
+                    let data = scan.get(pos + 4..end).ok_or_else(corrupt)?;
+                    if matches!(marker, 0xE0..=0xEF | COM) {
+                        pieces.push(Piece::Picture(&scan[from..start]));
+                        pieces.push(Piece::Segment(Segment { marker, data }));
+                        from = end;
+                    }
+                    coded = marker == SOS;
+                    pos = end;
+                }
+                _ => return Err(corrupt()),
+            }
+        };
+        pieces.push(Piece::Picture(&scan[from..end]));
+        Ok(Self { pieces, complete, end })
     }
-    scan
+}
+
+// MARK: Private data
+
+/// Whether `b`, a JPEG, PNG or WebP, has something stripping removes that says more than how to
+/// show the picture. The same structures the strip rewrites, so it is also the check of its result.
+/// Not counted: colour, density, orientation, the index of a gain map and its XMP (ImageIO, which
+/// reads a JPEG's XMP whole, judges that) and Apple's index of a PNG's data. None for other formats.
+pub fn has_private_data(b: &[u8]) -> Result<Option<bool>> {
+    if b.starts_with(&[0xFF, 0xD8]) {
+        let parts = JpegParts::parse(b)?;
+        let tail = JpegTail::parse(parts.scan)?;
+        let private = |s: &Segment| {
+            if s.is_exif() {
+                exif_is_private(&s.data[EXIF_ID.len()..])
+            } else if s.is_jfif() {
+                s.data.len() > JFIF_LENGTH
+            } else if s.is_adobe() {
+                s.data.len() > ADOBE_LENGTH
+            } else {
+                let technical =
+                    s.is_icc() || s.is_mpf() || s.is_xmp() || (s.marker == APP2 && s.data.starts_with(ISO_GAIN_MAP_ID));
+                s.is_metadata() && !technical
+            }
+        };
+        let after = !parts.has_mpf() && parts.scan[tail.end..].iter().any(|b| *b != 0);
+        let between = tail.pieces.iter().any(|p| matches!(p, Piece::Segment(s) if s.is_xmp() || private(s)));
+        return Ok(Some(after || between || parts.segments.iter().any(private)));
+    }
+    if b.starts_with(PNG_SIG) {
+        let chunks = png_chunks(b)?;
+        let length = PNG_SIG.len() + chunks.iter().map(|c| c.data.len() + 12).sum::<usize>();
+        let private = |c: &Chunk| match &c.name {
+            b"eXIf" => exif_is_private(c.data),
+            b"iDOT" => false,
+            _ => c.is_metadata(),
+        };
+        return Ok(Some(b.len() > length || chunks.iter().any(private)));
+    }
+    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
+        let end = read_u32(b, 4, true).unwrap_or(0) as usize + 8;
+        for (name, data) in &WebpChunks::parse(b)?.chunks {
+            let private = match name {
+                b"ICCP" => false,
+                b"EXIF" => exif_is_private(tiff_payload(data)),
+                b"ANMF" => anmf_shown(data)?.len() != data.len(),
+                _ => !WEBP_SHOWN.contains(name),
+            };
+            if private {
+                return Ok(Some(true));
+            }
+        }
+        return Ok(Some(b.len() > end + (end & 1)));
+    }
+    Ok(None)
+}
+
+const ISO_GAIN_MAP_ID: &[u8] = b"urn:iso:std:iso:ts:21496";
+
+/// Whether an EXIF block has more than how the pixels are stored and shown: an allowlist, so a tag
+/// nobody thought of is private. So are a place, a thumbnail and a block that cannot be read.
+fn exif_is_private(tiff: &[u8]) -> bool {
+    let le = match tiff.get(0..4) {
+        Some(b"II\x2a\0") => true,
+        Some(b"MM\0\x2a") => false,
+        _ => return !tiff.is_empty(),
+    };
+    let technical = |e: &IfdEntry| {
+        e.value.len() <= 48
+            && matches!(
+                e.tag,
+                0x0100..=0x0103 | 0x0106 | 0x0112 | 0x0115 | 0x011A..=0x011C | 0x0128 | 0x013E | 0x013F
+                | 0x0211..=0x0214 | EXIF_IFD | GPS_IFD
+                | 0x9000 | 0x9101 | 0x9102 | 0xA000..=0xA003 | INTEROP_IFD | 0xA500
+            )
+    };
+    let count = |at: usize| usize::from(read_u16(tiff, at, le).unwrap_or(0));
+    // As many as the directory says, or some were too many or could not be read.
+    let ifd = |at: Option<u32>| {
+        at.map_or(Some(Vec::new()), |at| {
+            Some(ifd_entries(tiff, at as usize, le, usize::MAX)).filter(|e| e.len() == count(at as usize))
+        })
+    };
+    let first_at = read_u32(tiff, 4, le);
+    let next = first_at.and_then(|at| read_u32(tiff, at as usize + 2 + count(at as usize) * 12, le));
+    let Some(first) = first_at.and_then(|at| ifd(Some(at))) else { return true };
+    let Some(exif) = ifd(ifd_pointer(&first, EXIF_IFD, le)) else { return true };
+    let Some(gps) = ifd(ifd_pointer(&first, GPS_IFD, le)) else { return true };
+    let Some(interop) = ifd(ifd_pointer(&exif, INTEROP_IFD, le)) else { return true };
+    next.is_some_and(|n| n != 0)
+        || !gps.is_empty()
+        || !first.iter().chain(&exif).all(technical)
+        || !interop.iter().all(|e| matches!(e.tag, 0x0001 | 0x0002) && e.value.len() <= 8)
 }
 
 // MARK: PNG
@@ -1006,10 +1182,40 @@ pub fn webp_strip(b: &[u8], keep: &[Keep]) -> Result<Vec<u8>> {
     let icc = if keep.contains(&Keep::Icc) { w.get(b"ICCP") } else { None };
     let orientation = w.get(b"EXIF").map(tiff_payload).and_then(exif_orientation).unwrap_or(1);
     let min = (keep.contains(&Keep::Orientation) && orientation != 1).then(|| minimal_exif(orientation));
-    // Only what shows the picture: a chunk of an unknown kind can hold anything.
-    let shown = [b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF"];
-    let image: Vec<_> = w.chunks.iter().copied().filter(|c| shown.contains(&&c.0)).collect();
+    // Only what shows the picture: a chunk of an unknown kind can hold anything, in a frame too.
+    let mut frames = Vec::new();
+    for (_, data) in w.chunks.iter().filter(|c| &c.0 == b"ANMF") {
+        frames.push(anmf_shown(data)?);
+    }
+    let mut frames = frames.iter();
+    let image: Vec<_> = w
+        .chunks
+        .iter()
+        .filter(|c| WEBP_SHOWN.contains(&c.0))
+        .map(|c| (c.0, if &c.0 == b"ANMF" { frames.next().map_or(c.1, |f| f.as_slice()) } else { c.1 }))
+        .collect();
     webp_build(&image, icc, min.as_deref(), None)
+}
+
+const WEBP_SHOWN: [[u8; 4]; 6] = [*b"VP8 ", *b"VP8L", *b"VP8X", *b"ALPH", *b"ANIM", *b"ANMF"];
+
+/// A frame of an animation with its header and the chunks that show it.
+fn anmf_shown(anmf: &[u8]) -> Result<Vec<u8>> {
+    let cut = || EngineError::decode("truncated WebP frame");
+    let mut out = anmf.get(..16).ok_or_else(cut)?.to_vec();
+    let mut pos = 16;
+    while pos < anmf.len() {
+        let length = read_u32(anmf, pos + 4, true).ok_or_else(cut)? as usize;
+        // The last one may lack its padding.
+        let end = pos + 8 + length;
+        let chunk = anmf.get(pos..end).ok_or_else(cut)?;
+        let end = (end + (length & 1)).min(anmf.len());
+        if [b"ALPH", b"VP8 ", b"VP8L"].iter().any(|name| chunk.starts_with(*name)) {
+            out.extend_from_slice(&anmf[pos..end]);
+        }
+        pos = end;
+    }
+    Ok(out)
 }
 
 // MARK: GIF
@@ -1135,7 +1341,7 @@ mod tests {
         let short = |v: u16| if le { v.to_le_bytes() } else { v.to_be_bytes() };
         let long = |v: usize| if le { (v as u32).to_le_bytes() } else { (v as u32).to_be_bytes() };
         let note = [b"NOTE\0", PREVIEW].concat();
-        let long_comment = [b"ASCII\0\0\0".to_vec(), vec![b'c'; 2000]].concat();
+        let long_comment = [b"ASCII\0\0\0".to_vec(), b"a word ".repeat(286)[..2000].to_vec()].concat();
         let mut t = tiff_from_ifds(
             le,
             &[
@@ -1257,7 +1463,7 @@ mod tests {
             hostile.extend_from_slice(&[&tag.to_be_bytes()[..], &kind.to_be_bytes(), &count.to_be_bytes()].concat());
             hostile.extend_from_slice(&at.to_be_bytes());
         }
-        hostile.resize(30_000, b'x');
+        hostile.extend(b"a word ".iter().cycle().take(30_000 - hostile.len()));
         assert!(exif_without_previews(&hostile).unwrap().len() < hostile.len() * 4);
     }
 

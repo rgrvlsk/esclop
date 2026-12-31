@@ -262,6 +262,7 @@ import UniformTypeIdentifiers
         let world = try await TestWorld(realEngine: true)
         defer { Task { await world.finish() } }
         func be(_ value: Int, _ count: Int) -> Data { Data((0 ..< count).reversed().map { UInt8(value >> ($0 * 8) & 0xFF) }) }
+        let images = ImageEngine(env: world.engine.env)
         let secret = Data("PlantedSecret".utf8)
         let image = try Fixture.gradient(width: 200, height: 150, deep: false, alpha: false, noise: true)
         func smallest(_ name: String, _ type: UTType, as format: OutputFormat) async throws -> (URL, Data) {
@@ -313,20 +314,28 @@ import UniformTypeIdentifiers
             data.insert(contentsOf: segment, at: 2)
             cases.append(("APP\(marker & 15)", jpeg, data))
         }
+        // An EXIF block with one tag no reader knows.
+        var exif = Data("Exif\0\0MM\0*\0\0\0\u{8}\0\u{1}".utf8)
+        exif += Data([0xC7, 0xEF, 0, 2]) + be(secret.count, 4)
+        exif += be(26, 4) + be(0, 4)
+        exif += secret
+        var tagged = plainJPEG
+        tagged.insert(contentsOf: Data([0xFF, 0xE1]) + be(exif.count + 2, 2) + exif, at: 2)
+        cases.append(("unknown tag", jpeg, tagged))
         for (name, file, data) in cases {
             try data.write(to: file)
-            #expect(ImageIOCodec.hasPrivateBlocks(file), "\(name)")
+            #expect(await images.hasPrivateData(file), "\(name)")
             var request = world.request(file)
             request.stripMetadata = true
             // As small as it gets: the fit has nothing else to do.
             _ = try await world.engine.fit(file, underBytes: data.count * 2, request: request, progress: { _ in })
             let left = try Data(contentsOf: file)
             #expect(left != data && left.range(of: secret) == nil, "\(name)")
-            #expect(!ImageIOCodec.hasPrivateBlocks(file), "\(name): the next time it is left alone")
+            #expect(await !images.hasPrivateData(file), "\(name): the next time it is left alone")
         }
         for (file, plain) in [(png, plainPNG), (webp, plainWebP), (jpeg, plainJPEG)] {
             try plain.write(to: file)
-            #expect(!ImageIOCodec.hasPrivateBlocks(file), "\(file.lastPathComponent)")
+            #expect(await !images.hasPrivateData(file), "\(file.lastPathComponent)")
         }
     }
 

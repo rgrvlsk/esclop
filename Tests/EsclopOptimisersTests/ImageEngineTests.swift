@@ -286,6 +286,14 @@ import UniformTypeIdentifiers
         }
         #expect(try world.backups.entries().contains { try Data(contentsOf: $0.backup) == Data("older".utf8) })
 
+        // Not under the name of another format.
+        var misnamed = world.request(jpeg, location: .path(world.file("wrong.png").path))
+        misnamed.stripMetadata = false
+        await #expect(throws: EsclopError.self) {
+            try await world.engine.fit(jpeg, underBytes: content.count * 2, request: misnamed, progress: { _ in })
+        }
+        #expect(!FileManager.default.fileExists(atPath: world.file("wrong.png").path))
+
         // Impossible targets fail without touching the file.
         let before = Inspect.bytes(jpeg)
         await #expect(throws: EsclopError.self) {

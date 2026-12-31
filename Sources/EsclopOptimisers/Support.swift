@@ -225,7 +225,7 @@ enum ResultWriter {
         if case .path = location { try OutputLocation.checkExtension(of: destination, matches: ext) }
         try request.protectedOriginals?.checkWrite(to: destination)
         let sourcePath = source.standardizedFileURL.path
-        let replacesSource = destination.standardizedFileURL.path == sourcePath
+        let replacesSource = isSameName(destination, source)
         // A template can resolve to the source itself; that is an in-place write too.
         let inPlace = location == .inPlace || replacesSource
         if inPlace, !replacesSource { try request.protectedOriginals?.checkWrite(to: source) }
@@ -242,10 +242,12 @@ enum ResultWriter {
             backup = try env.backups.backUp(source, requestID: request.id)
         }
         var overwritten: BackupEntry?
+        // A pipeline's input written over from a copy: its backup is the run's to return.
+        let overInput = request.pipelineInput.map { isSameName($0.url, destination) } == true
         if !replacesSource, there.version != nil {
             // A file a template names is about to be overwritten: it is kept too. No backup, no
             // overwrite. (In place, a sibling with the new extension is never replaced.)
-            overwritten = try env.backups.backUp(destination, requestID: request.id)
+            overwritten = try env.backups.backUp(request.pipelineInput?.original(at: destination) ?? destination, requestID: request.id)
         }
 
         if env.value(EsclopSettings.preserveDates) {
@@ -293,16 +295,14 @@ enum ResultWriter {
         // A newer version that took its place is not optimised: without the mark it still can be.
         if placed == FileVersion(destination) { try? OptimisedMark.set(destination, note: markNote()) }
         if let entry = backup {
-            backup = try? env.backups.setOutput(destination, for: entry)
+            backup = try? env.backups.setOutput(destination, for: entry, placed: placed)
             BackupPruner.pruneIfDue(env)
         }
 
         let finished = Date()
         Log.engine.info("\(source.lastPathComponent, privacy: .private): \(bytesBefore) -> \(bytesAfter) bytes in \(String(format: "%.2f", finished.timeIntervalSince(started))) s")
         return OptimisationResult(
-            // A pipeline's input written over from a copy: its backup is the run's to return.
-            source: source, output: destination,
-            backup: (backup ?? (request.pipelineInput?.isAt(destination) == true ? overwritten : nil))?.backup,
+            source: source, output: destination, backup: (backup ?? (overInput ? overwritten : nil))?.backup,
             kind: MediaKind.of(destination) ?? kind, bytesBefore: bytesBefore, bytesAfter: bytesAfter,
             width: produced.width, height: produced.height, duration: produced.duration,
             startedAt: started, finishedAt: finished, steps: produced.steps, requestID: request.id

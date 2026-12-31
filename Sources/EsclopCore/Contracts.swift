@@ -270,6 +270,9 @@ public struct OptimisationResult: Codable, Identifiable, Sendable {
     /// The request that made it: every file of a multi-file job shares it, while `id` is this
     /// result's own. Nil in lines written before 0.2, where `id` was the request's.
     public var requestID: UUID?
+    /// A pipeline's filter stopped the file before the last step, whatever ran before it: its
+    /// result is not uploaded on its own. nil for any other result.
+    public var stoppedByFilter: Bool?
 
     public init(
         id: UUID = UUID(), source: URL, output: URL, backup: URL? = nil, kind: MediaKind,

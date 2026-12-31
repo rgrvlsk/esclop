@@ -51,7 +51,7 @@ order; `id` ties them together. One-shot form for scripts and debugging:
 
 | op | params | notes |
 |---|---|---|
-| `probe` | | format, dimensions, colour space, has_alpha, exif/icc presence, frame count |
+| `probe` | | format, dimensions, colour space, has_alpha, exif/icc presence, frame count, `private_data` (whether `metadata.strip` would remove more than technical data) |
 | `png.optimise` | `lossy` (bool), `quality` [min,max] 0..100, `speed` 1..10, `strip` | imagequant when lossy, then oxipng; falls back to oxipng only |
 | `jpeg.optimise` | `quality` 0..100 (a ceiling, like jpegoptim `--max`) or null for lossless recompress, `progressive`, `strip` | mozjpeg |
 | `webp.encode` | `quality`, `lossless`, `strip` | from any decodable input |

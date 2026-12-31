@@ -221,7 +221,9 @@ public struct StorePipelineRunner: PipelineRunning {
             // carry the log on the failure if someone misses it.
             throw EsclopError.alreadySmaller
         case .completed, .filtered:
-            return result(file.status == .filtered && untouched ? [ResultSummary.filteredStep] : [])
+            var made = result(file.status == .filtered && untouched ? [ResultSummary.filteredStep] : [])
+            if file.status == .filtered { made.stoppedByFilter = true }
+            return made
         case .unsupported:
             throw EsclopError.unsupportedFile(file.error ?? "\(source.lastPathComponent): the pipeline has no steps for this kind of file")
         case .cancelled, .failed:
