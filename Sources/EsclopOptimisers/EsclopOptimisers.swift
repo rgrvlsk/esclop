@@ -125,28 +125,37 @@ public struct EsclopEngine: OptimisationEngine {
 
     /// Optimises an image this process just made (an exported PDF page) where it is, when that
     /// makes it smaller, in its own format: no backup and no result record, since nothing is
-    /// replaced that anyone had. On any failure the file stays as it was.
-    public func optimiseNewImage(_ url: URL) async {
-        guard let read = FileVersion(url), let work = try? WorkFolder(root: env.workRoot) else { return }
+    /// replaced that anyone had. On any failure the file stays as it was. Returns it with the
+    /// version put there last, also when someone put another in its place: that one is not touched.
+    @discardableResult
+    public func optimiseNewImage(_ image: MadeFile) async -> MadeFile {
+        let url = image.url
+        guard let read = image.version, read == FileVersion(url), let work = try? WorkFolder(root: env.workRoot) else { return image }
         defer { work.remove() }
         let request = OptimisationRequest(sources: [url], origin: .cli, adaptiveImageFormat: false)
         let plan = Plan(operation: .optimise, request: request, env: env)
         guard let produced = try? await ImageEngine(env: env).process(url, plan: plan, work: work, progress: .none),
-              OutputFormat.of(url: produced.url) == OutputFormat.of(url: url), fileSize(produced.url) < fileSize(url),
-              read == FileVersion(url)
-        else { return }
-        _ = try? FileManager.default.replaceItemAt(url, withItemAt: produced.url)
+              OutputFormat.of(url: produced.url) == OutputFormat.of(url: url), fileSize(produced.url) < fileSize(url)
+        else { return image }
+        let staging = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        do {
+            try FileManager.default.moveItem(at: produced.url, to: staging)
+            return MadeFile(url: url, version: try Occupant(url, known: read).replace(with: staging))
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            return image
+        }
     }
 
     /// Renders pages (1-based, all when nil) to PNG or JPEG files in `folder`, each optimised
     /// where it is. Without a format, a page that is one photo becomes a JPEG, others PNG.
     /// Returns the files in page order. `esclop pdf pages` and the pipelines both export here.
-    public func extractPDFPages(_ source: URL, pages: [Int]? = nil, format: OutputFormat?, dpi: Double = 144, to folder: URL) async throws -> [URL] {
-        let written = try PDFEngine(env: env).extractPages(source, pages: pages, format: format, dpi: dpi, to: folder)
-        for page in written {
+    public func extractPDFPages(_ source: URL, pages: [Int]? = nil, format: OutputFormat?, dpi: Double = 144, to folder: URL) async throws -> [MadeFile] {
+        var written = try PDFEngine(env: env).extractPages(source, pages: pages, format: format, dpi: dpi, to: folder)
+        for index in written.indices {
             // A cancelled export stops here; the pages written so far stay (the app removes its folder).
             try Task.checkCancellation()
-            await optimiseNewImage(page)
+            written[index] = await optimiseNewImage(written[index])
         }
         return written
     }

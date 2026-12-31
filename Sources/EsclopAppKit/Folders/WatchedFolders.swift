@@ -340,6 +340,7 @@ public final class WatchedFolders {
             if let batch, batch.batch == nil { batch.batch = model.openBatch(origin: .watchedFolder) }
             return batch?.batch
         }
+        let before = FileVersion(file)
         let report: JobReport
         switch decision {
         case .optimise:
@@ -348,7 +349,9 @@ public final class WatchedFolders {
         case let .pipeline(name, _): report = await model.runPipeline(name, onWatched: file, batch: shared)
         case .skip: return false
         }
-        return report.failures.contains { $0.error == .changedMeanwhile }
+        // Another file that changed, such as one a workflow made, is no reason to run again: that
+        // would write over it.
+        return report.failures.contains { $0.error == .changedMeanwhile } && FileVersion(file) != before
     }
 
     /// `started`: the first was a fresh screenshot, already on its way when the others came.

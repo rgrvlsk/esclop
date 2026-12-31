@@ -21,7 +21,7 @@ extension EsclopEngine: PipelineMediaOperations {
     public func extractPages(
         _ source: URL, format: PageImageFormat, scale: Double, into directory: URL,
         request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void
-    ) async throws -> [URL] {
+    ) async throws -> [MadeFile] {
         try await extractPDFPages(source, format: format == .jpeg ? .jpeg : .png, dpi: 72 * scale, to: directory)
     }
 }

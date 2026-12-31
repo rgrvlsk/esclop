@@ -363,6 +363,10 @@ public enum EsclopError: Error, Codable, Equatable, Sendable, CustomStringConver
     /// never put over the newer version. One sentence for people, translated by the app.
     public static let changedMeanwhile = EsclopError.other("The file changed while L’Esclop was working on it, so the new version was left as it is.")
 
+    /// The same for a file of a workflow other than its input, such as a copy it made: running the
+    /// workflow again would write over what someone did there.
+    public static let otherFileChanged = EsclopError.other("Another file changed while the workflow was using it, so it was left as it is.")
+
     /// "This file isn’t a video L'Esclop can read. It may be damaged."
     public static func unreadableMessage(_ kind: MediaKind) -> String {
         switch kind {

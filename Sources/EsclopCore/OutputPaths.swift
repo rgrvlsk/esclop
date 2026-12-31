@@ -277,6 +277,18 @@ public extension OutputLocation {
     }
 }
 
+/// A file L'Esclop just made, and the version it put there: what is at `url` later may be
+/// someone else's.
+public struct MadeFile: Sendable {
+    public let url: URL
+    package let version: FileVersion?
+
+    package init(url: URL, version: FileVersion?) {
+        self.url = url
+        self.version = version
+    }
+}
+
 /// Files that only count as a set, such as a PDF's pages: all of them land, or none.
 public enum StagedFiles {
     /// Calls `write` once per name with a path in a hidden folder inside `folder`, then moves
@@ -284,7 +296,7 @@ public enum StagedFiles {
     /// exists is replaced. A throw, or a name `write` did not fill, leaves nothing behind.
     /// The staging folder sits in `folder` so the moves stay on one volume; one a crash left
     /// there goes with `removeLeftovers`.
-    public static func publish(_ names: [String], into folder: URL, write: (Int, URL) throws -> Void) throws -> [URL] {
+    public static func publish(_ names: [String], into folder: URL, write: (Int, URL) throws -> Void) throws -> [MadeFile] {
         let fm = FileManager.default
         try Paths.ensure(folder)
         removeLeftovers(in: folder)
@@ -296,20 +308,20 @@ public enum StagedFiles {
             try write(index, url)
             guard fm.fileExists(atPath: url.path) else { throw EsclopError.other("Could not write \(names[index])") }
         }
-        var published: [(url: URL, version: FileVersion?)] = []
+        var published: [MadeFile] = []
         do {
             for url in staged {
                 // moveItem refuses an existing destination, so a file that appears meanwhile stays too.
                 let target = OutputLocation.unique(folder.appendingPathComponent(url.lastPathComponent))
                 let version = FileVersion(url)
                 try fm.moveItem(at: url, to: target)
-                published.append((target, version))
+                published.append(MadeFile(url: target, version: version))
             }
         } catch {
             for file in published { Occupant.withdraw(file.version, at: file.url) }
             throw error
         }
-        return published.map(\.url)
+        return published
     }
 }
 

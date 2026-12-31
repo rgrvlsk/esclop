@@ -197,11 +197,10 @@ struct FileRun {
     /// The input as this run found it or last wrote it. No step replaces or deletes another
     /// version at its path, whichever file the step works on.
     let input: PipelineInput
-    /// The version of `current` its last step left there. Only for a path other than the input's.
-    var elsewhere: FileVersion?
     /// The version of `current` the run found or made: each step works on this one, or the run
-    /// fails. Someone may put the original back between two steps.
-    var currentVersion: FileVersion? { input.known(at: current) ?? elsewhere }
+    /// fails. Kept from when it was made, never asked of the path again: someone may put the
+    /// original back between two steps, or a link to it.
+    var currentVersion: FileVersion?
     /// A script or a Shortcut ran while the input changed. It may have been someone else, so that
     /// version is backed up before a file operation replaces it.
     var inputMayBeForeign = false
@@ -216,6 +215,7 @@ struct FileRun {
         self.source = source.standardizedFileURL
         inputIdentity = FileIdentity(self.source)
         input = PipelineInput(self.source)
+        currentVersion = input.current
         self.index = index
         self.count = count
         self.options = options
@@ -288,6 +288,7 @@ struct FileRun {
                 self.report.status = .cancelled
                 break
             } catch {
+                let error = (error as? EsclopError) == .changedMeanwhile && !onlyInputChanged ? EsclopError.otherFileChanged : error
                 let message = (error as? EsclopError)?.description ?? (error as? LocalizedError)?.errorDescription ?? "\(error)"
                 log(.failed, message)
                 self.report.status = .failed
@@ -366,15 +367,15 @@ struct FileRun {
             let ops = try require(ops, "extractPagesAsImages")
             let dir = try pageDirectory(location)
             let request = baseRequest(location: .path(dir.path))
-            let pages = try await ops.extractPages(current, format: format, scale: quality.scale, into: dir, request: request, progress: engineProgress)
-            guard !pages.isEmpty else { throw EsclopError.other("No pages were exported from \(current.lastPathComponent)") }
-            self.report.extraOutputs += pages
+            let made = try await ops.extractPages(current, format: format, scale: quality.scale, into: dir, request: request, progress: engineProgress)
+            guard !made.isEmpty else { throw EsclopError.other("No pages were exported from \(current.lastPathComponent)") }
+            self.report.extraOutputs += made.map(\.url)
             try currentVersion?.checkStillThere(current)
-            if pages.count == 1 {
-                current = pages[0]
-                elsewhere = FileVersion(current)
+            if made.count == 1 {
+                current = made[0].url
+                currentVersion = made[0].version
             }
-            return (.done, "\(pages.count) page\(pages.count == 1 ? "" : "s") in \(dir.path)")
+            return (.done, "\(made.count) page\(made.count == 1 ? "" : "s") in \(dir.path)")
 
         case let .targetSize(bytes, location):
             return try await engineStep(location, adjust: { $0.targetBytes = bytes }) { url, req in try await engine.fit(url, underBytes: bytes, request: req, progress: engineProgress) }
@@ -393,14 +394,14 @@ struct FileRun {
         case let .copy(to):
             let dest = try destination(for: to)
             guard dest != current else { return (.unchanged, "already there") }
-            elsewhere = try place(at: dest, move: false)
+            currentVersion = try place(at: dest, move: false)
             current = dest
             return (.done, "copied to \(dest.path)")
 
         case let .move(to):
             let dest = try destination(for: to)
             guard dest != current else { return (.unchanged, "already there") }
-            elsewhere = try place(at: dest, move: true)
+            currentVersion = try place(at: dest, move: true)
             current = dest
             return (.done, "moved to \(dest.path)")
 
@@ -410,7 +411,7 @@ struct FileRun {
             if !hasExtension(name, wanted: current.pathExtension) { name += current.pathExtension.isEmpty ? "" : ".\(current.pathExtension)" }
             let dest = current.deletingLastPathComponent().appendingPathComponent(name)
             guard dest != current else { return (.unchanged, nil) }
-            elsewhere = try place(at: dest, move: true)
+            currentVersion = try place(at: dest, move: true)
             current = dest
             return (.done, "renamed to \(name)")
 
@@ -501,7 +502,7 @@ struct FileRun {
     /// After a script or a Shortcut: whatever it left counts as the run's.
     mutating func acceptWhatIsThere() {
         if input.acceptCurrent() { inputMayBeForeign = true }
-        elsewhere = FileVersion(current)
+        currentVersion = FileVersion(current)
     }
 
     func require(_ ops: (any PipelineMediaOperations)?, _ step: String) throws -> any PipelineMediaOperations {
@@ -530,10 +531,10 @@ struct FileRun {
         let processingInput = isOriginalInput(current), inputIsOriginal = isOriginalInput(input.url)
         let result = try await call(current, request)
         // Also when a step on a copy writes over the input.
-        if processingInput || (inputIsOriginal && input.isAt(result.output)) { report.originalBackup = result.backup }
+        if processingInput || (inputIsOriginal && isSameName(result.output, input.url)) { report.originalBackup = result.backup }
         report.results.append(result)
         current = result.output
-        elsewhere = result.placed ?? FileVersion(current)
+        currentVersion = result.placed ?? FileVersion(current)
         let saved = result.bytesBefore > 0 ? " (\(Int((result.savedFraction * 100).rounded()))% smaller)" : ""
         return (.done, "\(result.output.lastPathComponent)\(saved)")
     }
@@ -637,7 +638,7 @@ struct FileRun {
         // A copy, move or rename can bring an intermediate back onto the input's name.
         // The next engine step would back up that intermediate, too late for Undo.
         let isOriginal = isOriginalInput(dest)
-        let isForeign = inputMayBeForeign && input.isAt(dest)
+        let isForeign = inputMayBeForeign && isSameName(dest, input.url)
         var backup: BackupEntry?
         let placed: FileVersion?
         do {
@@ -663,8 +664,17 @@ struct FileRun {
         return placed
     }
 
+    /// Someone changed the input, and the file the run works on is as the run left it: only then
+    /// may a folder run the workflow again. Otherwise a second run would write over that change.
+    var onlyInputChanged: Bool {
+        guard let now = FileVersion(input.url), now != input.current else { return false }
+        return isSameName(current, input.url) || FileVersion(current) == currentVersion
+    }
+
+    /// Whether `url` names the input and it is still the original. By name: a backup belongs to one
+    /// path, and a step on another hard link of the same file changes only that link.
     func isOriginalInput(_ url: URL) -> Bool {
-        guard let inputIdentity, report.originalBackup == nil, input.isAt(url) else { return false }
+        guard let inputIdentity, report.originalBackup == nil, isSameName(url, input.url) else { return false }
         return FileIdentity(url) == inputIdentity
     }
 

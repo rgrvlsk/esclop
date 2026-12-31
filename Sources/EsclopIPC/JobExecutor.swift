@@ -166,8 +166,11 @@ public struct JobExecutor: Sendable {
         let read = FileVersion(source)
         let before = Self.size(of: source)
         let output = try OutputPlanner.destination(for: source, location: request.location, suffix: suffix)
-        let isSource = FileIdentity(output).map { $0 == FileIdentity(source) } == true
-        let there = Occupant(output, known: isSource ? read : nil)
+        // By name: another hard link of the source is another file to keep, though it holds the
+        // same version.
+        let isSource = isSameName(output, source)
+        let isSameFile = FileIdentity(output).map { $0 == FileIdentity(source) } == true
+        let there = Occupant(output, known: isSameFile ? read : nil)
         // Another file that a template names is kept too, as the engines keep it.
         var kept: URL?
         if there.version != nil { kept = try OutputPlanner.backup(isSource ? source : output, into: backups) }

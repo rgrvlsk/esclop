@@ -260,10 +260,26 @@ func eachStepWorksOnWhatTheLastOneLeft(next: String, inPlace: Bool) async throws
     engine.afterwards = { try theirs.write(to: file, options: .atomic) }
     let steps = try PipelineParser.parseSteps((inPlace ? "" : "copy(to: \"export.png\") -> ") + "optimise -> " + next)
     let report = await PipelineRunner(engine: engine).run(steps: steps, on: [png], options: options(tmp, scripts: true))
-    #expect(report.files[0].cause == .changedMeanwhile, "\(report.files[0].log)")
+    #expect(report.files[0].cause == (inPlace ? .changedMeanwhile : .otherFileChanged), "\(report.files[0].log)")
     #expect(try Data(contentsOf: file) == theirs)
     #expect(!FileManager.default.fileExists(atPath: tmp.url.appendingPathComponent("next.png").path))
     #expect(report.files[0].finalVersion != FileVersion(file))
+}
+
+/// A link to the original in the place of a file the run made is the original put back too.
+@Test(arguments: [true, false])
+func aLinkToTheInputIsNotTheRunsFile(hard: Bool) async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png"), export = tmp.url.appendingPathComponent("export.png")
+    var engine = FakeEngine(recorder: Recorder())
+    engine.afterwards = {
+        try FileManager.default.removeItem(at: export)
+        if hard { try FileManager.default.linkItem(at: png, to: export) } else { try FileManager.default.createSymbolicLink(at: export, withDestinationURL: png) }
+    }
+    let steps = try PipelineParser.parseSteps("copy(to: \"export.png\") -> optimise -> copy(to: \"next.png\")")
+    let report = await PipelineRunner(engine: engine).run(steps: steps, on: [png], options: options(tmp))
+    #expect(report.files[0].cause == .otherFileChanged, "\(report.files[0].log)")
+    #expect(!FileManager.default.fileExists(atPath: tmp.url.appendingPathComponent("next.png").path))
 }
 
 /// What the run's own steps write to the input is no change of someone else's.

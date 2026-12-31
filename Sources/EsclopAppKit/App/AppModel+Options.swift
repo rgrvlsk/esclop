@@ -217,7 +217,7 @@ extension AppModel {
         let started = now()
         let task = Task { [weak self, weak pagesCard] in
             do {
-                let pages = try await engine.extractPDFPages(pdf, format: nil, to: folder)
+                let pages = try await engine.extractPDFPages(pdf, format: nil, to: folder).map(\.url)
                 try Task.checkCancellation()
                 guard let self, let pagesCard else { return }
                 noteWritten(pages + [folder])

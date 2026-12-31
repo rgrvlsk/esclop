@@ -143,6 +143,22 @@ final class EventLog: @unchecked Sendable {
         #expect(BackupStore(root: temp.url.appendingPathComponent("backups")).entries().isEmpty, "nothing was replaced")
     }
 
+    /// Another hard link of the PDF is another file: it is kept under its own name.
+    @Test func croppingOntoAHardLinkKeepsThatLink() async throws {
+        let temp = TempDir()
+        let pdf = temp.pdf("doc.pdf", pages: [CGSize(width: 600, height: 600)])
+        let linked = temp.url.appendingPathComponent("linked.pdf")
+        try FileManager.default.linkItem(at: pdf, to: linked)
+        let bytes = try Data(contentsOf: linked), links = temp.url.appendingPathComponent("links")
+        let report = await JobExecutor(engine: FakeEngine(), backups: links)
+            .run(OptimisationJob(request: OptimisationRequest(sources: [pdf], origin: .cli, location: .path(linked.path)), operation: .cropPDF(PDFCropSpec(aspectRatio: 0.75))))
+        #expect(report.results.count == 1 && report.results.first?.backup == nil)
+        #expect(try Data(contentsOf: linked) != bytes && Data(contentsOf: pdf) == bytes)
+        let kept = BackupStore(root: links).entries()
+        #expect(kept.map(\.original) == [linked.standardizedFileURL])
+        #expect(try kept.first.map { try Data(contentsOf: $0.backup) } == bytes)
+    }
+
     /// The page tools write over the source themselves: never over a version they did not read.
     @Test func aPDFThatChangedMeanwhileIsNotReplaced() throws {
         let temp = TempDir()

@@ -712,7 +712,8 @@ import UniformTypeIdentifiers
         try Fixture.jpeg(jpeg, width: 640, height: 480)
         for (page, type) in [(png, UTType.png), (jpeg, .jpeg)] {
             let before = Inspect.bytes(page)
-            await world.engine.optimiseNewImage(page)
+            let made = await world.engine.optimiseNewImage(MadeFile(url: page, version: FileVersion(page)))
+            #expect(made.version == FileVersion(page))
             #expect(Inspect.bytes(page) < before, "\(page.lastPathComponent)")
             #expect(Inspect.type(page) == type)
         }

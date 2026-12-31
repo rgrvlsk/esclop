@@ -186,7 +186,7 @@ struct PDFEngine: Sendable {
     func extractPages(
         _ source: URL, pages: [Int]? = nil, format: OutputFormat?, dpi: Double, to folder: URL,
         render: (PDFPage, Double) -> CGImage? = Self.render
-    ) throws -> [URL] {
+    ) throws -> [MadeFile] {
         if let format, format != .png, format != .jpeg {
             throw EsclopError.invalidArgument("Pages export as png or jpeg")
         }

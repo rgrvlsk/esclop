@@ -616,6 +616,28 @@ final class Flag: @unchecked Sendable {
         rig.folders.stop()
     }
 
+    /// Only a change of the watched file runs its workflow again: a second run would write over
+    /// what someone did to a file the first one made.
+    @Test func aWorkflowsOwnFileThatChangedDoesNotRunItAgain() async throws {
+        let out = TempDir(), inbox = TempDir()
+        let export = out.url.appendingPathComponent("export.png"), finished = out.url.appendingPathComponent("finished.png")
+        for optimisesFirst in [false, true] {
+            let steps: [PipelineStep] = (optimisesFirst ? [.optimise()] : []) + [.copy(to: export.path), .stripExif, .copy(to: finished.path)]
+            let rig = try Rig(pipelines: [Pipeline(name: "Send", triggers: [.folder(inbox.url.path)], sections: [PipelineSection(kind: .image, steps: steps)])], events: false)
+            rig.folders.settle = { _, _ in .steady }
+            let mine = Data(repeating: 0x43, count: 12345)
+            if optimisesFirst { rig.harness.afterwards.edit { _ in } }
+            rig.harness.afterwards.edit { try? mine.write(to: $0, options: .atomic) }
+            rig.folders.received([inbox.png(optimisesFirst ? "second.png" : "first.png")])
+            #expect(await eventually { rig.harness.requests.requests.count == (optimisesFirst ? 2 : 1) && rig.folders.inFlight.isEmpty })
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(rig.harness.requests.requests.count == (optimisesFirst ? 2 : 1))
+            #expect(try Data(contentsOf: export) == mine)
+            #expect(!FileManager.default.fileExists(atPath: finished.path))
+            rig.folders.stop()
+        }
+    }
+
     /// A file edited while its job runs gets one more pass, which waits until it is still, and the
     /// first run shows nothing: the early screenshot, an ordinary file, and one in a batch.
     @Test func aFileEditedDuringItsJobRunsAgainOnce() async throws {

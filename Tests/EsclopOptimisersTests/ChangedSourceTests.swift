@@ -198,6 +198,41 @@ import Testing
         await world.finish()
     }
 
+    /// A file put in the place of an exported page while the page was optimised is not the page.
+    @Test func anExportedPageSomeoneReplacedIsNotTheWorkflows() async throws {
+        try await withEdit("mv mine.jpg doc-1.jpg") { world, engine in
+            let pdf = world.file("doc.pdf"), mine = world.file("mine.jpg")
+            try Fixture.pdf(pdf)
+            try Fixture.jpeg(mine)
+            let bytes = try Data(contentsOf: mine)
+            let report = await PipelineRunner(engine: engine).run(steps: [.extractPagesAsImages(format: .jpeg, quality: .low), .copy(to: "sent.jpg")], on: [pdf])
+            #expect(report.files[0].cause == .otherFileChanged, "\(report.files[0].log)")
+            #expect(try Data(contentsOf: world.file("doc-1.jpg")) == bytes)
+            #expect(try names(in: world) == ["doc-1.jpg", "doc.pdf"])
+        }
+    }
+
+    /// A step on another hard link of the input backs up that link: the input's own backup is
+    /// still to be made when a later step writes over the input.
+    @Test func aStepOnAHardLinkOfTheInputLeavesItsBackupToMake() async throws {
+        let world = try await TestWorld()
+        defer { Task { await world.finish() } }
+        let file = world.file("photo.png"), other = world.file("other.png")
+        try Fixture.png(file, width: 300, height: 200)
+        let before = try Data(contentsOf: file)
+        try FileManager.default.linkItem(at: file, to: other)
+        var options = PipelineRunOptions(temporaryDirectory: world.file("work"))
+        options.backups = world.backups
+        let report = await PipelineRunner(engine: world.engine).run(steps: [.copy(to: other.path), .downscale(factor: 0.5), .copy(to: file.path)], on: [file], options: options)
+        let run = report.files[0]
+        try #require(run.status == .completed, "\(run.log)")
+        #expect(try Data(contentsOf: file) != before)
+        var result = OptimisationResult(source: file, output: try #require(run.finalFile), backup: run.originalBackup, kind: .image, bytesBefore: before.count, bytesAfter: Inspect.bytes(file), startedAt: Date(), finishedAt: Date())
+        result.placed = run.finalVersion
+        try world.backups.restore(result)
+        #expect(try Data(contentsOf: file) == before)
+    }
+
     /// A workflow's step on a version that is no longer there makes nothing, wherever it would go.
     @Test func aStepWorksOnlyOnTheVersionItWasGiven() async throws {
         let world = try await TestWorld()

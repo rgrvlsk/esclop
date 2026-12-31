@@ -29,6 +29,7 @@ into the body of its GitHub release.
 - Optimising a folder no longer takes its TypeScript files (`.ts`, `.mts`) for videos, or `go.mod` for audio: each one failed with an error. Watched folders leave them alone too. Real `.ts` and `.mts` videos are still picked up, and a file named by hand is always tried.
 - A watched folder that is renamed or unmounted while L'Esclop starts watching it, and then comes back, is watched again at once instead of staying "missing".
 - A file that is edited or replaced while L'Esclop works on it is no longer overwritten with the result of its older version. The new version stays, and in a watched folder it is then optimised itself. This also holds for workflow steps that write back to the original from a copy, and for cropping PDF pages. A workflow's script or Shortcut is the exception: what the original holds when it ends counts as its work, and a later step may replace it after keeping it in Originals.
+- A workflow stops when a file it made, such as a copy, is changed or replaced before its next step, and leaves that file as it is.
 - Cropping a PDF's pages onto another existing PDF keeps that file in Originals first, as every other tool does.
 - A cropped, downscaled or converted animation keeps the length of its last frame, as GIF and as WebP.
 - Removing the metadata of a HEIC Motion Photo takes its video out too, as it does for a JPEG: the video kept its own place and date.

@@ -105,7 +105,7 @@ public protocol PipelineMediaOperations: Sendable {
     func removeAudio(_ source: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult
     func watermark(_ source: URL, image: URL, position: WatermarkPosition, opacity: Double, scale: Double, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult
     /// Writes one image per page into `directory` and returns them in page order.
-    func extractPages(_ source: URL, format: PageImageFormat, scale: Double, into directory: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> [URL]
+    func extractPages(_ source: URL, format: PageImageFormat, scale: Double, into directory: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> [MadeFile]
 }
 
 // MARK: - Processes

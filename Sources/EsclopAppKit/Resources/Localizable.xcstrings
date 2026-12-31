@@ -1901,6 +1901,16 @@
         }
       }
     },
+    "Another file changed while the workflow was using it, so it was left as it is.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un altre fitxer ha canviat mentre el flux el feia servir, així que s’ha deixat tal com està."
+          }
+        }
+      }
+    },
     "Another file was optimised; Recent Results has it.": {
       "localizations": {
         "ca": {
