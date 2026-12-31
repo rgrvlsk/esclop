@@ -194,7 +194,7 @@ enum ImageIOCodec {
     /// Writes `image` as `type` at `dpi` when given. `metadataFrom` copies EXIF/GPS/IPTC from
     /// another file unless `strip`; the orientation is reset because the pixels are already upright.
     static func write(
-        _ image: CGImage, to url: URL, type: UTType, quality: Double?, metadataFrom: URL? = nil, strip: Bool, dpi: Double? = nil
+        _ image: CGImage, to url: URL, type: UTType, quality: Double?, metadataFrom: URL? = nil, strip: Bool, dpi: Double? = nil, cropped: Bool = false
     ) throws {
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
             throw EsclopError.unsupportedFile("This Mac cannot write \(type.preferredFilenameExtension ?? type.identifier)")
@@ -206,6 +206,7 @@ enum ImageIOCodec {
             for key in [kCGImagePropertyExifDictionary, kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary, kCGImagePropertyTIFFDictionary] {
                 if let value = original[key] { properties[key] = value }
             }
+            if cropped { properties = CropMetadata.filtered(properties) }
         }
         // The density describes the picture, not the person: it stays when stripping.
         if let dpi {
@@ -215,6 +216,10 @@ enum ImageIOCodec {
         properties[kCGImagePropertyOrientation] = 1
         if var tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
             tiff[kCGImagePropertyTIFFOrientation] = 1
+            // A HEIC's tiles are the size of the picture: a small crop of it as TIFF would be
+            // padded to one, and as large as the whole.
+            tiff[kCGImagePropertyTIFFTileWidth] = nil
+            tiff[kCGImagePropertyTIFFTileLength] = nil
             properties[kCGImagePropertyTIFFDictionary] = tiff
         }
         if let quality { properties[kCGImageDestinationLossyCompressionQuality] = quality }
@@ -485,8 +490,9 @@ enum ImageIOCodec {
             properties[kCGImagePropertyTIFFDictionary as String] = tiff
         }
         if let crop {
-            // A maker note can hold a preview of the uncropped picture.
+            // A maker note can hold a preview of the uncropped picture, and so can a text.
             for key in makerDictionaries { properties[key as String] = nil }
+            properties = CropMetadata.filtered(properties as [CFString: Any]) as [String: Any]
             // Core Image's origin is bottom-left.
             let flipped = CGRect(x: crop.minX, y: hdr.extent.height - crop.maxY, width: crop.width, height: crop.height)
             hdr = hdr.cropped(to: flipped).transformed(by: CGAffineTransform(translationX: -flipped.minX, y: -flipped.minY))

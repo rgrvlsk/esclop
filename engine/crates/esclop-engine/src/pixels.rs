@@ -90,7 +90,7 @@ impl SourceMeta {
     /// all of it.
     pub fn without_previews(mut self) -> Self {
         self.exif = self.exif.and_then(|e| meta::exif_without_previews(&e));
-        self.xmp = self.xmp.and_then(|x| meta::xmp_without_previews(&x));
+        self.xmp = self.xmp.and_then(|x| crate::xmp::for_crop(&x));
         self
     }
 }

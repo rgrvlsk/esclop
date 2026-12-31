@@ -249,7 +249,9 @@ import UniformTypeIdentifiers
         #expect(result.steps.last?.hasPrefix("Fit under") == true)
 
         // Already under: nothing to do, the file stays as it is.
-        let roomy = try await world.engine.fit(jpeg, underBytes: Inspect.bytes(jpeg) * 2, request: world.request(jpeg), progress: { _ in })
+        var keep = world.request(jpeg)
+        keep.stripMetadata = false
+        let roomy = try await world.engine.fit(jpeg, underBytes: Inspect.bytes(jpeg) * 2, request: keep, progress: { _ in })
         #expect(roomy.output == jpeg)
         #expect(roomy.bytesAfter == roomy.bytesBefore)
 
@@ -259,6 +261,27 @@ import UniformTypeIdentifiers
             try await world.engine.fit(jpeg, underBytes: 200, request: world.request(jpeg), progress: { _ in })
         }
         #expect(Inspect.bytes(jpeg) == before)
+    }
+
+    /// The engine answers with its smallest try when nothing fits: that was reported as a success,
+    /// and took the file's place.
+    @Test(.enabled(if: Harness.hasRealEngine)) func aFitThatCannotBeMadeFails() async throws {
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        let photo = world.file("photo.jpg")
+        try Fixture.jpeg(photo, width: 800, height: 600)
+        let before = try Data(contentsOf: photo)
+        for format in [nil, .png, .webp, .avif] as [OutputFormat?] {
+            var request = world.request(photo)
+            request.format = format
+            let error = await #expect(throws: EsclopError.self, "\(String(describing: format))") {
+                try await world.engine.fit(photo, underBytes: 99, request: request, progress: { _ in })
+            }
+            guard case let .cannotFit(limit, smallest?) = error else { Issue.record("\(String(describing: error))"); continue }
+            #expect(limit == 99 && smallest > 99)
+            #expect(try Data(contentsOf: photo) == before)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: world.folder.path).filter { $0.hasPrefix("photo") } == ["photo.jpg"])
+        }
     }
 
     @Test func stripMetadataRemovesGPS() async throws {

@@ -135,13 +135,12 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// Two edits (a crop, then a resize) keep every frame and its delay. libwebp works out the
-    /// last one itself, so it may be a little off.
+    /// Two edits (a crop, then a resize) keep every frame and its delay, the last one too.
     @Test func aCroppedAndResizedAnimationKeepsItsDelays() async throws {
         let world = try await TestWorld(realEngine: true)
         defer { Task { await world.finish() } }
         let gif = world.file("moving.gif")
-        let delays = [0.1, 0.03, 0.5, 0.2]
+        let delays = [0.05, 0.03, 0.25, 0.95]
         let destination = try #require(CGImageDestinationCreateWithURL(gif as CFURL, UTType.gif.identifier as CFString, delays.count, nil))
         for (index, delay) in delays.enumerated() {
             let context = try #require(CGContext(
@@ -155,18 +154,25 @@ import UniformTypeIdentifiers
             ] as CFDictionary)
         }
         try #require(CGImageDestinationFinalize(destination))
-        var request = world.request(gif, location: .temporary)
-        request.format = .webp
-        let result = try await world.engine.crop(
-            gif, to: CropSize(width: 50, rect: CropRect(x: 10, y: 10, width: 100, height: 70)), request: request, progress: { _ in }
-        )
-        #expect(Inspect.size(result.output)! == (50, 35))
-        #expect(result.steps.contains("Cropped to 100x70") && result.steps.contains("Resized to 50x35"))
-        let source = try #require(CGImageSourceCreateWithURL(result.output as CFURL, nil))
-        let kept = (0 ..< CGImageSourceGetCount(source)).map { index in
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
-            return (properties?[kCGImagePropertyWebPDictionary] as? [CFString: Any])?[kCGImagePropertyWebPUnclampedDelayTime] as? Double ?? 0
+        for format in [OutputFormat.webp, .gif] {
+            // GIF to GIF is gifsicle's; a GIF made from a WebP goes through the engine twice.
+            var source = gif
+            var request = world.request(gif, location: .temporary)
+            if format == .gif { source = try await world.engine.convert(gif, to: .webp, request: request, progress: { _ in }).output }
+            request.format = format
+            let result = try await world.engine.crop(
+                source, to: CropSize(width: 50, rect: CropRect(x: 10, y: 10, width: 100, height: 70)), request: request, progress: { _ in }
+            )
+            #expect(Inspect.size(result.output)! == (50, 35))
+            #expect(result.steps.contains("Cropped to 100x70") && result.steps.contains("Resized to 50x35"))
+            let output = try #require(CGImageSourceCreateWithURL(result.output as CFURL, nil))
+            let (dictionary, delay) = format == .gif
+                ? (kCGImagePropertyGIFDictionary, kCGImagePropertyGIFUnclampedDelayTime) : (kCGImagePropertyWebPDictionary, kCGImagePropertyWebPUnclampedDelayTime)
+            let kept = (0 ..< CGImageSourceGetCount(output)).map { index in
+                let properties = CGImageSourceCopyPropertiesAtIndex(output, index, nil) as? [CFString: Any]
+                return (properties?[dictionary] as? [CFString: Any])?[delay] as? Double ?? 0
+            }
+            #expect(kept.count == delays.count && zip(kept, delays).allSatisfy { abs($0 - $1) < 0.001 }, "\(format): \(kept)")
         }
-        #expect(kept.count == delays.count && zip(kept, delays).allSatisfy { abs($0 - $1) < 0.02 }, "\(kept)")
     }
 }
