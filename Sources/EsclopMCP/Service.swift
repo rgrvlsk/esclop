@@ -75,6 +75,10 @@ public struct RestoreOutcome: Codable, Sendable {
     public var movedToTrash: [String]?
     /// True when the original was back already (put back by another process): nothing changed.
     public var alreadyRestored: Bool?
+    /// The original as it was put back; for the app alone, never written out.
+    package var version: FileVersion?
+
+    private enum CodingKeys: String, CodingKey { case restored, from, backupDeleted, leftInPlace, movedToTrash, alreadyRestored }
 }
 
 public struct LogExcerpt: Codable, Sendable {
@@ -379,12 +383,14 @@ public struct EsclopService: Sendable {
         }
         // The original is back: the result no longer counts in the saving or lists in Recent.
         results.append([], withdrawing: [result])
-        return RestoreOutcome(
+        var outcome = RestoreOutcome(
             restored: result.source.path, from: backup.path, backupDeleted: deleteBackup,
             leftInPlace: report.leftInPlace?.path,
             movedToTrash: report.trashed.isEmpty ? nil : report.trashed.map(\.path),
             alreadyRestored: report.alreadyRestored ? true : nil
         )
+        outcome.version = report.version
+        return outcome
     }
 
     /// L'Esclop's unified-log messages from the last `window` (`10m`, `1h`, `2d`), plus the tail of

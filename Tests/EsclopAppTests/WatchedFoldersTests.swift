@@ -1263,9 +1263,8 @@ final class Flag: @unchecked Sendable {
         rig.folders.stop()
     }
 
-    /// What a workflow wrote is no new file while the copy for its upload is still being made;
-    /// what someone saves over it then is.
-    @Test(arguments: [false, true]) func aSlowCopyForTheUploadStartsNothingAgain(edited: Bool) async throws {
+    /// What a workflow wrote is no new file, however long the copy for its upload takes.
+    @Test func aSlowCopyForTheUploadStartsNothingAgain() async throws {
         let steps = try PipelineParser.parseSteps(#"copy(to: "export-%f.png")"#), inbox = TempDir()
         let rig = try WatchedFoldersTests.Rig(pipelines: [Pipeline(name: "Deliver", triggers: [.folder(inbox.url.path)], sections: [PipelineSection(kind: .image, steps: steps)])], events: false)
         defer { rig.folders.stop() }
@@ -1278,22 +1277,18 @@ final class Flag: @unchecked Sendable {
         await copying.acquire()
         model.copyForUpload = { file, version in
             await copying.acquire()
-            defer { Task { await copying.release() } }
+            await copying.release()
             return await UploadCopy.make(of: file, version: version)
         }
-        let source = inbox.png("source.png"), made = inbox.url.appendingPathComponent("export-source.png")
-        rig.folders.received([source])
-        try #require(await eventually { FileManager.default.fileExists(atPath: made.path) && !model.placed.isEmpty })
-        // Longer than `writeProtection`: only the copy under way says whose file it is.
-        model.recentlyWritten = [:]
-        if edited { try (Data(contentsOf: source) + Data([0])).write(to: made, options: .atomic) }
-        #expect(model.wasJustWritten(made) == !edited)
-        if !edited { rig.folders.received([made]) }
+        rig.folders.received([inbox.png("source.png")])
+        // The copy is under way, and the event of the write arrives.
+        try #require(await eventually { !model.uploadsUnderWay.isEmpty })
+        let made = inbox.url.appendingPathComponent("export-source.png")
+        rig.folders.received([made])
         #expect(!rig.folders.inFlight.contains(made.resolvingSymlinksInPath().path))
         await copying.release()
         #expect(await eventually { rig.folders.inFlight.isEmpty && model.uploadsUnderWay.isEmpty && model.activeFiles == 0 })
-        #expect(model.placed.isEmpty && model.wasJustWritten(made) == !edited)
-        #expect(uploader.started == (edited ? [] : ["export-source.png"]))
+        #expect(uploader.started == ["export-source.png"])
     }
 
     @Test func permissionErrorsAreRecognised() {

@@ -403,8 +403,10 @@ final class LockedArray: @unchecked Sendable {
             try FileManager.default.createSymbolicLink(at: output, withDestinationURL: file)
         }
         let result = OptimisationResult(source: file, output: output, backup: entry.backup, kind: .image, bytesBefore: 8, bytesAfter: 5, startedAt: Date(), finishedAt: Date())
-        #expect(try store.restore(result) == RestoreReport())
-        #expect(try store.restore(result) == RestoreReport(alreadyRestored: true))
+        let first = try store.restore(result)
+        #expect(first.trashed.isEmpty && first.leftInPlace == nil && !first.alreadyRestored && first.version == FileVersion(result.source))
+        let again = try store.restore(result)
+        #expect(again.alreadyRestored && again.trashed.isEmpty && again.version == first.version)
         #expect(try String(contentsOf: file, encoding: .utf8) == "original")
         #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty, "nothing went to the Trash")
     }

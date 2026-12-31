@@ -74,6 +74,9 @@ extension AppModel {
     @discardableResult
     public func rerun(_ rows: [BatchRow], _ change: @escaping (_ original: URL) async -> ((inout OptimisationJob) -> Void)?) async -> Int {
         var unchanged = 0
+        // The files as they were when the selection was made: a row's turn comes after the others'.
+        let asked = Dictionary(rows.map { ($0.source.path, FileVersion.asked($0.source)) }) { first, _ in first }
+        let optimised = Set(rows.filter { $0.result?.backup != nil }.map(\.id))
         for row in rows where row.isFinished {
             guard let change = await change(row.result?.backup ?? row.source) else {
                 unchanged += 1
@@ -93,7 +96,11 @@ extension AppModel {
                     service.results.append([], withdrawing: [result], wait: false)
                 }
             }
+            let source = row.source
+            // Put back since, here or from another window: the original as it came back.
+            let version = (optimised.contains(row.id) ? row.restoredVersion : asked[source.path]) ?? .never
             row.runAgain? { job in
+                job.request.askedVersions = [source.path: version]
                 // A selection is a new operation, like reprocessing a card. Only Retry
                 // should replay a workflow (including scripts and uploads).
                 if case .pipeline = job.operation {

@@ -59,6 +59,8 @@ public struct RestoreReport: Equatable, Sendable {
     public var leftInPlace: URL?
     /// The original was back already (another process put it back): nothing was touched.
     public var alreadyRestored = false
+    /// The original as it was put back.
+    package var version: FileVersion?
 }
 
 public struct BackupStore: Sendable {
@@ -170,13 +172,18 @@ public struct BackupStore: Sendable {
         let original = result.source
         // Put back already, by whichever process (the CLI, an agent, another window): again would
         // send the original itself to the Trash as an edit.
-        if Self.holdsOriginal(of: result) { return RestoreReport(alreadyRestored: true) }
-        try Paths.ensure(original.deletingLastPathComponent())
         var report = RestoreReport()
+        report.version = FileVersion(original)
+        if Self.holdsOriginal(of: result) {
+            report.alreadyRestored = true
+            return report
+        }
+        try Paths.ensure(original.deletingLastPathComponent())
         // A name of its own in the same folder (same volume): never another restore's, never a
         // file that happens to be there.
         let staging = StagedFiles.name(beside: original)
         try fm.copyItem(at: backup, to: staging)
+        report.version = FileVersion(staging)
         do {
             // Seen before it is judged: an edit saved right after is not replaced.
             let there = Occupant(original)

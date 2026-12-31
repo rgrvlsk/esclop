@@ -397,6 +397,10 @@ extension AppModel {
     private func optimiseAgain(_ media: [URL], copied: [URL], copy: ClipboardCopy) async {
         // A batch can be larger than the 30 entries kept in the menu.
         var results = Dictionary(recent.map { ($0.output.standardizedFileURL, $0) }, uniquingKeysWith: { newest, _ in newest })
+        // The originals as they are now, before the log is read and the others are copied.
+        var copy = copy
+        func see(_ results: [OptimisationResult]) { copy.versions.merge(PathInput.versions(of: results.map(\.source))) { first, _ in first } }
+        see(media.compactMap { results[$0.standardizedFileURL] })
         if media.contains(where: { results[$0.standardizedFileURL] == nil }) {
             for result in await service.recentResults(limit: .max) where results[result.output.standardizedFileURL] == nil {
                 results[result.output.standardizedFileURL] = result
@@ -406,6 +410,7 @@ extension AppModel {
         guard !matches.isEmpty else {
             return optimise(media, origin: .clipboard, aggressive: true, copy: copy, copied: copied)
         }
+        see(matches)
         let backups = BackupStore(root: service.context.locations.backups)
         var items: [URL] = []
         var originals: [URL: URL] = [:]

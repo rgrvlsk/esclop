@@ -21,19 +21,14 @@ extension AppModel {
     /// upload, the `uploadAutomatically` setting) the link goes on the clipboard only if nothing
     /// was copied after that change count: the clipboard as the job started.
     public func upload(_ card: ResultCard, to target: String? = nil, since: Int? = nil) {
-        upload(card, to: target, since: since, copy: nil)
-    }
-
-    func upload(_ card: ResultCard, to target: String?, since: Int?, copy: Result<UploadCopy, EsclopError>?) {
-        guard card.draggableFile != nil, card.upload.map({ if case .uploading = $0 { false } else { true } }) ?? true else {
-            if case let .success(copy) = copy { copy.remove() }
-            return
-        }
+        guard card.draggableFile != nil, card.upload.map({ if case .uploading = $0 { false } else { true } }) ?? true else { return }
+        // By hand, the file as it is at the click; on its own, only the result.
+        let version = since == nil ? FileVersion(card.shownFile) : card.result?.placed
         forgetUpload(of: card)
         card.uploadTarget = target
         // Stays on screen while it goes.
         card.machine.refreshed(at: now(), hideAfter: nil)
-        card.uploadTask = upload(card.shownFile, of: card.result, to: target, on: card, since: since, copy: copy) { [weak self, weak card] in
+        card.uploadTask = upload(card.shownFile, version: version, of: card.result, to: target, on: card, since: since) { [weak self, weak card] in
             guard let self, let card else { return }
             card.uploadTask = nil
             self.settle(card)
@@ -53,22 +48,22 @@ extension AppModel {
     /// Uploads `file` at a turn of the upload gate, with its progress and outcome on `view` (a card,
     /// a batch row, or nothing for a result shown nowhere). The link goes on the clipboard; an
     /// automatic upload's (`since`) only if nothing was copied after that change count, and a
-    /// batch's links all at once when the batch and its uploads are over. What goes up is `copy`,
-    /// or without one the file as it is now (an upload fails if it changes first), never what its path holds when the turn comes.
+    /// batch's links all at once when the batch and its uploads are over. What goes up is a copy
+    /// made at once of `version` of the file (the upload fails if another is there by then), never
+    /// what its path holds when the turn comes.
     @discardableResult
     func upload(
-        _ file: URL, of result: OptimisationResult?, to target: String?, on view: (any ShowsUpload)?, batch: Batch? = nil, since: Int? = nil,
-        copy: Result<UploadCopy, EsclopError>? = nil, finished: @escaping @MainActor () -> Void = {}
+        _ file: URL, version: FileVersion?, of result: OptimisationResult?, to target: String?, on view: (any ShowsUpload)?, batch: Batch? = nil, since: Int? = nil,
+        finished: @escaping @MainActor () -> Void = {}
     ) -> Task<Void, Never> {
-        let uploader = uploader, gate = uploadGate
+        let uploader = uploader, gate = uploadGate, copyForUpload = copyForUpload
         let turn = UUID()
         view?.uploadTurn = turn
         view?.upload = .uploading(fraction: 0)
         if let batch, let since, batch.linksSince == nil { batch.linksSince = since }
-        let asked = FileVersion(file)
         let task = Task { [weak self] in
             defer { self?.uploadsUnderWay[turn] = nil }
-            let sent: Result<UploadCopy, EsclopError> = if let copy { copy } else { await UploadCopy.make(of: file, version: asked) }
+            let sent = await copyForUpload(file, version)
             await gate.acquire()
             let outcome: Result<URL, EsclopError>
             do {

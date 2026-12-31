@@ -7,7 +7,6 @@ import AppKit
 import EsclopCore
 import EsclopIPC
 import EsclopOptimisers
-import EsclopPipelines
 import Foundation
 import os
 
@@ -32,8 +31,7 @@ public final class AppServices {
     /// A disk with watched folders mounted or went away.
     private var volumeObservers: [NSObjectProtocol] = []
     private var isStarted = false
-    /// Files opened before `start`, as they were then, and the drop zone's pipelines of that moment.
-    private var held: (files: ChosenFiles, pipelines: [Pipeline])?
+    private var held = OpenedEarly()
     /// The hourly sweep of old backups and temporary files (`BackupPruner.prune`).
     private var sweep: Task<Void, Never>?
     let watcher: ClipboardWatcher
@@ -248,8 +246,8 @@ public final class AppServices {
     /// The end of `start`: files opened before it go now, later ones at once.
     func releaseHeldFiles() {
         isStarted = true
-        if let held { model.optimiseDropped(held.files, harder: false, keepOriginals: false, triggered: held.pipelines) }
-        held = nil
+        for each in held.drops { model.optimiseDropped(each.files, harder: false, keepOriginals: false, triggered: each.pipelines) }
+        held = OpenedEarly()
     }
 
     /// Handles `esclop://` links (`esclop://settings/...` opens the Settings window there) and
@@ -259,12 +257,11 @@ public final class AppServices {
         let files = ChosenFiles(urls.filter(\.isFileURL))
         // Open With on a closed app sends the files before launch finishes: they wait for `start`.
         if !files.isEmpty {
+            let pipelines = model.pipelines(for: .dropZone)
             if isStarted {
-                model.optimiseDropped(files, harder: false, keepOriginals: false, triggered: model.pipelines(for: .dropZone))
-            } else if held == nil {
-                held = (files, model.pipelines(for: .dropZone))
+                model.optimiseDropped(files, harder: false, keepOriginals: false, triggered: pipelines)
             } else {
-                held?.files.add(files)
+                held.add(files, pipelines: pipelines)
             }
         }
         for url in urls where !url.isFileURL && !settingsWindow.open(url) && !pipelinesWindow.open(url) && !compareWindow.open(url) && !dropZone.open(url) {

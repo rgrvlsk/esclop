@@ -373,6 +373,8 @@ public struct MadeFile: Sendable {
     package static func copy(of file: URL, to copy: URL, asked: FileVersion? = nil) throws -> MadeFile {
         let fm = FileManager.default
         let staging = StagedFiles.name(beside: copy)
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: file.path, isDirectory: &isDirectory), !isDirectory.boolValue else { throw EsclopError.fileNotFound(file.path) }
         do {
             try fm.copyItem(at: file, to: staging)
             // Afterwards, so that it holds for the whole of the copy.

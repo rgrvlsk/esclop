@@ -79,6 +79,8 @@ public final class ResultCard: Identifiable {
     public var restoring = false
     /// Undo moved a version edited after optimising to the Trash: the restored card says so.
     public var editInTrash = false
+    /// The original as the last restore put it back.
+    @ObservationIgnored var restoredVersion: FileVersion?
     /// The detail's name is being edited: the card's keys stand aside, and come back after.
     public var renaming = false
     /// The "Go to the newest result" hotkey asked for this card to take the keys; the card

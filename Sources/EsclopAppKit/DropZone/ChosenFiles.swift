@@ -5,6 +5,7 @@
 
 import EsclopCore
 import EsclopIPC
+import EsclopPipelines
 import Foundation
 
 struct ChosenFiles {
@@ -76,5 +77,15 @@ struct ChosenFiles {
             versions.merge(listed) { first, _ in first }
         }
         return (files.filter { MediaKind.of($0) != nil }, versions)
+    }
+}
+
+/// Files opened before the app is ready for them, each with the drop zone's pipelines of that moment.
+struct OpenedEarly {
+    private(set) var drops: [(files: ChosenFiles, pipelines: [Pipeline])] = []
+
+    mutating func add(_ files: ChosenFiles, pipelines: [Pipeline]) {
+        // The same pipelines: one drop, with one question and one batch.
+        if drops.last?.pipelines == pipelines { drops[drops.count - 1].files.add(files) } else { drops.append((files, pipelines)) }
     }
 }

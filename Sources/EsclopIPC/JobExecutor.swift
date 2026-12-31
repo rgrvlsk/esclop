@@ -112,7 +112,9 @@ public struct JobExecutor: Sendable {
         _ source: URL, job: OptimisationJob, sending copy: URL? = nil,
         progress: @escaping @Sendable (OptimisationProgress) -> Void
     ) async throws -> OptimisationResult {
-        guard FileManager.default.fileExists(atPath: (copy ?? source).path) else { throw EsclopError.fileNotFound(source.path) }
+        // A folder that took the file's name since is not the file: a workflow would move all of it.
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: (copy ?? source).path, isDirectory: &isDirectory), !isDirectory.boolValue else { throw EsclopError.fileNotFound(source.path) }
         // ponytail: every origin, so a link in a watched folder to a file without an extension
         // there shows this failure too; skip links in `WatchPlan.decide` if that card is seen.
         if PathInput.isLink(source) { throw EsclopError.leftAsIs(PathInput.unnamedLink) }
