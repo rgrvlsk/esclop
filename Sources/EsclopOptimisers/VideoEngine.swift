@@ -177,7 +177,7 @@ struct VideoEngine: Sendable {
             if crop.cropsAspect(fromWidth: width, height: height) {
                 let aspect = Double(target.width) / Double(target.height)
                 let rect = crop.region(inWidth: width, height: height)
-                    ?? ImageIOCodec.cropRect(for: nil, width: width, height: height, aspect: aspect, smart: false)
+                    ?? ImageIOCodec.cropRect(width: width, height: height, aspect: aspect)
                 unscaled = (even(rect.width), even(rect.height))
                 filters.append("crop=\(unscaled.width):\(unscaled.height):\(Int(rect.minX)):\(Int(rect.minY))")
                 steps.append("Cropped to \(unscaled.width)x\(unscaled.height)")
@@ -504,7 +504,7 @@ struct VideoEngine: Sendable {
             let target = crop.targetSize(fromWidth: video.width, height: video.height)
             if crop.cropsAspect(fromWidth: video.width, height: video.height) {
                 let rect = crop.region(inWidth: video.width, height: video.height)
-                    ?? ImageIOCodec.cropRect(for: nil, width: video.width, height: video.height, aspect: Double(target.width) / Double(target.height), smart: false)
+                    ?? ImageIOCodec.cropRect(width: video.width, height: video.height, aspect: Double(target.width) / Double(target.height))
                 cropFilter = "crop=\(even(rect.width)):\(even(rect.height)):\(Int(rect.minX)):\(Int(rect.minY)),"
                 width = min(width, even(rect.width))
             }

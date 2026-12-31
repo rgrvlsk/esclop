@@ -56,7 +56,7 @@ struct ImageEngine: Sendable {
     ) async throws -> Produced {
         let target = targetFormat(for: sourceFormat, source: source, info: info, plan: plan)
         if target == .pdf {
-            let geometry = try geometry(for: source, info: info, plan: plan)
+            let geometry = try await geometry(for: source, info: info, plan: plan)
             guard geometry.changed else { return try imageToPDF(source, info: info, work: work) }
             // The page shows the picture as asked, never what a crop took out.
             guard !info.isAnimated else { throw Self.keepsOnlyOneFrame }
@@ -74,7 +74,7 @@ struct ImageEngine: Sendable {
         }
         let factor = plan.factor(for: .image, format: target, env: env)
         let curves = Curves(factor)
-        let geometry = try geometry(for: source, info: info, plan: plan)
+        let geometry = try await geometry(for: source, info: info, plan: plan)
         try Self.checkKeepsFrames(info, from: sourceFormat, to: target, geometryChanged: geometry.changed)
         let formatChanged = target != sourceFormat
         var steps: [String] = []
@@ -188,7 +188,7 @@ struct ImageEngine: Sendable {
         MediaKind.of(source) == .image ? .unreadable(kind: .image) : .unsupportedFile(source.lastPathComponent)
     }
 
-    func geometry(for source: URL, info: ImageInfo, plan: Plan) throws -> Geometry {
+    func geometry(for source: URL, info: ImageInfo, plan: Plan) async throws -> Geometry {
         var crop: CGRect?
         var width = info.width
         var height = info.height
@@ -198,8 +198,9 @@ struct ImageEngine: Sendable {
             var available = (width: width, height: height)
             if size.cropsAspect(fromWidth: width, height: height) {
                 let aspect = Double(target.width) / Double(target.height)
+                let focus = size.smart ? await ImageIOCodec.salientCenter(source) : nil
                 let rect = size.region(inWidth: width, height: height)
-                    ?? ImageIOCodec.cropRect(for: source, width: width, height: height, aspect: aspect, smart: size.smart)
+                    ?? ImageIOCodec.cropRect(width: width, height: height, aspect: aspect, focus: focus)
                 crop = rect
                 available = (Int(rect.width), Int(rect.height))
             }

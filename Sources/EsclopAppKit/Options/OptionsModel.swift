@@ -107,7 +107,7 @@ public final class OptionsModel {
     @ObservationIgnored private var looked = false
     /// Finds `focus` off the main actor: the engine's smart crop. A seam for tests.
     @ObservationIgnored var findFocus: @Sendable (URL) async -> CGPoint? = { url in
-        await Task.detached { EsclopEngine.salientCentre(of: url) }.value
+        await Task.detached { await EsclopEngine.salientCentre(of: url) }.value
     }
     public var drill: Drill?
     /// A video's format tile, chosen and waiting for Convert.

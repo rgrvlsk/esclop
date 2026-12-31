@@ -517,9 +517,9 @@ enum ImageIOCodec {
 
     // MARK: Smart crop
 
-    /// A crop of `aspect` (width / height) inside a `width` x `height` image, centred on what
-    /// Vision finds salient when `smart`, else centred.
-    static func cropRect(for url: URL?, width: Int, height: Int, aspect: Double, smart: Bool) -> CGRect {
+    /// A crop of `aspect` (width / height) inside a `width` x `height` image, centred on
+    /// `focus` (normalised, the origin at the top left), else centred.
+    static func cropRect(width: Int, height: Int, aspect: Double, focus: CGPoint? = nil) -> CGRect {
         let w = Double(width)
         let h = Double(height)
         var cw = w
@@ -528,18 +528,25 @@ enum ImageIOCodec {
             ch = h
             cw = h * aspect
         }
-        var center = CGPoint(x: w / 2, y: h / 2)
-        if smart, let url, let focus = salientCenter(url) {
-            center = CGPoint(x: focus.x * w, y: focus.y * h)
-        }
+        let center = focus.map { CGPoint(x: $0.x * w, y: $0.y * h) } ?? CGPoint(x: w / 2, y: h / 2)
         let x = min(max(0, center.x - cw / 2), w - cw)
         let y = min(max(0, center.y - ch / 2), h - ch)
         return CGRect(x: x.rounded(), y: y.rounded(), width: cw.rounded(), height: ch.rounded())
     }
 
+    /// Vision's thread. It waits for work it hands to Swift's own threads, so asked from those, as
+    /// many times at once as there are cores, it waits for ever, and so does all else in Swift.
+    private static let vision = DispatchQueue(label: "dev.esclop.vision", qos: .userInitiated)
+
     /// Centre of the salient objects, normalised with the origin at the top left.
-    static func salientCenter(_ url: URL) -> CGPoint? {
+    static func salientCenter(_ url: URL) async -> CGPoint? {
         guard let image = try? uprightImage(url) else { return nil }
+        return await withCheckedContinuation { done in
+            vision.async { done.resume(returning: salientCenter(image)) }
+        }
+    }
+
+    private static func salientCenter(_ image: CGImage) -> CGPoint? {
         let request = VNGenerateAttentionBasedSaliencyImageRequest()
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         guard (try? handler.perform([request])) != nil,

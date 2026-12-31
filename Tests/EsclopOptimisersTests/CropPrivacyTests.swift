@@ -391,9 +391,6 @@ struct HostileFile {
         ("edge crop, resized", { $0.crop = CropSize(width: 60, rect: CropRect(x: 340, y: 0, width: 120, height: 480)) }),
         ("shape", { $0.crop = CropSize(aspectRatio: "1:2") }),
         ("crop, fitted", { $0.crop = CropSize(rect: blue); $0.targetBytes = 60000 }),
-    ]
-
-    static let smart: [(name: String, edit: @Sendable (inout OptimisationRequest) -> Void)] = [
         ("smart", { $0.crop = CropSize(width: 100, height: 200, smart: true) }),
     ]
 
@@ -432,12 +429,6 @@ struct HostileFile {
 
     @Test(arguments: sources) func noCropCarriesAPicture(source: String) async throws {
         try await Self.attack(source, edits: Self.edits)
-    }
-
-    /// One after another: Vision makes a thread of Swift's pool wait for others of the same pool,
-    /// so as many smart crops at once as there are cores never end.
-    @Test func noSmartCropCarriesAPicture() async throws {
-        for source in Self.sources { try await Self.attack(source, edits: Self.smart) }
     }
 
     private static func attack(_ source: String, edits: [(name: String, edit: @Sendable (inout OptimisationRequest) -> Void)]) async throws {

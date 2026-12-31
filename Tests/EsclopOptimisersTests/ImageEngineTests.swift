@@ -196,6 +196,24 @@ import UniformTypeIdentifiers
         #expect(Inspect.size(long.output)! == (200, 150))
     }
 
+    /// Vision waits for Swift's own threads: asked from all of them at once, it never ended.
+    @Test func manySmartCropsAtOnceEnd() async throws {
+        let world = try await TestWorld()
+        defer { Task { await world.finish() } }
+        let jpeg = world.file("wide.jpg")
+        try Fixture.jpeg(jpeg, width: 400, height: 300)
+        try await withThrowingTaskGroup(of: (Int, Int)?.self) { group in
+            for _ in 0 ..< ProcessInfo.processInfo.activeProcessorCount * 3 {
+                group.addTask {
+                    let request = world.request(jpeg, location: .temporary)
+                    let result = try await world.engine.crop(jpeg, to: CropSize(width: 100, height: 100, smart: true), request: request, progress: { _ in })
+                    return Inspect.size(result.output)
+                }
+            }
+            for try await size in group { #expect(size! == (100, 100)) }
+        }
+    }
+
     /// A damaged image says so plainly, and a file of another kind is still unsupported.
     @Test func aDamagedImageIsUnreadable() async throws {
         let world = try await TestWorld()

@@ -33,6 +33,7 @@ into the body of its GitHub release.
 - Fitting a file that is already under the limit removes its metadata when that is asked for or set. It used to be left as it was.
 - Fitting a picture under a limit it cannot reach fails and leaves the file alone. A result over the limit could be reported as a success and replace it.
 - A HEIC or AVIF picture cropped or downscaled to TIFF is no longer padded to the size of the original.
+- Many smart crops at once, as many as the Mac has cores or more, no longer stop L'Esclop for good.
 - Long colour scans, about 130 A4 pages or more at 300 dpi, are no longer refused for needing too much memory after most of the work is done.
 - PDFs built to exhaust memory or keep L'Esclop busy, with images of extreme shape or streams that expand without end, are held to the same limits as any other.
 

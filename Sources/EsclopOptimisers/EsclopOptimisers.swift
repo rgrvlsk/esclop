@@ -154,8 +154,8 @@ public struct EsclopEngine: OptimisationEngine {
     /// The centre of what Vision finds salient in an image, normalised with the origin at the top
     /// left; nil when it finds nothing. The same point a `smart` crop centres on, so the Crop
     /// tab's Smart framing shows the frame the engine would cut. Slow: call it off the main actor.
-    public static func salientCentre(of url: URL) -> CGPoint? {
-        ImageIOCodec.salientCenter(url)
+    public static func salientCentre(of url: URL) async -> CGPoint? {
+        await ImageIOCodec.salientCenter(url)
     }
 
     /// Whether an audio (or video) file carries cover art.
