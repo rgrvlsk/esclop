@@ -419,7 +419,10 @@ final class Flag: @unchecked Sendable {
         let folders: WatchedFolders
         var store: PipelineStore
 
-        init(pipelines: [Pipeline] = [], delay: Duration = .zero, alsoWatching extra: [String] = []) throws {
+        /// Without `events` the stream is stopped and only the test reports files, through
+        /// `received`. For tests of bursts: under load FSEvents reported part of a burst after
+        /// its window closed, or reported again the files a test had handed over.
+        init(pipelines: [Pipeline] = [], delay: Duration = .zero, alsoWatching extra: [String] = [], events: Bool = true) throws {
             harness = Harness(delay: delay)
             folder = harness.temp.url.appendingPathComponent("Shots", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -435,6 +438,7 @@ final class Flag: @unchecked Sendable {
             folders.burstWindow = .milliseconds(300)
             folders.settle = { await FileSettle.wait(for: $0, interval: .milliseconds(100), quiet: $1 ? 0 : FileSettle.quiet) }
             folders.refresh()
+            if !events { folders.watcher?.stop() }
         }
 
         /// A file written in one go, the way screencapture saves a screenshot.
@@ -535,9 +539,8 @@ final class Flag: @unchecked Sendable {
     }
 
     @Test func tooManyFilesAtOnceAreSkippedWithANotice() async throws {
-        let rig = try Rig()
-        rig.folders.burstWindow = .seconds(1)
-        for index in 1 ... 5 { _ = rig.land("copied \(index).png") }
+        let rig = try Rig(events: false)
+        for index in 1 ... 5 { rig.folders.received([rig.land("copied \(index).png")]) }
         #expect(await eventually {
             rig.harness.model.cards.contains { if case .notice = $0.phase { return true } else { return false } }
         })
@@ -590,10 +593,9 @@ final class Flag: @unchecked Sendable {
     /// W1: a burst in one folder leaves the same kind in another folder alone.
     @Test func aBurstInOneFolderDoesNotSkipAnotherFolder() async throws {
         let other = TempDir()
-        let rig = try Rig(alsoWatching: [other.url.path])
-        rig.folders.burstWindow = .seconds(1)
-        for index in 1 ... 5 { _ = rig.land("unzipped \(index).png") }
-        _ = rig.land("Screenshot.png", in: other.url)
+        let rig = try Rig(alsoWatching: [other.url.path], events: false)
+        for index in 1 ... 5 { rig.folders.received([rig.land("unzipped \(index).png")]) }
+        rig.folders.received([rig.land("Screenshot.png", in: other.url)])
         #expect(await eventually { rig.harness.model.recent.count == 1 })
         #expect(rig.harness.model.recent.first?.source.lastPathComponent == "Screenshot.png")
         #expect(rig.harness.model.cards.contains { if case .notice = $0.phase { return true } else { return false } })
@@ -741,6 +743,32 @@ final class Flag: @unchecked Sendable {
         rig.folders.stop()
     }
 
+    /// The folder goes away while the stream is being made, after FSEvents looked at it: FSEvents
+    /// did not report its way back, so the folder stayed "missing" until the next restart.
+    /// A FIFO after it in the list holds the stream there (see above).
+    @Test(.timeLimit(.minutes(1))) func aFolderThatMovesWhileTheStreamIsMadeIsSeenComingBack() async throws {
+        let parent = TempDir()
+        let pipe = parent.url.appendingPathComponent("pipe")
+        #expect(mkfifo(pipe.path, 0o600) == 0)
+        let rig = try Rig(alsoWatching: [pipe.path])
+        // A writer is taken once FSEvents is opening the FIFO: it has looked at the folder by then.
+        var writer: Int32 = -1
+        let moved = rig.harness.temp.url.appendingPathComponent("Shots old", isDirectory: true)
+        #expect(await eventually {
+            writer = open(pipe.path, O_WRONLY | O_NONBLOCK)
+            return writer >= 0
+        })
+        defer { close(writer) }
+        // Nothing here lets the main actor go, so the stream cannot start before the move.
+        try FileManager.default.moveItem(at: rig.folder, to: moved)
+        #expect(await eventually { rig.harness.model.watchedFolderCount == 0 })
+        try FileManager.default.moveItem(at: moved, to: rig.folder)
+        #expect(await eventually(.seconds(10)) { rig.harness.model.watchedFolderCount == 1 }, "the way back is seen")
+        _ = rig.land("new.png")
+        #expect(await eventually { rig.harness.model.recent.count == 1 })
+        rig.folders.stop()
+    }
+
     /// W6: a stream that starts from an event id ends its replay with a history-done event, which
     /// is no change: a watcher of every change (the pipelines folder) hears nothing at start.
     @Test func startingReportsNoChange() async throws {
@@ -794,9 +822,8 @@ final class Flag: @unchecked Sendable {
 
     /// W6: the "too many" notice optimises them after all.
     @Test func tooManyFilesCanBeOptimisedAnyway() async throws {
-        let rig = try Rig()
-        rig.folders.burstWindow = .seconds(1)
-        for index in 1 ... 5 { _ = rig.land("copied \(index).png") }
+        let rig = try Rig(events: false)
+        for index in 1 ... 5 { rig.folders.received([rig.land("copied \(index).png")]) }
         #expect(await eventually {
             rig.harness.model.cards.contains { if case .notice = $0.phase { return true } else { return false } }
         })
@@ -812,10 +839,8 @@ final class Flag: @unchecked Sendable {
     /// Two bursts at once: neither notice takes the other's action away.
     @Test func twoTooLargeBurstsKeepBothActions() async throws {
         let other = TempDir()
-        let rig = try Rig(alsoWatching: [other.url.path])
+        let rig = try Rig(alsoWatching: [other.url.path], events: false)
         let landed = (1 ... 5).flatMap { [rig.land("a \($0).png"), rig.land("b \($0).png", in: other.url)] }
-        // In one go: under load FSEvents reported part of a burst after the window closed, so
-        // neither part was too large.
         rig.folders.received(landed)
         func actions() -> [ResultCard] { rig.harness.model.cards.filter { $0.noticeAction != nil } }
         #expect(await eventually { actions().count == 2 })
@@ -827,7 +852,7 @@ final class Flag: @unchecked Sendable {
     /// Two bursts in one folder: the newer notice takes the older one's place, and its action
     /// optimises the files of both; after a notice was closed, only the new burst's.
     @Test func twoTooLargeBurstsInOneFolderShareANotice() async throws {
-        let rig = try Rig()
+        let rig = try Rig(events: false)
         func actions() -> [ResultCard] { rig.harness.model.cards.filter { $0.noticeAction != nil } }
         rig.folders.received((1 ... 5).map { rig.land("a \($0).png") })
         #expect(await eventually { actions().count == 1 })
@@ -862,18 +887,15 @@ final class Flag: @unchecked Sendable {
         )
         // Jobs hold until cancelled: an instant engine finished the first burst's batch before
         // the second burst opened one.
-        let rig = try Rig(pipelines: [pipeline], delay: .seconds(3600), alsoWatching: [other.url.path])
+        let rig = try Rig(pipelines: [pipeline], delay: .seconds(3600), alsoWatching: [other.url.path], events: false)
         let piping = (1 ... 4).map { piped.url.appendingPathComponent("p \($0).png") }
         for file in piping { try pngData().write(to: file, options: .atomic) }
-        // In one go too: under load FSEvents can split these four as it can the bursts below.
         rig.folders.received(piping)
         #expect(await eventually { (try? FileManager.default.contentsOfDirectory(atPath: out.url.path).count) == 4 })
         #expect(rig.harness.model.batch?.rows.count == 4, "a pipeline burst shares one batch")
         #expect(rig.harness.model.cards.isEmpty)
         #expect(await eventually { rig.harness.model.batch?.isRunning == false })
         let landed = (1 ... 4).flatMap { [rig.land("a \($0).png"), rig.land("b \($0).png", in: other.url)] }
-        // Handed over in one go, before the stream reports them: FSEvents can report part of a
-        // burst 0.3 s later, as late as the test's burst window.
         rig.folders.received(landed)
         #expect(await eventually { rig.harness.model.batch?.rows.count == 8 }, "two bursts at once, one batch")
         rig.harness.model.batch?.cancelAll()
@@ -882,7 +904,7 @@ final class Flag: @unchecked Sendable {
 
     /// "Show floating results" off: a batch-sized burst goes to Recent only, with no batch window.
     @Test func aBurstOpensNoBatchWithFloatingResultsOff() async throws {
-        let rig = try Rig()
+        let rig = try Rig(events: false)
         try EsclopSettings.showFloatingResults.set(false, in: rig.harness.settings.store)
         let landed = (1 ... rig.harness.model.batchThreshold).map { rig.land("q \($0).png") }
         rig.folders.received(landed)

@@ -32,6 +32,32 @@ find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'esclop-renders-*' -mmin +60 -exec rm -
 # ponytail: a test folder's date moves while its test writes, but fake-engine-* is written once
 # per run: a run in another checkout still going after an hour loses its fake engine.
 find "${TMPDIR:-/tmp}/esclop-tests" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+# Settings suites of test runs, in ~/Library/Preferences. Each test process lists those it makes
+# (Tests/EsclopTestSupport); once it is gone, its files go. cfprefsd can write a removed file
+# back for about ten seconds, so a list stays until a sweep finds none of its files.
+# Only names a test makes are taken: dev.esclop.app is the real app's.
+sweep_suites() {
+    for list in "${TMPDIR:-/tmp}"/esclop-test-suites/*; do
+        [ -f "$list" ] && ! kill -0 "$(basename "$list")" 2>/dev/null || continue
+        found=
+        while read -r suite; do
+            case "$suite" in
+                */*) continue ;;
+                dev.esclop.tests.?*|dev.esclop.app-tests.?*|dev.esclop.support.?*) ;;
+                *) continue ;;
+            esac
+            [ -f "$HOME/Library/Preferences/$suite.plist" ] || continue
+            found=1
+            rm -f "$HOME/Library/Preferences/$suite.plist"
+        done < "$list"
+        [ -n "$found" ] || rm -f "$list"
+    done
+}
+sweep_suites
+# After this run too, once cfprefsd has finished; in the background, so nobody waits for it.
+if [ -z "${CI:-}" ]; then
+    trap '(trap "" HUP; sleep 15; sweep_suites; sleep 15; sweep_suites) > /dev/null 2>&1 &' EXIT
+fi
 # The MCP conformance test drives the real `esclop mcp serve` binary over stdio.
 case " $* " in
     *" --skip-build "*) ;;
@@ -49,7 +75,8 @@ if [ -f "$PLUGIN" ] && ! [ -d "$DEV_DIR/../Applications" ]; then
     set -- -Xswiftc -load-plugin-library -Xswiftc "$PLUGIN" "$@"
 fi
 if [ -z "${ESCLOP_TEST_TIMEOUT:-}" ]; then
-    exec swift test "$@"
+    swift test "$@"
+    exit
 fi
 
 limit=$ESCLOP_TEST_TIMEOUT
@@ -65,9 +92,9 @@ while kill -0 "$pid" 2>/dev/null; do
     if [ -z "$start" ] && pgrep -f "$runner" > /dev/null; then start=$(date +%s); fi
     if [ -n "$start" ] && [ $(( $(date +%s) - start )) -ge "$limit" ]; then
         for p in $(pgrep -f "$runner" || true); do
-            echo "--- stacks of the test process $p, frames from this package:" >&2
+            echo "--- stacks of the test process $p, frames from this package and what they wait for:" >&2
             sample "$p" 2 -mayDie 2>/dev/null | sed -n '/^Call graph:/,/^Total number in stack/p' \
-                | grep -E 'Thread_|[Ee]sclop|Tests[.]swift|Harness|Fakes|Support' | cut -c1-220 | head -300 >&2 || true
+                | grep -E 'Thread_|[Ee]sclop|Tests[.]swift|Harness|Fakes|Support|[Pp]asteboard|xpc_|mach_msg|_wait' | cut -c1-220 | head -300 >&2 || true
         done
         pkill -9 -f "$runner" || true
         # `swift test` reports the crash, flushes the output and writes the event stream.

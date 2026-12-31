@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import EsclopTestSupport
 import Foundation
 import Testing
 @testable import EsclopCore
 
-/// A throwaway UserDefaults suite per test, named as the app's own is. The first one of a run
-/// removes the files earlier runs' suites left in ~/Library/Preferences.
+/// A throwaway UserDefaults suite per test.
 func scratchStore() -> SettingsStore {
-    _ = sweptEarlierRuns
-    return SettingsStore(suiteName: "dev.esclop.tests.\(UUID().uuidString)")
+    SettingsStore(suiteName: TestSuites.name())
 }
-
-private let sweptEarlierRuns = SettingsStore.removeEarlierSuites(prefix: "dev.esclop.tests.")
 
 /// Sees changes to one key through key-value observation.
 final class KeyWatcher: NSObject, @unchecked Sendable {
@@ -49,10 +46,8 @@ final class KeyWatcher: NSObject, @unchecked Sendable {
         #expect(Paths.defaultsSuite(environment: ["ESCLOP_SUPPORT_DIR": real]) == first)
 
         let store = SettingsStore(suiteName: suite)
-        defer {
-            store.removeAll()
-            try? FileManager.default.removeItem(at: SettingsStore.preferences.appendingPathComponent("\(suite).plist"))
-        }
+        TestSuites.note(suite)
+        defer { store.removeAll() }
         // What the CLI and the app do: write through one store, read and follow through another.
         let other = SettingsStore(suiteName: suite)
         let watcher = KeyWatcher()
@@ -66,28 +61,6 @@ final class KeyWatcher: NSObject, @unchecked Sendable {
         #expect(watcher.changes >= 2, "the other store saw both changes")
         EsclopSettings.convertedImageBehaviour.reset(in: store)
         #expect(!EsclopSettings.convertedImageBehaviour.isSet(in: other))
-    }
-
-    /// Earlier runs' files go, an hour after they were last written; nothing else does.
-    @Test func earlierTestSuitesAreSwept() throws {
-        let folder = try scratchFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let prefix = "dev.esclop.sweep-test-\(UUID().uuidString.prefix(8))."
-        func file(_ name: String, hoursOld: Double) throws {
-            let url = folder.appendingPathComponent(name)
-            try Data().write(to: url)
-            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -hoursOld * 3600)], ofItemAtPath: url.path)
-        }
-        try file("\(prefix)A.plist", hoursOld: 30)
-        try file("\(prefix)B.plist", hoursOld: 2)
-        try file("\(prefix)fresh.plist", hoursOld: 0.1)
-        try file("\(prefix)A.txt", hoursOld: 30)
-        try file("\(prefix.dropLast()).plist", hoursOld: 30)
-        try file("dev.esclop.app.plist", hoursOld: 30)
-        try file("other.\(prefix)A.plist", hoursOld: 30)
-        #expect(SettingsStore.removeEarlierSuites(prefix: prefix, in: folder) == 2)
-        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
-        #expect(left == ["\(prefix)A.txt", "\(prefix)fresh.plist", "\(prefix.dropLast()).plist", "dev.esclop.app.plist", "other.\(prefix)A.plist"].sorted())
     }
 
     @Test func defaultsWhenNothingIsStored() {
@@ -330,12 +303,12 @@ final class KeyWatcher: NSObject, @unchecked Sendable {
         #expect(read.changed == ["gifFPS", "imageDirs"], "batchWindowFrom was 6 already")
         #expect(read.unkept.isEmpty, "12.0 is kept as 12")
 
-        let forgetful = SettingsStore(defaults: ForgetfulDefaults(suiteName: "dev.esclop.tests.\(UUID().uuidString)")!)
+        let forgetful = SettingsStore(defaults: ForgetfulDefaults(suiteName: TestSuites.name())!)
         let lost = try SettingsFile.import(data, into: forgetful)
         #expect(lost.changed.isEmpty)
         #expect(lost.unkept == ["batchWindowFrom", "gifFPS", "imageDirs"])
         // HC-50 P5: a write the preferences daemon refused reads back as asked, and was not kept.
-        let refused = SettingsStore(defaults: UserDefaults(suiteName: "dev.esclop.tests.\(UUID().uuidString)")!, synchronise: { false })
+        let refused = SettingsStore(defaults: UserDefaults(suiteName: TestSuites.name())!, synchronise: { false })
         #expect(try SettingsFile.import(data, into: refused).unkept == ["batchWindowFrom", "gifFPS", "imageDirs"])
 
         let bad = Data(#"{"format": "esclop-settings", "version": 1, "settings": {"batchWindowFrom": "soon"}}"#.utf8)

@@ -6,6 +6,7 @@ import EsclopIPC
 import EsclopMCP
 import EsclopPipelines
 @testable import EsclopAppKit
+import EsclopTestSupport
 import Foundation
 import SwiftUI
 import Testing
@@ -36,20 +37,10 @@ final class TempDir: @unchecked Sendable {
     deinit { try? FileManager.default.removeItem(at: url) }
 }
 
-/// A settings suite of its own, emptied when the value goes away. A named suite, as the app's own
-/// is: on CI runners a suite at a path sometimes lost a write, even to a read through the same
-/// UserDefaults, and a change through key-value observation. Each one still leaves a plist in
-/// ~/Library/Preferences (cfprefsd writes a removed domain back), so the first one of a run
-/// removes those of earlier runs.
+/// A settings suite of its own, emptied when the value goes away.
 final class TestSettings: @unchecked Sendable {
     static let prefix = "dev.esclop.app-tests."
-    static let sweptEarlierRuns = SettingsStore.removeEarlierSuites(prefix: prefix)
-    let store: SettingsStore
-
-    init() {
-        _ = Self.sweptEarlierRuns
-        store = SettingsStore(suiteName: Self.prefix + UUID().uuidString)
-    }
+    let store = SettingsStore(suiteName: TestSuites.name(prefix: prefix))
 
     deinit { store.removeAll() }
 }

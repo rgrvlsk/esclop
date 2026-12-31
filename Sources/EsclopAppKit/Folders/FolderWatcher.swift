@@ -23,6 +23,8 @@ final class FolderWatcher: @unchecked Sendable {
     private let maker = DispatchQueue(label: "dev.esclop.folder-watcher.maker")
     /// Counts `start` and `stop`: a stream made for an earlier `start` is dropped.
     private var generation = 0
+    /// The event id the last `start` reports from.
+    @MainActor private(set) var since = FSEventStreamEventId(kFSEventStreamEventIdSinceNow)
     private let handler: Handler
     /// Report every change, removals included (the pipelines folder), not only new files.
     private let everyChange: Bool
@@ -47,15 +49,17 @@ final class FolderWatcher: @unchecked Sendable {
     /// A start that a later start or `stop` replaces never calls `started`.
     /// The folders come with symlinks resolved (`WatchPlan.canonical`): FSEvents names a file by
     /// its real folder, and unless `everyChange` is on, files in its subfolders are dropped.
+    /// `since` reports from an earlier start's `since` instead, for a start that replaces it.
     // ponytail: streams are made one at a time, so a start waits behind one macOS is still asking
     // about, and it reports from its own call: files that landed between the two are missed.
     // Carry the older event id, but not across a pause, if that is ever seen.
     @MainActor
-    func start(_ folders: [URL], started: @escaping @MainActor @Sendable (Bool) -> Void = { _ in }) {
+    func start(_ folders: [URL], since earlier: FSEventStreamEventId? = nil, started: @escaping @MainActor @Sendable (Bool) -> Void = { _ in }) {
         stop()
         guard !folders.isEmpty else { return started(false) }
         let request = generation
-        let since = FSEventsGetCurrentEventId()
+        let since = earlier ?? FSEventsGetCurrentEventId()
+        self.since = since
         let paths = folders.map(\.path)
         subfolders = Subfolders(of: paths)
         maker.async { [self] in

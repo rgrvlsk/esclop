@@ -72,7 +72,8 @@ import UniformTypeIdentifiers
         #expect(await eventually { Clipboard.isOwnWrite(harness.pasteboard) })
         #expect(watcherSees(harness) == .ignore(.ownWrite))
         harness.model.perform(.undo, on: card)
-        #expect(await eventually { if case .restored = card.phase { return true } else { return false } })
+        // The card says restored before Undo is done with the clipboard; until then it takes no other action.
+        #expect(await eventually { if case .restored = card.phase { return !card.restoring } else { return false } })
         await harness.clipboardSettles()
         #expect(watcherSees(harness) == .ignore(.ownWrite), "the restored original on the clipboard is ours too")
         harness.model.perform(.downscale, on: card)

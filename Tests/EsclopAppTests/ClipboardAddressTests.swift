@@ -125,7 +125,7 @@ final class EndlessDownload: @unchecked Sendable {
         #expect(policy.decide(copy(), content: { .address(image) }) == .ignore(.unsupported))
     }
 
-    @Test func theReaderTakesTheURLTypeOrTheWholeText() {
+    @MainActor @Test func theReaderTakesTheURLTypeOrTheWholeText() {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         // Safari's Copy Link: the address as a URL, its title as text.

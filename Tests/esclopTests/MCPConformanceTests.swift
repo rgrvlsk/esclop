@@ -5,6 +5,7 @@
 // ESCLOP_TEST_BINARY.
 
 import EsclopCore
+import EsclopTestSupport
 import Foundation
 import Testing
 
@@ -28,10 +29,16 @@ func esclopBinary() throws -> URL {
 /// test that blocks (`waitUntilExit`) holds one of the cooperative pool's threads, of which a CI
 /// runner has three, and every other test's sleeps and timeouts then end late.
 func runEsclop(_ arguments: [String], environment: [String: String] = [:], in folder: URL? = nil) async throws -> ProcessResult {
-    try await ProcessRunner.run(
+    noteSuite(environment)
+    return try await ProcessRunner.run(
         executable: try esclopBinary(), arguments: arguments,
         options: ProcessOptions(environment: ["ESCLOP_NO_APP": "1"].merging(environment) { $1 }, currentDirectory: folder, timeout: 300, acceptsAnyExitCode: true)
     )
+}
+
+/// `esclop` makes a settings suite for its ESCLOP_SUPPORT_DIR: Scripts/test.sh removes it.
+func noteSuite(_ environment: [String: String]) {
+    if environment["ESCLOP_SUPPORT_DIR"] != nil { TestSuites.note(Paths.defaultsSuite(environment: environment)) }
 }
 
 extension ProcessResult {
@@ -66,6 +73,7 @@ final class ServerProcess: @unchecked Sendable {
         var environment = ProcessInfo.processInfo.environment
         environment["ESCLOP_SUPPORT_DIR"] = support.path
         environment["ESCLOP_NO_APP"] = "1"
+        noteSuite(environment)
         process.environment = environment
         process.standardInput = stdin
         process.standardOutput = stdout

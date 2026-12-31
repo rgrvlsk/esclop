@@ -225,27 +225,6 @@ public final class SettingsStore: @unchecked Sendable {
     }
 }
 
-extension SettingsStore {
-    /// For test runs: removes the plists that earlier runs' suites named `prefix…` left in
-    /// `folder` (cfprefsd writes a removed domain's file back seconds later, so they pile up).
-    /// Only files over an hour old go, so a run going on in another checkout keeps its own.
-    /// Returns how many it removed.
-    package static func removeEarlierSuites(prefix: String, in folder: URL = preferences) -> Int {
-        precondition(prefix.contains("test") && prefix.hasSuffix("."), "only test suites are swept")
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        var removed = 0
-        for file in files where file.pathExtension == "plist" && file.deletingPathExtension().lastPathComponent.hasPrefix(prefix) {
-            guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                  modified < Date(timeIntervalSinceNow: -3600), (try? FileManager.default.removeItem(at: file)) != nil else { continue }
-            removed += 1
-        }
-        return removed
-    }
-
-    package static let preferences = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Preferences", isDirectory: true)
-}
-
 // MARK: - Settings
 
 public struct Setting<Value: SettingValue>: Sendable {

@@ -423,7 +423,8 @@ import UniformTypeIdentifiers
     }
 }
 
-@Suite(.serialized) struct ClipboardTests {
+/// On the main actor: a pasteboard call waits for the server (see ClipboardWatcherTests).
+@MainActor @Suite(.serialized) struct ClipboardTests {
     func pasteboard() -> NSPasteboard {
         NSPasteboard(name: NSPasteboard.Name("dev.esclop.tests.\(UUID().uuidString)"))
     }
@@ -615,7 +616,7 @@ import UniformTypeIdentifiers
     }
 
     /// MKV to MP4 rewrites text subtitles as mov_text instead of dropping them.
-    @Test func convertingToMP4KeepsTextSubtitles() async throws {
+    @Test(.bundledFFmpeg(encodes: "mov_text")) func convertingToMP4KeepsTextSubtitles() async throws {
         guard let ffmpeg = await Fixture.richFFmpeg() else { return }
         let world = try await TestWorld()
         defer { Task { await world.finish() } }
@@ -712,7 +713,7 @@ import UniformTypeIdentifiers
         await #expect(throws: EsclopError.self) { try await world.engine.fit(mov, underBytes: 50_000, request: fit, progress: { _ in }) }
     }
 
-    @Test func losslessAudioKeepsItsDepthAndRateAndCodecChangesAreNamed() async throws {
+    @Test(.bundledFFmpeg(encodes: "pcm_s24be")) func losslessAudioKeepsItsDepthAndRateAndCodecChangesAreNamed() async throws {
         let world = try await TestWorld()
         defer { Task { await world.finish() } }
         let alac = world.file("album.m4a")

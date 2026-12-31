@@ -4,6 +4,7 @@ import ArgumentParser
 import CoreGraphics
 import EsclopCore
 import EsclopIPC
+import EsclopTestSupport
 @testable import esclop
 import Foundation
 import Testing
@@ -246,7 +247,7 @@ func rejects(_ arguments: [String]) -> Bool {
         #expect(!Settings.unkept("appearanceOnlyTheAppKnows", "x", stored: .string("y")), "a key the CLI does not know is the app's to check")
         // HC-50 P5: the read-back is this process's own copy; a write cfprefsd refused reads back
         // too, so the write owner (the CLI's, the app's or the MCP server's) says it was not kept.
-        let refused = RegistrySettingsProvider(store: SettingsStore(defaults: UserDefaults(suiteName: "dev.esclop.tests.\(UUID().uuidString)")!, synchronise: { false }))
+        let refused = RegistrySettingsProvider(store: SettingsStore(defaults: UserDefaults(suiteName: TestSuites.name())!, synchronise: { false }))
         #expect(throws: SettingsStore.notKept(["gifFPS"])) { try refused.setValue("12", forKey: "gifFPS") }
     }
 

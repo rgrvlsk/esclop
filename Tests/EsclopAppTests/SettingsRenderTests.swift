@@ -114,7 +114,8 @@ import Testing
         recorder.frame.size = recorder.intrinsicContentSize
         let cell = try #require(recorder.cell as? NSSearchFieldCell)
         let room = cell.searchTextRect(forBounds: recorder.bounds).width
-        #expect(room > 100 && room < 130, "\(room) pt")
+        // macOS 27 gives the words the whole control; earlier ones keep a margin.
+        #expect(room > 100 && room <= recorder.bounds.width, "\(room) pt")
         for text in words {
             let width = (text as NSString).size(withAttributes: [.font: try #require(recorder.font)]).width
             #expect(width <= room, "“\(text)” is \(width) pt in \(room) pt")

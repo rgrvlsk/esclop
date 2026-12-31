@@ -3,6 +3,7 @@
 import CoreGraphics
 import EsclopCore
 @testable import EsclopIPC
+import EsclopTestSupport
 import Foundation
 import PDFKit
 import Testing
@@ -349,7 +350,7 @@ final class EventLog: @unchecked Sendable {
     }
 
     @Test func registryProviderUsesTheRegistry() throws {
-        let store = SettingsStore(suiteName: "dev.esclop.tests.\(UUID().uuidString)")
+        let store = SettingsStore(suiteName: TestSuites.name())
         defer { store.removeAll() }
         let provider = RegistrySettingsProvider(store: store)
         #expect(!provider.isAllowed(.allowSettingsChanges))

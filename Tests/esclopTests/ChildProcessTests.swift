@@ -21,7 +21,8 @@ import Testing
         let parent = Process()
         parent.executableURL = try esclopBinary()
         parent.arguments = ["optimise", "--behaviour", "temp", "--no-progress", "--no-gui", video.path]
-        parent.environment = ProcessInfo.processInfo.environment.merging(["ESCLOP_BIN": bin.path]) { $1 }
+        // In this process: with L'Esclop open, the command hands the file to the app and its tools.
+        parent.environment = ProcessInfo.processInfo.environment.merging(["ESCLOP_BIN": bin.path, "ESCLOP_NO_APP": "1"]) { $1 }
         parent.standardOutput = FileHandle.nullDevice
         parent.standardError = FileHandle.nullDevice
         try parent.run()
