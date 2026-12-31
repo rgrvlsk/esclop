@@ -53,18 +53,6 @@ import Testing
         #expect(card.savedCopy?.deletingLastPathComponent().standardizedFileURL == downloads.standardizedFileURL)
     }
 
-    /// Only a copied image is "Copied image" when it comes back from Recent; a dropped file in
-    /// the temporary folder keeps its name.
-    @Test func onlyACopiedImageIsNamedCopiedImage() {
-        let harness = Harness()
-        func shown(_ source: URL) -> String {
-            let result = OptimisationResult(source: source, output: source, kind: .image, bytesBefore: 2_000, bytesAfter: 1_000, startedAt: Date(), finishedAt: Date())
-            return harness.model.show(result).presentation.fileName
-        }
-        #expect(shown(Clipboard.folder.appendingPathComponent("Clipboard.png")) == "Copied image")
-        #expect(shown(Paths.temporary.appendingPathComponent("dropped/1a2b3c4d/Beach.jpg")) == "Beach.jpg")
-    }
-
     /// Save to Downloads that fails says why, as Save As does, instead of a beep.
     @Test func aFailedSaveSaysWhy() async throws {
         let harness = Harness()

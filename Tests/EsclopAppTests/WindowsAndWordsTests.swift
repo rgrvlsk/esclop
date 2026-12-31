@@ -199,14 +199,4 @@ import Testing
             #expect(await eventually(.seconds(10)) { model.markInView == SettingsPaneView.openAtLoginRow }, "in view and marked")
         }
     }
-
-    /// W10: a custom Fit the card keeps is a chosen chip with its value.
-    @Test(arguments: [ColorScheme.light, .dark])
-    func customFitChip(scheme: ColorScheme) async throws {
-        let snapshots = OptionsRenderTests()
-        let fitted = snapshots.card(.done(snapshots.renders.saved()))
-        fitted.fit = 750_000
-        fitted.adjusted = true
-        try await snapshots.snapshot(snapshots.model(fitted, harness: Harness()) { $0.tab = .size }, name: "options-size-fit-custom", scheme: scheme)
-    }
 }

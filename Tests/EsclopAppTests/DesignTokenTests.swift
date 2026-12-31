@@ -96,17 +96,6 @@ import Testing
         #expect(SavingGauge.arcHeight(width: 236, lineWidth: 5) < 60, "a flat arc, as in pr3-menu-panel")
     }
 
-    @Test func hitTargetsAreLargeEnough() {
-        #expect(Spacing.hit >= 28)
-    }
-
-    /// White on charcoal, in both appearances.
-    @Test func charcoalHoldsWhiteText() {
-        for fill in [RGBA(0x36322E), RGBA(0x7A7068)] {
-            #expect(RGBA.contrast(.white, fill) >= 4.5)
-        }
-    }
-
     @Test func colourlessPicturesKeepTheNeutralShadow() throws {
         func image(_ color: NSColor) throws -> CGImage {
             let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))

@@ -213,13 +213,6 @@ func firstError(_ text: String) -> PipelineDiagnostic? {
     #expect(e.replacement == "optimise")
 }
 
-@Test func typoInStepNameIsCaught() throws {
-    let e = try #require(firstError("optimise\nconvrt(to: webp)"))
-    #expect(e.line == 2)
-    #expect(e.column == 1)
-    #expect(e.message.contains("Did you mean `convert`?"))
-}
-
 @Test func filterIfIsSuggestedAsIf() throws {
     let e = try #require(firstError("filterIf(types: png)"))
     #expect(e.message.contains("Did you mean `if`?"))

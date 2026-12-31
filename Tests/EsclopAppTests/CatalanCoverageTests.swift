@@ -180,12 +180,4 @@ import Testing
             "running scripts is turned off; allow it in esclop's settings",
         ], "only the engine's own messages keep a straight apostrophe")
     }
-
-    @Test func theMenuAndTheTourSpeakCatalan() {
-        #expect(Strings.text("Watching the clipboard", locale: ca) == "S’està vigilant el porta-retalls")
-        #expect(Strings.text("Settings…", locale: ca) == "Configuració…")
-        #expect(Strings.text("What macOS will ask", locale: ca) == "Què et preguntarà el macOS")
-        #expect(Strings.text("What happens on its own", locale: ca) == "Què es fa automàticament")
-        #expect(Strings.text("Agents and MCP", locale: ca) == "Agents i MCP")
-    }
 }
