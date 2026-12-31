@@ -9,6 +9,7 @@ into the body of its GitHub release.
 
 ### Changed
 
+- Batches of many small files finish several times sooner with the batch window open or closed, and the app stays responsive while they run.
 - Picking a format or quality whose size the options popover already shows applies it at once, instead of encoding the picture or PDF a second time.
 
 ### Fixed
