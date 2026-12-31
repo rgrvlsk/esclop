@@ -645,6 +645,19 @@ struct SilentServer {
         let report = await harness.model.run(job)
         #expect(report.failures.map(\.error) == [.changedMeanwhile], "\(report)")
         #expect(uploader.started.isEmpty)
+
+        // The file a workflow ended with is gone, and another is where the job began.
+        let begun = harness.temp.file("begun.png")
+        harness.afterwards.edit {
+            try? FileManager.default.removeItem(at: $0)
+            try? original.write(to: begun, options: .atomic)
+        }
+        try harness.model.service.context.pipelines.save(PipelineParser.parse("copy(to: \"export.png\") -> optimise", name: "Export"))
+        job = harness.job(begun, origin: .dropZone)
+        job.operation = .pipeline("Export")
+        #expect(await harness.model.run(job).results.map(\.leftNothing) == [true])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(uploader.started.isEmpty)
     }
 
     /// An upload asked for by the command line or an agent sends the file as it was then, whatever

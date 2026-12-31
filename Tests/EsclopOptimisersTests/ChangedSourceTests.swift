@@ -198,6 +198,20 @@ import Testing
         await world.finish()
     }
 
+    /// A workflow's step on a version that is no longer there makes nothing, wherever it would go.
+    @Test func aStepWorksOnlyOnTheVersionItWasGiven() async throws {
+        let world = try await TestWorld()
+        defer { Task { await world.finish() } }
+        let file = world.file("photo.png")
+        try Fixture.png(file, width: 300, height: 200)
+        var request = world.request(file, location: .path(world.file("made.png").path))
+        request.sourceVersion = FileVersion(file)
+        try Data(contentsOf: file).write(to: file, options: .atomic)
+        await #expect(throws: EsclopError.changedMeanwhile) { try await world.engine.downscale(file, factor: 0.5, request: request, progress: { _ in }) }
+        await #expect(throws: EsclopError.changedMeanwhile) { try await world.engine.fit(file, underBytes: 1_000_000, request: request, progress: { _ in }) }
+        #expect(!FileManager.default.fileExists(atPath: world.file("made.png").path))
+    }
+
     /// The backup of another file a template names is of the version that is replaced.
     @Test func aFileThatAppearsAtTheDestinationIsKept() throws {
         let folder = try Harness.folder("appears")

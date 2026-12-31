@@ -213,6 +213,7 @@ public struct StorePipelineRunner: PipelineRunning {
                 steps: prefix + log + file.extraOutputs.map(ResultSummary.alsoWroteStep), requestID: requestID
             )
             result.placed = file.finalVersion
+            if file.status == .filtered || file.finalFile == nil { result.leftNothing = true }
             return result
         }
         switch file.status {
@@ -223,9 +224,7 @@ public struct StorePipelineRunner: PipelineRunning {
             // carry the log on the failure if someone misses it.
             throw EsclopError.alreadySmaller
         case .completed, .filtered:
-            var made = result(file.status == .filtered && untouched ? [ResultSummary.filteredStep] : [])
-            if file.status == .filtered { made.stoppedByFilter = true }
-            return made
+            return result(file.status == .filtered && untouched ? [ResultSummary.filteredStep] : [])
         case .unsupported:
             throw EsclopError.unsupportedFile(file.error ?? "\(source.lastPathComponent): the pipeline has no steps for this kind of file")
         case .cancelled, .failed:

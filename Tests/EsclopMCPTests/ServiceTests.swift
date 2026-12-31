@@ -288,12 +288,13 @@ struct BackingUpEngine: OptimisationEngine {
     let backups: URL
 
     func optimise(_ source: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult {
-        let data = try Data(contentsOf: source)
-        let backup = backups.appendingPathComponent(UUID().uuidString).appendingPathComponent(source.lastPathComponent)
-        try FileManager.default.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: backup)
+        let data = try Data(contentsOf: source), store = BackupStore(root: backups)
+        let entry = try store.backUp(source)
         try data.prefix(data.count / 2).write(to: source)
-        return OptimisationResult(source: source, output: source, backup: backup, kind: .image, bytesBefore: data.count, bytesAfter: data.count / 2, startedAt: Date(), finishedAt: Date())
+        let placed = FileVersion(source)
+        try store.setOutput(source, for: entry, placed: placed)
+        request.pipelineInput?.wrote(placed, at: source)
+        return OptimisationResult(source: source, output: source, backup: entry.backup, kind: .image, bytesBefore: data.count, bytesAfter: data.count / 2, startedAt: Date(), finishedAt: Date())
     }
 
     func convert(_ source: URL, to format: OutputFormat, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult { try await optimise(source, request: request, progress: progress) }

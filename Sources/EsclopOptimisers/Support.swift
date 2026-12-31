@@ -267,7 +267,7 @@ enum ResultWriter {
             }
             // The last thing before the swap. The source is still the version read, so the backup
             // made above holds that version too.
-            if inPlace { try read?.checkStillThere(source) }
+            if inPlace || request.sourceVersion != nil { try read?.checkStillThere(source) }
             placed = try there.replace(with: staging)
         } catch {
             try? fm.removeItem(at: staging)
@@ -295,7 +295,8 @@ enum ResultWriter {
         // A newer version that took its place is not optimised: without the mark it still can be.
         if placed == FileVersion(destination) { try? OptimisedMark.set(destination, note: markNote()) }
         if let entry = backup {
-            backup = try? env.backups.setOutput(destination, for: entry, placed: placed)
+            // The backup is there whether or not its manifest could be written again.
+            backup = (try? env.backups.setOutput(destination, for: entry, placed: placed)) ?? entry
             BackupPruner.pruneIfDue(env)
         }
 

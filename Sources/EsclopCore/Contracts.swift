@@ -210,6 +210,9 @@ public struct OptimisationRequest: Codable, Identifiable, Sendable {
     package var protectedOriginals: ProtectedOriginals?
     /// The input of the pipeline this request is a step of.
     package var pipelineInput: PipelineInput?
+    /// The only version of the source this request is for, when whoever asks has seen one: no result
+    /// of another is placed anywhere. nil: the version there when the work begins.
+    package var sourceVersion: FileVersion?
     /// Also try a PNG without transparency as JPEG and keep the JPEG when it is much smaller.
     /// nil follows the "adaptive image format" setting.
     public var adaptiveImageFormat: Bool?
@@ -270,16 +273,16 @@ public struct OptimisationResult: Codable, Identifiable, Sendable {
     /// The request that made it: every file of a multi-file job shares it, while `id` is this
     /// result's own. Nil in lines written before 0.2, where `id` was the request's.
     public var requestID: UUID?
-    /// A pipeline's filter stopped the file before the last step, whatever ran before it: its
-    /// result is not uploaded on its own. nil for any other result.
-    public var stoppedByFilter: Bool?
+    /// A pipeline left nothing to upload on its own: a filter stopped the file before the last step,
+    /// whatever ran before it, or the file it ended with is gone. nil for any other result.
+    public var leftNothing: Bool?
     /// The version put at `output`: the one an upload of this result sends, and the only one
     /// Restore replaces. Not in the log or on the wire: it is for the process that made it.
     package var placed: FileVersion?
 
     private enum CodingKeys: String, CodingKey {
         case id, source, output, backup, kind, bytesBefore, bytesAfter, width, height, duration, startedAt, finishedAt
-        case steps, link, origin, requestID, stoppedByFilter
+        case steps, link, origin, requestID, leftNothing
     }
 
     public init(

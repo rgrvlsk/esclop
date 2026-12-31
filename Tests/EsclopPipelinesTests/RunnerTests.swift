@@ -249,6 +249,23 @@ func options(_ tmp: TempDir, scripts: Bool = false) -> PipelineRunOptions {
     #expect(entry.placed != nil && entry.placed != FileVersion(png), "Restore sends the edit to the Trash instead of replacing it")
 }
 
+/// The original put back between two steps, over the input or over a file made elsewhere, is not what
+/// the next step works on: the run fails, and that file stays where it is.
+@Test(arguments: ["copy(to: \"next.png\")", "move(to: \"next.png\")", "rename(to: \"next.png\")", "downscale(factor: 0.5)", "runScript(code: \"true\")", "fork(location: temporary)", "delete(currentFile)"], [true, false])
+func eachStepWorksOnWhatTheLastOneLeft(next: String, inPlace: Bool) async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png"), export = tmp.url.appendingPathComponent("export.png")
+    let theirs = Data(repeating: 0x62, count: 700), file = inPlace ? png : export
+    var engine = FakeEngine(recorder: Recorder())
+    engine.afterwards = { try theirs.write(to: file, options: .atomic) }
+    let steps = try PipelineParser.parseSteps((inPlace ? "" : "copy(to: \"export.png\") -> ") + "optimise -> " + next)
+    let report = await PipelineRunner(engine: engine).run(steps: steps, on: [png], options: options(tmp, scripts: true))
+    #expect(report.files[0].cause == .changedMeanwhile, "\(report.files[0].log)")
+    #expect(try Data(contentsOf: file) == theirs)
+    #expect(!FileManager.default.fileExists(atPath: tmp.url.appendingPathComponent("next.png").path))
+    #expect(report.files[0].finalVersion != FileVersion(file))
+}
+
 /// What the run's own steps write to the input is no change of someone else's.
 @Test func aPipelineMayReplaceWhatItWrote() async throws {
     let tmp = try TempDir()

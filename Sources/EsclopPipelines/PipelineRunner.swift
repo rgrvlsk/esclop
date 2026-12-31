@@ -29,7 +29,7 @@ public struct PipelineRunOptions: Sendable {
     public var trialFolder: URL?
     package var protectedOriginals: ProtectedOriginals?
     package var backups: BackupStore?
-    /// For a host step: the version of its file the run knows. nil for one it does not follow.
+    /// For a host step: the version of its file the run knows.
     package var fileVersion: FileVersion?
 
     public init(
@@ -197,6 +197,11 @@ struct FileRun {
     /// The input as this run found it or last wrote it. No step replaces or deletes another
     /// version at its path, whichever file the step works on.
     let input: PipelineInput
+    /// The version of `current` its last step left there. Only for a path other than the input's.
+    var elsewhere: FileVersion?
+    /// The version of `current` the run found or made: each step works on this one, or the run
+    /// fails. Someone may put the original back between two steps.
+    var currentVersion: FileVersion? { input.known(at: current) ?? elsewhere }
     /// A script or a Shortcut ran while the input changed. It may have been someone else, so that
     /// version is backed up before a file operation replaces it.
     var inputMayBeForeign = false
@@ -272,6 +277,8 @@ struct FileRun {
             }
             stepReport(0, nil)
             do {
+                // A missing file is each step's to report. What a deletion takes is checked there.
+                if !step.isFilter, !step.isDelete, FileVersion(current) != nil { try currentVersion?.checkStillThere(current) }
                 let (outcome, message) = try await perform(step, at: i, of: steps, kind: currentKind, report: stepReport)
                 log(outcome, message)
             } catch let error as EsclopError where error.isUnchanged {
@@ -294,7 +301,7 @@ struct FileRun {
             }
         }
         report.finalFile = fm.fileExists(atPath: current.path) ? current : nil
-        report.finalVersion = report.finalFile.flatMap { input.known(at: $0) ?? FileVersion($0) }
+        report.finalVersion = report.finalFile == nil ? nil : currentVersion
         // A later step may have written over the input again: what Restore may replace is the last.
         if let backup = report.originalBackup, let placed = input.placed {
             let store = BackupStore(root: backup.deletingLastPathComponent().deletingLastPathComponent())
@@ -362,7 +369,11 @@ struct FileRun {
             let pages = try await ops.extractPages(current, format: format, scale: quality.scale, into: dir, request: request, progress: engineProgress)
             guard !pages.isEmpty else { throw EsclopError.other("No pages were exported from \(current.lastPathComponent)") }
             self.report.extraOutputs += pages
-            if pages.count == 1 { current = pages[0] }
+            try currentVersion?.checkStillThere(current)
+            if pages.count == 1 {
+                current = pages[0]
+                elsewhere = FileVersion(current)
+            }
             return (.done, "\(pages.count) page\(pages.count == 1 ? "" : "s") in \(dir.path)")
 
         case let .targetSize(bytes, location):
@@ -382,14 +393,14 @@ struct FileRun {
         case let .copy(to):
             let dest = try destination(for: to)
             guard dest != current else { return (.unchanged, "already there") }
-            try place(at: dest, move: false)
+            elsewhere = try place(at: dest, move: false)
             current = dest
             return (.done, "copied to \(dest.path)")
 
         case let .move(to):
             let dest = try destination(for: to)
             guard dest != current else { return (.unchanged, "already there") }
-            try place(at: dest, move: true)
+            elsewhere = try place(at: dest, move: true)
             current = dest
             return (.done, "moved to \(dest.path)")
 
@@ -399,7 +410,7 @@ struct FileRun {
             if !hasExtension(name, wanted: current.pathExtension) { name += current.pathExtension.isEmpty ? "" : ".\(current.pathExtension)" }
             let dest = current.deletingLastPathComponent().appendingPathComponent(name)
             guard dest != current else { return (.unchanged, nil) }
-            try place(at: dest, move: true)
+            elsewhere = try place(at: dest, move: true)
             current = dest
             return (.done, "renamed to \(name)")
 
@@ -416,7 +427,7 @@ struct FileRun {
             guard fm.fileExists(atPath: target.path, isDirectory: &isDir) else { return (.unchanged, "nothing at \(target.path)") }
             if isDir.boolValue { throw EsclopError.notPermitted("pipelines never delete folders (\(target.path))") }
             try options.protectedOriginals?.checkWrite(to: target)
-            try input.known(at: target)?.checkStillThere(target)
+            try (target == current ? currentVersion : input.known(at: target))?.checkStillThere(target)
             try fm.trashItem(at: target, resultingItemURL: nil)
             return (.done, "moved \(target.path) to the Trash")
 
@@ -462,11 +473,11 @@ struct FileRun {
 
         case let .runScript(path, code):
             // A script may write the input, as part of the run.
-            defer { if input.acceptCurrent() { inputMayBeForeign = true } }
+            defer { acceptWhatIsThere() }
             return try await runScript(path: path, code: code, kind: kind)
 
         case let .runShortcut(name):
-            defer { if input.acceptCurrent() { inputMayBeForeign = true } }
+            defer { acceptWhatIsThere() }
             return try await runShortcut(name, kind: kind)
 
         case let .copyToClipboard(format, relativeTo):
@@ -487,6 +498,12 @@ struct FileRun {
         }
     }
 
+    /// After a script or a Shortcut: whatever it left counts as the run's.
+    mutating func acceptWhatIsThere() {
+        if input.acceptCurrent() { inputMayBeForeign = true }
+        elsewhere = FileVersion(current)
+    }
+
     func require(_ ops: (any PipelineMediaOperations)?, _ step: String) throws -> any PipelineMediaOperations {
         guard let ops else { throw EsclopError.toolMissing("the engine cannot run `\(step)` yet") }
         return ops
@@ -498,6 +515,7 @@ struct FileRun {
         var request = OptimisationRequest(sources: [current], origin: options.origin, quality: options.quality, stripMetadata: false, location: location, showResultUI: false)
         request.protectedOriginals = options.protectedOriginals
         request.pipelineInput = input
+        request.sourceVersion = currentVersion
         return request
     }
 
@@ -515,6 +533,7 @@ struct FileRun {
         if processingInput || (inputIsOriginal && input.isAt(result.output)) { report.originalBackup = result.backup }
         report.results.append(result)
         current = result.output
+        elsewhere = result.placed ?? FileVersion(current)
         let saved = result.bytesBefore > 0 ? " (\(Int((result.savedFraction * 100).rounded()))% smaller)" : ""
         return (.done, "\(result.output.lastPathComponent)\(saved)")
     }
@@ -580,25 +599,27 @@ struct FileRun {
 
     /// Copies or moves the current file to `dest`. An existing file there is replaced like Clop
     /// does, but only once the new one is complete beside it: a copy that fails half way (a full
-    /// disk, no permission) leaves the old file as it was.
-    mutating func place(at dest: URL, move: Bool) throws {
+    /// disk, no permission) leaves the old file as it was. Returns the version at `dest`.
+    @discardableResult
+    mutating func place(at dest: URL, move: Bool) throws -> FileVersion? {
         try options.protectedOriginals?.checkWrite(to: dest)
         if move { try options.protectedOriginals?.checkWrite(to: current) }
         var isDir: ObjCBool = false
-        let read = FileVersion(current)
+        let read = currentVersion
         let there = Occupant(dest, known: input.known(at: dest))
         let exists = fm.fileExists(atPath: dest.path, isDirectory: &isDir)
-        if !exists, !move {
-            try fm.copyItem(at: current, to: dest)
-            input.wrote(FileVersion(dest), at: dest)
-            return
-        }
         // To another volume a move is a copy and a removal: it goes the long way below, which
         // removes only the version it copied.
-        if !exists, let file = FileIdentity(current), FileIdentity(dest.deletingLastPathComponent())?.isOnVolume(of: file) == true {
+        if !exists, move, let file = FileIdentity(current), FileIdentity(dest.deletingLastPathComponent())?.isOnVolume(of: file) == true {
+            try read?.checkStillThere(current)
             try fm.moveItem(at: current, to: dest)
+            // Another version, saved in between, goes back where it was.
+            if let read, FileVersion(dest) != read {
+                try? fm.moveItem(at: dest, to: current)
+                throw EsclopError.changedMeanwhile
+            }
             input.wrote(read, at: dest)
-            return
+            return read
         }
         if isDir.boolValue { throw EsclopError.notPermitted("pipelines never replace folders (\(dest.path))") }
         if let file = FileIdentity(dest), file == FileIdentity(current) {
@@ -606,7 +627,7 @@ struct FileRun {
             // ponytail: a hard link to the same file also lands here and its move fails with
             // "file exists"; nothing is lost. Compare the names too if that case ever matters.
             if move { try fm.moveItem(at: current, to: dest) }
-            return
+            return read
         }
         // Replacing a file is deleting it: the same switch as the delete step.
         guard !exists || options.allowDelete else {
@@ -618,11 +639,12 @@ struct FileRun {
         let isOriginal = isOriginalInput(dest)
         let isForeign = inputMayBeForeign && input.isAt(dest)
         var backup: BackupEntry?
+        let placed: FileVersion?
         do {
             try fm.copyItem(at: current, to: staging)
             if isOriginal || (isForeign && exists) { backup = try options.backups?.backUp(source) }
             try read?.checkStillThere(current)
-            let placed = try there.replace(with: staging)
+            placed = try there.replace(with: staging)
             input.wrote(placed, at: dest)
             // Only now, with the version: a backup that names an output and no version is judged by
             // size and date, as those of earlier versions are.
@@ -638,6 +660,7 @@ struct FileRun {
             try read?.checkStillThere(current)
             try fm.removeItem(at: current)
         }
+        return placed
     }
 
     func isOriginalInput(_ url: URL) -> Bool {
@@ -680,6 +703,7 @@ struct FileRun {
                 forked = current
             } else {
                 forked = try copyToTemporary(current, prefix: "fork")
+                try currentVersion?.checkStillThere(current)
             }
         case .inPlace?:
             forked = current
@@ -730,7 +754,7 @@ struct FileRun {
 
     func host(_ action: PipelineHostAction) async throws -> StepOutcome {
         var options = options
-        options.fileVersion = input.known(at: current)
+        options.fileVersion = currentVersion
         switch try await runner.host.perform(action, file: current, options: options) {
         case let .handled(message): return (.done, message)
         case let .unavailable(reason): return (.skipped, reason)

@@ -570,10 +570,10 @@ public final class AppModel {
                     }
                 }
                 result.origin = job.request.origin
-                // A pipeline whose filter stopped the file (an earlier step may have copied it, its
+                // A pipeline whose file is gone or was stopped by a filter (an earlier step may have copied it, its
                 // place and all), or whose steps left it as it was, under any name of it.
                 if case .pipeline = job.operation {
-                    madeNothing = result.stoppedByFilter == true || (FileIdentity(result.output).map { $0 == FileIdentity(source) } == true && FileVersion(source) == read)
+                    madeNothing = result.leftNothing == true || (FileIdentity(result.output).map { $0 == FileIdentity(source) } == true && FileVersion(source) == read)
                 }
                 if let dropOriginal {
                     result = Self.dropCopySettled(result, workingCopy: source, version: dropOriginal.version, of: dropOriginal.original)
@@ -599,7 +599,7 @@ public final class AppModel {
         await gate.release()
         // Before anyone sees the result and can restore it.
         var uploadCopy: Result<UploadCopy, EsclopError>?
-        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsAutomatically(job) { uploadCopy = await UploadCopy.make(of: result.output, version: result.placed ?? FileVersion(result.output)) }
+        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsAutomatically(job) { uploadCopy = await UploadCopy.make(of: result.output, version: result.placed) }
 
         switch outcome {
         case let .success(result):

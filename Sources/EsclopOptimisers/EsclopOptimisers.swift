@@ -286,7 +286,7 @@ public struct EsclopEngine: OptimisationEngine {
             return try alreadyUnder(source, target: target, kind: kind, request: request)
         }
 
-        let read = FileVersion(source)
+        let read = request.sourceVersion ?? FileVersion(source)
         do {
             return try await dispatch(operation, kind, source, request: request, progress: progress, adjust: adjust)
         } catch EsclopError.alreadySmaller where operation != .strip {
@@ -407,7 +407,7 @@ public struct EsclopEngine: OptimisationEngine {
         guard fileExists(source) else { throw EsclopError.fileNotFound(source.path) }
         try checkPermission(request, source: source)
         // Before anything reads the file: a result is only for the version it was made from.
-        let read = read ?? FileVersion(source)
+        let read = read ?? request.sourceVersion ?? FileVersion(source)
         let kind = try kind(of: source)
         let started = Date()
         let plan = Plan(operation: operation, request: request, env: env)
@@ -445,7 +445,7 @@ public struct EsclopEngine: OptimisationEngine {
     /// lands where asked.
     private func alreadyUnder(_ source: URL, target: Int, kind: MediaKind, request: OptimisationRequest) throws -> OptimisationResult {
         let started = Date()
-        let read = FileVersion(source)
+        let read = request.sourceVersion ?? FileVersion(source)
         let bytes = fileSize(source)
         guard bytes <= target else { throw EsclopError.changedMeanwhile }
         var output = source

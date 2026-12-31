@@ -43,6 +43,8 @@ struct FakeEngine: OptimisationEngine, PipelineMediaOperations {
     var pages = 3
     /// What someone does to the files while an engine step runs.
     var meanwhile: (@Sendable () throws -> Void)?
+    /// And right after its result is in place.
+    var afterwards: (@Sendable () throws -> Void)?
 
     func output(for source: URL, ext: String? = nil, request: OptimisationRequest) -> URL {
         let ext = ext ?? source.pathExtension
@@ -76,9 +78,13 @@ struct FakeEngine: OptimisationEngine, PipelineMediaOperations {
         let there = Occupant(out, known: request.pipelineInput?.known(at: out))
         let staged = out.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString)")
         try smaller.write(to: staged)
-        request.pipelineInput?.wrote(try there.replace(with: staged), at: out)
+        let placed = try there.replace(with: staged)
+        request.pipelineInput?.wrote(placed, at: out)
         if case .inPlace = request.location, out != source { try FileManager.default.removeItem(at: source) }
-        return OptimisationResult(source: source, output: out, kind: MediaKind.of(out) ?? .image, bytesBefore: data.count, bytesAfter: smaller.count, startedAt: Date(), finishedAt: Date())
+        var result = OptimisationResult(source: source, output: out, kind: MediaKind.of(out) ?? .image, bytesBefore: data.count, bytesAfter: smaller.count, startedAt: Date(), finishedAt: Date())
+        result.placed = placed
+        try afterwards?()
+        return result
     }
 
     func optimise(_ source: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult {

@@ -34,7 +34,7 @@ into the body of its GitHub release.
 - Removing the metadata of a HEIC Motion Photo takes its video out too, as it does for a JPEG: the video kept its own place and date.
 - Removing metadata reaches what other programs store in a PNG, WebP or JPEG (a PNG's texts, such as a place or an image generator's prompt, comments between the scans of a progressive JPEG, and data of unknown kinds, also inside the frames of an animated WebP), and also when the file is already as small as it gets.
 - Removing metadata from some progressive JPEGs no longer cuts the picture short.
-- Restoring an original no longer replaces a version saved within two seconds of the result with exactly its size: that version goes to the Trash, as any other edit does. So does one saved while a workflow runs.
+- Restoring an original of a file optimised from this version on no longer replaces a version saved within two seconds of the result with exactly its size: that version goes to the Trash, as any other edit does. So does one saved while a workflow runs.
 - A workflow that works on a copy and writes the result over the original keeps the link to its backup, so the original can be restored from the result, also when the step names it with other capital letters.
 - Fitting a picture under a limit it cannot reach fails and leaves the file alone. A result over the limit could be reported as a success and replace it.
 - A HEIC or AVIF picture cropped or downscaled to TIFF is no longer padded to the size of the original.

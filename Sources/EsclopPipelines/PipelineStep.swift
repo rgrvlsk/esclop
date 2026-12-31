@@ -254,6 +254,8 @@ public enum PipelineStep: Hashable, Codable, Sendable {
         }
     }
 
+    var isDelete: Bool { if case .delete = self { true } else { false } }
+
     /// The step as pipeline text, e.g. `crop(longEdge: 1600)`.
     public var text: String { PipelineSerializer.serialize(self) }
 }
