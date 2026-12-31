@@ -90,43 +90,107 @@ pub fn holds_picture(text: &[u8]) -> bool {
         || HEX_STARTS.into_iter().any(has)
 }
 
-/// Whether a text is, or has in it, encoded data of any kind: 64 characters or more in words that
-/// are no words, or one word of 128. That holds no picture's 50 bytes; a longer serial number or
-/// checksum goes with it. The app has the same rule.
+/// Whether a text is, or has in it, encoded data of any kind: 80 letters and digits or more in
+/// pieces that are no words (160 in a link, or 64 in one), or 128 characters without a space. That holds no
+/// picture's 60 bytes; a longer list of numbers or checksums goes with it. The app has the same rule.
 fn is_encoded(text: &[u8]) -> bool {
     let text: Vec<u8> = text.iter().copied().filter(|b| *b != 0).collect();
     let mut run = 0;
-    for word in text.split(|b| b.is_ascii_whitespace() || matches!(b, b',' | b';')).filter(|w| !w.is_empty()) {
-        let is_link = [&b"http://"[..], b"https://"].iter().any(|s| word.starts_with(s)) && word.len() <= 1024;
-        let longest = if is_link {
-            word.split(|b| b"/?&=.:#%".contains(b)).map(<[u8]>::len).max().unwrap_or(0)
-        } else if word.is_ascii() {
-            word.len() / 2
-        } else {
-            0
-        };
-        run = if !is_link && is_code(word) { run + word.len() } else { 0 };
-        if run >= 64 || longest >= 64 {
+    for word in text.split(|b| b.is_ascii_whitespace() || matches!(b, b',' | b';')) {
+        let is_link = word.len() <= 1024 && [&b"http://"[..], b"https://"].iter().any(|s| word.starts_with(s));
+        if !is_link && word.len() >= 128 && word.is_ascii() {
             return true;
         }
+        run = if is_link { 0 } else { run };
+        let mut at = 0;
+        while let Some(&byte) = word.get(at) {
+            let length = word[at..].iter().take_while(|b| b.is_ascii_alphanumeric()).count();
+            let piece = &word[at..at + length];
+            if is_code(piece) {
+                run += length;
+            } else if length > 3 || !byte.is_ascii() {
+                run = 0;
+            }
+            if run >= if is_link { 160 } else { 80 } || is_link && length >= 64 {
+                return true;
+            }
+            // In a link, %C3 is a letter.
+            at += if is_link && byte == b'%' { 3 } else { length.max(1) };
+        }
+        run = if is_link { 0 } else { run };
     }
     false
 }
 
-/// Whether a word looks like a piece of base64, hex or a list of numbers.
-fn is_code(word: &[u8]) -> bool {
-    let any = |of: fn(&u8) -> bool| word.iter().any(of);
-    word.iter().all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(b))
-        && (word.len() >= 16
-            || word.len() <= 4 && word.iter().all(u8::is_ascii_hexdigit)
-            || any(u8::is_ascii_digit) && any(u8::is_ascii_alphabetic)
-            || word[1..].iter().any(u8::is_ascii_uppercase) && any(u8::is_ascii_lowercase))
+/// Whether letters and digits look like a piece of base64, hex or a list of numbers.
+fn is_code(piece: &[u8]) -> bool {
+    let any = |of: fn(&u8) -> bool| piece.iter().any(of);
+    let lower = any(u8::is_ascii_lowercase);
+    // "aQ" or "QaQ", not "GoldenHour".
+    let mixed = || {
+        (1..piece.len()).any(|i| {
+            piece[i].is_ascii_uppercase() && piece[i + 1..].iter().take_while(|b| b.is_ascii_lowercase()).count() < 2
+        })
+    };
+    !piece.is_empty()
+        && (piece.len() >= 64
+            || piece.len() >= 16 && !lower
+            || piece.len() <= 4 && piece.iter().all(u8::is_ascii_hexdigit)
+            || any(u8::is_ascii_digit)
+            || lower && mixed()
+            || piece.windows(4).any(|w| w.iter().all(|b| *b == w[0])))
 }
 
 /// In base64, also the one for web addresses.
 const PICTURE_STARTS: [&str; 8] = ["/9j/", "_9j_", "iVBORw0KGgo", "UklGR", "R0lGOD", "Z0eXB", "SUkqA", "TU0AK"];
 const HEX_STARTS: [&str; 8] =
     ["data:image/", "ffd8ff", "89504e470d0a", "52494646", "47494638", "66747970", "49492a00", "4d4d002a"];
+
+/// What an XMP packet may have that says no more than how to show the picture: a namespace and its
+/// properties. Those of gain maps, whose values are numbers, a kind of data or a type.
+const TECHNICAL: &str = "\
+http://ns.adobe.com/tiff/1.0/ Orientation XResolution YResolution ResolutionUnit Compression PhotometricInterpretation TileWidth TileLength PrimaryChromaticities WhitePoint TransferFunction BitsPerSample SamplesPerPixel PlanarConfiguration
+http://ns.adobe.com/exif/1.0/ ColorSpace PixelXDimension PixelYDimension ExifVersion FlashpixVersion FlashPixVersion ComponentsConfiguration Gamma CompressedBitsPerPixel
+http://cipa.jp/exif/1.0/ Gamma
+http://ns.adobe.com/hdr-gain-map/1.0/ Version BaseRenditionIsHDR HDRCapacityMin HDRCapacityMax GainMapMin GainMapMax Gamma OffsetSDR OffsetHDR
+http://ns.apple.com/HDRGainMap/1.0/ HDRGainMapVersion HDRGainMapHeadroom
+http://ns.apple.com/pixeldatainfo/1.0/ AuxiliaryImageType NativeFormat StoredFormat
+http://ns.google.com/photos/1.0/container/ Version Directory Item
+http://ns.google.com/photos/1.0/container/item/ Semantic Mime Length Padding
+";
+
+/// Whether an XMP packet says more than how to show the picture: an allowlist by namespace, for a
+/// prefix can be any. So is one that cannot be read.
+pub fn is_private(xmp: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(xmp) else { return true };
+    if text.trim_matches(|c: char| c.is_ascii_whitespace() || matches!(c, '\0' | '\u{FEFF}')).is_empty() {
+        return false;
+    }
+    // A comment, or an instruction other than the packet's own, is in no element.
+    let notes = text.matches("<!--").count() + text.matches("<?").count() - text.matches("<?xpacket ").count();
+    notes > 0 || parse(text).is_none_or(|root| !is_technical(&root))
+}
+
+fn is_technical(node: &Node) -> bool {
+    let known = |space: &str, name: &str| {
+        TECHNICAL.lines().any(|line| {
+            let mut words = line.split(' ');
+            words.next() == Some(space) && words.any(|w| w == name)
+        })
+    };
+    let plain = |value: &str| value.len() <= 48 && !value.trim_ascii().contains(|c: char| c.is_ascii_whitespace());
+    let frame = node.is("adobe:ns:meta/", "xmpmeta")
+        || ["RDF", "Description", "Alt", "Bag", "Seq", "li"].into_iter().any(|name| node.is(RDF, name));
+    (frame || known(&node.space, &node.name))
+        && plain(&node.text)
+        && node.attributes.iter().all(|(space, name, value)| match &**space {
+            // The program that wrote it, as it names itself.
+            "adobe:ns:meta/" => name == "xmptk" && value.len() <= 128 && !holds_picture(value.as_bytes()),
+            RDF => name == "parseType" || name == "about" && value.is_empty(),
+            space => known(space, name) && plain(value),
+        })
+        && node.children.iter().all(is_technical)
+}
 
 /// A prefix and a property of [`KEPT`].
 type Name = (&'static str, &'static str);
@@ -474,12 +538,14 @@ mod tests {
     #[test]
     fn encoded_data_of_any_kind_is_no_text() {
         let line = "Qk02AAAAAAAAADYAAAAoAAAAIAAAABIAAAABABgAAAAAAMAGAAATCwAAEwsAAAAAAAAAAAAAGRnmGRnmGRnm";
-        let hex =
-            "42 4d 36 00 00 00 00 00 36 00 00 00 28 00 00 00 20 00 00 00 12 00 00 00 01 00 18 00 00 00 00 00 c0 06";
+        let hex = "42 4d 36 00 00 00 00 00 36 00 00 00 28 00 00 00 20 00 00 00 12 00 00 00 01 00 18 00 00 00 00 00 c0 06 19 e6 19 e6 19 e6";
         let spaced = |n: usize| line.as_bytes().chunks(n).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>();
         for text in [
             line.to_string(),
             format!("Preview: {line}"),
+            format!("Vista prèvia:{line}"),
+            format!("プレビュー：{line}"),
+            format!("[{}]", spaced(9).join("/")),
             spaced(40).join("\n"),
             spaced(20).join(" "),
             hex.to_string(),
@@ -496,12 +562,36 @@ mod tests {
             "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.ca?utm_source=lesclop&ref=caption",
             "3F2504E0-4F89-11D3-9A0C-0305E82C3301",
             "IMG_2026_0102_030405_Barcelona_Port-Vell_edited-3.jpg",
+            "https://example.com/2026/01/02/the-harbour-wall-at-dusk-as-seen-from-the-old-customs-house-and-why-it-was-never-finished",
+            "https://ca.wikipedia.org/wiki/%E6%B8%AF%E3%81%AE%E5%A3%81%E3%81%AE%E5%A4%95%E6%9A%AE%E3%82%8C%E3%81%AE%E9%A2%A8%E6%99%AF",
+            "#BarcelonaHarbour #SunsetLovers #TravelPhotography #StreetPhotography #GoldenHour #OldTownWalks",
             "41.38, 2.17; 12 31 2026 10 20 30; ISO 100 f/2.8 1/250 s 35 mm",
             "NASA ESA CSA STSCI WEBB HUBBLE CHANDRA SPITZER KEPLER TESS CASSINI HUYGENS GALILEO",
             "港の壁の夕暮れ、古い税関から見た風景。写真は二〇二六年一月二日に撮影されました。港の壁の夕暮れ、古い税関から見た風景。",
         ] {
             assert!(!holds_picture(text.as_bytes()), "{text}");
         }
+    }
+
+    #[test]
+    fn only_how_to_show_the_picture_is_not_private() {
+        let map = "xmlns:h='http://ns.adobe.com/hdr-gain-map/1.0/' xmlns:iio='http://example.com/' h:Version='1.0'";
+        let empty = "<?xpacket begin='' id='x'?><x:xmpmeta xmlns:x='adobe:ns:meta/' x:xmptk='XMP Core 6.0.0'/><?xpacket end='w'?>";
+        for (name, xmp, private) in [
+            ("a gain map", packet(map, "<h:GainMapMax><r:Seq><r:li>2.5</r:li></r:Seq></h:GainMapMax>"), false),
+            ("no properties", packet("", ""), false),
+            ("no description", empty.into(), false),
+            ("padding", " \n\0".into(), false),
+            ("a title", packet("", "<d:title>Sea</d:title>"), true),
+            ("another namespace with ImageIO's prefix", packet(map, "<iio:hasXMP>Someone</iio:hasXMP>"), true),
+            ("a gain map's namespace, another name", packet(map, "<h:Owner>Someone</h:Owner>"), true),
+            ("a text in a gain map's property", packet(map, "<h:Gamma>taken by someone</h:Gamma>"), true),
+            ("a comment", packet(map, "<!-- Someone -->"), true),
+            ("not XML", "Someone".into(), true),
+        ] {
+            assert_eq!(is_private(xmp.as_bytes()), private, "{name}");
+        }
+        assert!(is_private(b"\xFF\xFE<\0"));
     }
 
     #[test]

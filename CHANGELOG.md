@@ -21,7 +21,7 @@ into the body of its GitHub release.
 
 - Cropping or resizing a picture while converting it to PDF works: the PDF used to show the whole picture.
 - A cropped picture that keeps its metadata no longer carries a small preview of the uncropped picture. The camera, date, place, title, keywords, copyright and colour profile stay. Everything else that could hold one is left out: texts with long encoded data in them, the camera maker's private notes, edit history, depth maps, metadata of unknown kinds, and all XMP and comments of a GIF. Files cropped with an earlier version can still have it: crop them again from the original, or remove their metadata.
-- A result restored while its upload waits for its turn is no longer uploaded as the original, with the place and camera the result had left out. What goes up is the file as it was when the upload was asked for, also by the command line or an agent.
+- A result restored while its upload waits for its turn is no longer uploaded as the original, with the place and camera the result had left out. A copy is made as soon as the upload is asked for, also by the command line or an agent, and that copy is what goes up.
 - A workflow that a filter stops, or that leaves the file as it was, no longer has its file uploaded on its own.
 - Files no longer wait for uploads to finish before they are optimised. A workflow's upload step still takes one of the places for optimising.
 - Many files written to a subfolder of a watched folder, as an install, a build or an unzip does, no longer make L'Esclop stop responding.
@@ -31,10 +31,10 @@ into the body of its GitHub release.
 - A file that is edited or replaced while L'Esclop works on it is no longer overwritten with the result of its older version. The new version stays, and in a watched folder it is then optimised itself. This also holds for workflow steps that write back to the original from a copy, and for cropping PDF pages. A workflow's script or Shortcut is the exception: what the original holds when it ends counts as its work, and a later step may replace it after keeping it in Originals.
 - Cropping a PDF's pages onto another existing PDF keeps that file in Originals first, as every other tool does.
 - A cropped, downscaled or converted animation keeps the length of its last frame, as GIF and as WebP.
-- Fitting a file that is already under the limit removes its metadata when that is asked for or set. It used to be left as it was.
+- Fitting a file that is already under the limit removes its metadata when that is asked for or set. It used to be left as it was. A picture with a video or other pictures attached, as a Motion Photo, and one that cannot be read to its end keep their metadata, and L'Esclop says so: Remove metadata takes the attached ones out too. The HDR part of a JPEG goes with its metadata, as it does with Remove metadata. The same goes for optimising one that cannot get smaller.
 - Removing metadata reaches what other programs store in a PNG, WebP or JPEG (a PNG's texts, such as a place or an image generator's prompt, comments between the scans of a progressive JPEG, and data of unknown kinds, also inside the frames of an animated WebP), and also when the file is already as small as it gets.
 - Removing metadata from some progressive JPEGs no longer cuts the picture short.
-- Restoring an original no longer replaces a version saved within two seconds of the result with exactly its size: that version goes to the Trash, as any other edit does.
+- Restoring an original no longer replaces a version saved within two seconds of the result with exactly its size: that version goes to the Trash, as any other edit does. So does one saved while a workflow runs.
 - A workflow that works on a copy and writes the result over the original keeps the link to its backup, so the original can be restored from the result, also when the step names it with other capital letters.
 - Fitting a picture under a limit it cannot reach fails and leaves the file alone. A result over the limit could be reported as a success and replace it.
 - A HEIC or AVIF picture cropped or downscaled to TIFF is no longer padded to the size of the original.

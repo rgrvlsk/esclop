@@ -514,6 +514,25 @@ const ZIGZAG: [usize; 64] = [
     47, 55, 62, 63,
 ];
 
+/// How many scans a JPEG has, told by its markers: a comment or a profile can hold a scan's bytes.
+pub fn scans(b: &[u8]) -> usize {
+    let (mut pos, mut count) = (2, 0);
+    while let Some(next) = b.get(pos..).and_then(|rest| rest.iter().position(|b| *b == 0xFF)) {
+        pos += next;
+        match b.get(pos + 1) {
+            None | Some(0xD9) => break,
+            // Fill, a stuffed zero in coded data, and the markers without a length.
+            Some(0xFF) => pos += 1,
+            Some(0x00 | 0x01 | 0xD0..=0xD8) => pos += 2,
+            Some(&marker) => {
+                count += usize::from(marker == SOS);
+                pos += 2 + read_u16(b, pos + 2, false).map_or(0, usize::from);
+            }
+        }
+    }
+    count
+}
+
 /// A JPEG's header segments, up to its first scan.
 #[derive(Debug)]
 pub struct JpegParts<'a> {

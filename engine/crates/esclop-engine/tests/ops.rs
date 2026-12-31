@@ -242,7 +242,7 @@ fn metadata_strip_follows_a_jpeg_to_its_end() {
         let r = one_shot("probe", json!({"input": file}));
         ok(&r)["probe"]["private_data"].clone()
     };
-    assert_eq!(probe(&clean), json!(false));
+    assert_eq!(probe(&clean), json!("none"));
     for (name, bytes) in [
         ("APP13", with(&segment(0xED, b"private \xFF\xD9 private"))),
         ("comment", with(&segment(0xFE, b"taken by someone"))),
@@ -250,13 +250,43 @@ fn metadata_strip_follows_a_jpeg_to_its_end() {
         ("JFXX", [&clean[..2], &segment(0xE0, b"JFXX\0\x10 thumbnail"), &clean[2..]].concat()),
         ("after the end", [&clean[..], b"private"].concat()),
     ] {
-        assert_eq!(probe(&bytes), json!(true), "{name}");
+        assert_eq!(probe(&bytes), json!("removable"), "{name}");
         let (file, out) = (d.write("p.jpg", &bytes), d.path("o.jpg"));
         ok(&one_shot("metadata.strip", req(&file, &out, json!({}))));
         assert_eq!(std::fs::read(&out).unwrap(), clean, "{name}");
     }
+    // A Motion Photo's video and other pictures are more than metadata. An explicit strip still
+    // takes them out.
+    let video = b"\0\0\0\x18ftypmp42\0\0\0\0isommp42\0\0\0\x08mdat";
+    // An MPF index with one entry, of a kind of its own.
+    let index = |kind: u32| {
+        let head = b"MPF\0II\x2a\0\x08\0\0\0\x01\0\x02\xB0\x07\0\x10\0\0\0\x1A\0\0\0\0\0\0\0";
+        let segment = segment(0xE2, &[&head[..], &kind.to_le_bytes(), &[0; 12]].concat());
+        [&clean[..2], &segment, &clean[2..], &clean].concat()
+    };
+    for (name, bytes, found) in [
+        ("a video", [&clean[..], video].concat(), "attached"),
+        ("a maker's trailer, then a video", [&clean[..], b"MotionPhoto_Data", video].concat(), "attached"),
+        ("another picture", [&clean[..], &clean].concat(), "attached"),
+        ("a 3D pair", index(0x02_0002), "attached"),
+        ("a gain map", index(0), "none"),
+        ("a gain map, then a video", [&index(0)[..], video].concat(), "attached"),
+    ] {
+        assert_eq!(probe(&bytes), json!(found), "{name}");
+        let (file, out) = (d.write("p.jpg", &bytes), d.path("o.jpg"));
+        ok(&one_shot("metadata.strip", req(&file, &out, json!({}))));
+        assert_eq!(std::fs::read(&out).unwrap(), clean, "{name}");
+    }
+    // Every XMP packet counts, not the last.
+    let xmp = |body: &str| segment(0xE1, &[b"http://ns.adobe.com/xap/1.0/\0", body.as_bytes()].concat());
+    let empty = xmp("<x:xmpmeta xmlns:x='adobe:ns:meta/'/>");
+    let titled =
+        xmp("<x:xmpmeta xmlns:x='adobe:ns:meta/'><t:title xmlns:t='http://example.com/'>Sea</t:title></x:xmpmeta>");
+    assert_eq!(probe(&[&clean[..2], &empty, &clean[2..]].concat()), json!("none"));
+    assert_eq!(probe(&[&clean[..2], &titled, &empty, &clean[2..]].concat()), json!("removable"));
     // Cut inside a segment: refused, and nothing is written.
     let cut = with(&segment(0xED, &[7; 300]));
+    assert_eq!(probe(&cut[..at + 100]), json!("unreadable"));
     let (file, out) = (d.write("cut.jpg", &cut[..at + 100]), d.path("cut-out.jpg"));
     assert!(one_shot("metadata.strip", req(&file, &out, json!({}))).get("error").is_some());
     assert!(!out.exists());
@@ -279,14 +309,20 @@ fn private_data_is_seen_where_it_is_removed() {
         ("an unknown tag", exif(&[entry(0x0112, 3, 1, 6), entry(0xC7EF, 2, 4, 0x0074_6573)], 0), true),
         ("another directory", exif(&[entry(0x0112, 3, 1, 6)], 8), true),
         ("no directory", b"II\x2a\0".to_vec(), true),
+        ("zeros no tag names", [exif(&[entry(0x0112, 3, 1, 6)], 0), vec![0; 40]].concat(), false),
+        ("a picture no tag names", [exif(&[entry(0x0112, 3, 1, 6)], 0), vec![0; 8], plain.clone()].concat(), true),
     ] {
         let app1 = [&b"Exif\0\0"[..], &block].concat();
         let head = [&[0xFF, 0xD8, 0xFF, 0xE1][..], &(app1.len() as u16 + 2).to_be_bytes(), &app1].concat();
         let file = d.write("e.jpg", &[&head[..], &plain[2..]].concat());
-        assert_eq!(ok(&one_shot("probe", json!({"input": file})))["probe"]["private_data"], json!(private), "{name}");
+        assert_eq!(
+            ok(&one_shot("probe", json!({"input": file})))["probe"]["private_data"],
+            json!(if private { "removable" } else { "none" }),
+            "{name}"
+        );
         let out = d.path("e-out.jpg");
         ok(&one_shot("metadata.strip", req(&file, &out, json!({}))));
-        assert_eq!(ok(&one_shot("probe", json!({"input": out})))["probe"]["private_data"], json!(false), "{name}");
+        assert_eq!(ok(&one_shot("probe", json!({"input": out})))["probe"]["private_data"], json!("none"), "{name}");
     }
 
     let gif = d.write("a.gif", &anim_gif(40, 30, 2));
@@ -301,7 +337,7 @@ fn private_data_is_seen_where_it_is_removed() {
     let riff = bytes.len() as u32 - 8;
     bytes[4..8].copy_from_slice(&riff.to_le_bytes());
     let (file, out) = (d.write("p.webp", &bytes), d.path("o.webp"));
-    assert_eq!(ok(&one_shot("probe", json!({"input": file})))["probe"]["private_data"], json!(true));
+    assert_eq!(ok(&one_shot("probe", json!({"input": file})))["probe"]["private_data"], json!("removable"));
     ok(&one_shot("metadata.strip", req(&file, &out, json!({}))));
     assert_eq!(std::fs::read(&out).unwrap(), clean);
 }

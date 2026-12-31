@@ -297,7 +297,7 @@ public struct CardPresentation: Equatable, Sendable {
         case let .unchanged(bytes, metadataKept):
             capsule = .status(symbol: nil, text: metadataKept ? t("Unchanged · metadata kept") : f("Already optimised · %@", Figures.bytes(bytes, locale: locale)))
             headline = metadataKept ? t("Metadata kept") : t("Already optimised")
-            caption = metadataKept ? t("Removing it would make the file larger") : f("%@, left as it was", Figures.bytes(bytes, locale: locale))
+            caption = metadataKept ? t("Removing it would enlarge or damage the file") : f("%@, left as it was", Figures.bytes(bytes, locale: locale))
             tone = .neutral
             tools = Self.tools(copied: card.actsAsCopiedImage, undo: false)
             change = f("Kept the original, %@", Figures.bytes(bytes, locale: locale))
@@ -305,7 +305,7 @@ public struct CardPresentation: Equatable, Sendable {
             self.editing = editing
             actions = Self.distinct([.openDetail] + tools + [.reveal, .copy, .dismiss])
             accessibilityLabel = metadataKept
-                ? f("%@, unchanged, metadata kept: removing it would make the file larger", name)
+                ? f("%@, unchanged, metadata kept: removing it would enlarge or damage the file", name)
                 : f("%@, already optimised, kept the original", name)
         case let .restored(result):
             fileName = card.displayName ?? result.source.lastPathComponent
@@ -552,7 +552,7 @@ public struct CardPresentation: Equatable, Sendable {
         case .alreadySmaller:
             return Strings.text("The file is already as small as it gets.")
         case .metadataKept:
-            return Strings.text("Metadata kept: removing it would make the file larger.")
+            return Strings.text("Metadata kept: removing it would enlarge or damage the file.")
         case let .cannotFit(target, smallest?):
             return Strings.format("Could not fit under %@. The smallest attempt was %@.", Figures.bytes(target), Figures.bytes(smallest))
         case let .cannotFit(target, nil):

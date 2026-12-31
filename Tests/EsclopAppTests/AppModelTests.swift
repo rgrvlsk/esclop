@@ -38,8 +38,8 @@ import Testing
         _ = await kept.model.run(kept.job(kept.temp.file("a.tiff", bytes: 5000)))
         let presentation = try #require(kept.model.cards.first?.presentation)
         #expect(presentation.capsule == .status(symbol: nil, text: "Unchanged · metadata kept"))
-        #expect(presentation.caption == "Removing it would make the file larger")
-        #expect(kept.announcements.texts == ["Unchanged · metadata kept (removing it would make the file larger)"])
+        #expect(presentation.caption == "Removing it would enlarge or damage the file")
+        #expect(kept.announcements.texts == ["Unchanged · metadata kept (removing it would enlarge or damage the file)"])
 
         let failing = Harness(failure: .toolMissing("ffmpeg"))
         let events = EventLog()

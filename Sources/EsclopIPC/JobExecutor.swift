@@ -159,7 +159,7 @@ public struct JobExecutor: Sendable {
     /// `body` gets the version of the source that was backed up, and may replace only that one.
     func pdfOperation(
         _ source: URL, request: OptimisationRequest, suffix: String, step: String,
-        _ body: (Occupant, FileVersion?) throws -> Int
+        _ body: (Occupant, FileVersion?) throws -> PDFPageTools.Written
     ) async throws -> OptimisationResult {
         guard MediaKind.of(source) == .pdf else { throw EsclopError.unsupportedFile("\(source.path) is not a PDF") }
         let started = Date()
@@ -172,20 +172,20 @@ public struct JobExecutor: Sendable {
         var kept: URL?
         if there.version != nil { kept = try OutputPlanner.backup(isSource ? source : output, into: backups) }
         let backup = isSource ? kept : nil
-        let pages: Int
+        let written: PDFPageTools.Written
         do {
-            pages = try body(there, read)
+            written = try body(there, read)
         } catch {
             // Nothing was replaced: no backup of it in Originals.
             if let kept, let entry = BackupStore(root: backups).entry(forBackup: kept) { try? BackupStore(root: backups).delete(entry) }
             throw error
         }
         // The manifest again, now the result is in place: Originals takes its time as the finish.
-        if let backup, let entry = BackupStore(root: backups).entry(forBackup: backup) { _ = try? BackupStore(root: backups).setOutput(output, for: entry) }
+        if let backup, let entry = BackupStore(root: backups).entry(forBackup: backup) { _ = try? BackupStore(root: backups).setOutput(output, for: entry, placed: written.placed) }
         return OptimisationResult(
             source: source, output: output, backup: backup, kind: .pdf,
             bytesBefore: before, bytesAfter: Self.size(of: output),
-            startedAt: started, finishedAt: Date(), steps: ["\(step) (\(pages) pages)"], requestID: request.id
+            startedAt: started, finishedAt: Date(), steps: ["\(step) (\(written.pages) pages)"], requestID: request.id
         )
     }
 

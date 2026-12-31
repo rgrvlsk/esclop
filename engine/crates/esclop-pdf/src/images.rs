@@ -150,8 +150,7 @@ pub fn recompress(
         if parts.as_ref().and_then(|p| p.dimensions()) != Some((w, h)) {
             return Ok(None);
         }
-        // (Coded data never holds these two bytes.)
-        if original.windows(2).filter(|b| *b == [0xFF, 0xDA]).count() > MAX_SCANS {
+        if jpeg::scans(original) > MAX_SCANS {
             return Ok(None);
         }
         let jpegable = matches!(space, Some(Space::Jpegable(_))) && lossy_ok && !has_decode_parms;

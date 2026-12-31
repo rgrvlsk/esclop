@@ -682,14 +682,30 @@ struct ImageEngine: Sendable {
 
     // MARK: Metadata
 
-    /// Whether a JPEG, PNG or WebP has something the engine's strip removes and ImageIO does not
-    /// show: texts of any name, data of unknown kinds, unknown tags. The engine finds it with the
-    /// rules it strips by, so a file it stripped has none.
-    func hasPrivateData(_ source: URL) async -> Bool {
+    /// What a JPEG, PNG or WebP has beside what shows its picture.
+    enum PrivateData: String {
+        case none
+        /// Texts of any name, data of unknown kinds, unknown tags.
+        case removable
+        /// Also a Motion Photo's video or more pictures, which a strip takes with it.
+        case attached
+        /// Its structure cannot be followed, so nobody knows.
+        case unreadable
+    }
+
+    /// What the engine's strip removes, also what ImageIO does not show. The engine finds it with
+    /// the rules it strips by, so a file it stripped has none.
+    func privateData(_ source: URL) async throws -> PrivateData {
         guard let format = ImageInfo.probe(source)?.format, [.jpeg, .png, .webp].contains(format),
               await env.images.capabilitiesIfAvailable() != nil
-        else { return false }
-        return (try? await env.images.call("probe", input: source))?.raw["probe"]?.objectValue?["private_data"]?.boolValue == true
+        else { return .none }
+        do {
+            let found = try await env.images.call("probe", input: source).raw["probe"]?.objectValue?["private_data"]?.stringValue
+            return found.map { PrivateData(rawValue: $0) ?? .unreadable } ?? .none
+        } catch {
+            try Task.checkCancellation()
+            return .unreadable
+        }
     }
 
     func stripMetadata(_ source: URL, work: WorkFolder) async throws -> Produced {

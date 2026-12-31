@@ -4,7 +4,7 @@
 //! lossless and the encoders can carry metadata across.
 
 use crate::error::{EngineError, Result};
-use crate::protocol::Keep;
+use crate::protocol::{Keep, PrivateData};
 
 // MARK: EXIF orientation
 
@@ -171,36 +171,40 @@ fn harmless(e: &IfdEntry) -> bool {
             (0x9286 | 0x001B | 0x001C, 7) => {
                 let set = e.value.get(..8).unwrap_or_default();
                 [&b"ASCII\0\0\0"[..], b"UNICODE\0", b"JIS\0\0\0\0\0", &[0; 8]].contains(&set)
-                    && if set == b"UNICODE\0" { is_utf16(&e.value[8..]) } else { !has_controls(&e.value[8..]) }
-                    && !holds_picture(&e.value[8..])
+                    && if set == b"UNICODE\0" { is_utf16_text(&e.value[8..]) } else { is_text(&e.value[8..]) }
             }
-            (0x9C9B..=0x9C9F, 1 | 7) => is_utf16(&e.value) && !holds_picture(&e.value),
-            (_, 2) => !has_controls(&e.value) && !holds_picture(&e.value),
+            (0x9C9B..=0x9C9F, 1 | 7) => is_utf16_text(&e.value),
+            (_, 2) => is_text(&e.value),
             // The longest number is the six fractions of PrimaryChromaticities.
             _ => e.value.len() <= 48,
         }
 }
 
-/// Whether bytes said to be a text have control characters no text has (an escape sets the
-/// character set of a Japanese one).
-fn has_controls(b: &[u8]) -> bool {
-    b.iter().any(|b| matches!(b, 1..=8 | 14..=26 | 28..=31))
+/// Whether bytes said to be a text are one, without control characters no text has (an escape sets
+/// the character set of a Japanese one) and without a picture.
+fn is_text(b: &[u8]) -> bool {
+    !b.iter().any(|b| matches!(b, 1..=8 | 14..=26 | 28..=31)) && !holds_picture(b)
 }
 
-/// Whether bytes are UTF-16 to read, in the order that has its zeros where a text has them.
-fn is_utf16(b: &[u8]) -> bool {
+/// The same for UTF-16, in the order that has its zeros where a text has them.
+fn is_utf16_text(b: &[u8]) -> bool {
     let (pairs, _) = b.as_chunks::<2>();
     let zeros = |at: usize| pairs.iter().filter(|p| p[at] == 0).count();
     let big = zeros(0) > zeros(1);
     let units = pairs.iter().map(|p| if big { u16::from_be_bytes(*p) } else { u16::from_le_bytes(*p) });
-    char::decode_utf16(units).all(|c| c.is_ok_and(|c| !matches!(c as u32, 1..=8 | 14..=31)))
+    let text: Option<String> = char::decode_utf16(units).map(Result::ok).collect();
+    !starts_picture(b) && text.is_some_and(|t| is_text(t.as_bytes()))
 }
 
 /// Whether a text has a picture in it, as bytes or written out. The app has the same rule.
 fn holds_picture(b: &[u8]) -> bool {
+    starts_picture(b) || crate::xmp::holds_picture(b)
+}
+
+fn starts_picture(b: &[u8]) -> bool {
     const STARTS: [&[u8]; 8] =
         [b"\xFF\xD8\xFF", b"\x89PNG", b"GIF87a", b"GIF89a", b"WEBPVP8", b"ftyp", b"II\x2a\0", b"MM\0\x2a"];
-    STARTS.iter().any(|start| b.windows(start.len()).any(|w| w == *start)) || crate::xmp::holds_picture(b)
+    STARTS.iter().any(|start| b.windows(start.len()).any(|w| w == *start))
 }
 
 const EXIF_IFD: u16 = 0x8769;
@@ -777,32 +781,40 @@ impl<'a> JpegTail<'a> {
 
 // MARK: Private data
 
-/// Whether `b`, a JPEG, PNG or WebP, has something stripping removes that says more than how to
-/// show the picture. The same structures the strip rewrites, so it is also the check of its result.
-/// Not counted: colour, density, orientation, the index of a gain map and its XMP (ImageIO, which
-/// reads a JPEG's XMP whole, judges that) and Apple's index of a PNG's data. None for other formats.
-pub fn has_private_data(b: &[u8]) -> Result<Option<bool>> {
-    if b.starts_with(&[0xFF, 0xD8]) {
+/// What `b`, a JPEG, PNG or WebP, has that stripping removes and that says more than how to show the
+/// picture. The same structures the strip rewrites, so it is also the check of its result. Not
+/// counted: colour, density, orientation, a JPEG's gain map with its index and XMP, and Apple's index
+/// of a PNG's data. None for other formats; an error for a file it cannot follow.
+// ponytail: the pictures an MPF index lists are not looked into, though each can have metadata of its
+// own. A strip drops them whole; read them with `JpegParts` if a camera writes a place only there.
+pub fn private_data(b: &[u8]) -> Result<Option<PrivateData>> {
+    let (private, after): (bool, &[u8]) = if b.starts_with(&[0xFF, 0xD8]) {
         let parts = JpegParts::parse(b)?;
         let tail = JpegTail::parse(parts.scan)?;
         let private = |s: &Segment| {
             if s.is_exif() {
                 exif_is_private(&s.data[EXIF_ID.len()..])
+            } else if let Some(packet) = s.data.strip_prefix(XMP_ID).filter(|_| s.marker == APP1) {
+                crate::xmp::is_private(packet)
             } else if s.is_jfif() {
-                s.data.len() > JFIF_LENGTH
+                // ImageIO marks a file with an index.
+                s.data.len() > JFIF_LENGTH && &s.data[JFIF_LENGTH..] != b"AMPF"
             } else if s.is_adobe() {
                 s.data.len() > ADOBE_LENGTH
             } else {
-                let technical =
-                    s.is_icc() || s.is_mpf() || s.is_xmp() || (s.marker == APP2 && s.data.starts_with(ISO_GAIN_MAP_ID));
+                let technical = s.is_icc() || s.is_mpf() || (s.marker == APP2 && s.data.starts_with(ISO_GAIN_MAP_ID));
                 s.is_metadata() && !technical
             }
         };
-        let after = !parts.has_mpf() && parts.scan[tail.end..].iter().any(|b| *b != 0);
         let between = tail.pieces.iter().any(|p| matches!(p, Piece::Segment(s) if s.is_xmp() || private(s)));
-        return Ok(Some(after || between || parts.segments.iter().any(private)));
-    }
-    if b.starts_with(PNG_SIG) {
+        let after = &parts.scan[tail.end..];
+        // Other views of the scene, as a 3D camera takes them: pictures, not a map or a preview.
+        let views = parts.segments.iter().any(|s| s.is_mpf() && mpf_has_views(&s.data[MPF_ID.len()..]));
+        if views || holds_video(after) || (!parts.has_mpf() && after.windows(3).any(|w| w == b"\xFF\xD8\xFF")) {
+            return Ok(Some(PrivateData::Attached));
+        }
+        (between || parts.segments.iter().any(private), if parts.has_mpf() { &[] } else { after })
+    } else if b.starts_with(PNG_SIG) {
         let chunks = png_chunks(b)?;
         let length = PNG_SIG.len() + chunks.iter().map(|c| c.data.len() + 12).sum::<usize>();
         let private = |c: &Chunk| match &c.name {
@@ -810,30 +822,52 @@ pub fn has_private_data(b: &[u8]) -> Result<Option<bool>> {
             b"iDOT" => false,
             _ => c.is_metadata(),
         };
-        return Ok(Some(b.len() > length || chunks.iter().any(private)));
-    }
-    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
+        (chunks.iter().any(private), &b[length..])
+    } else if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
         let end = read_u32(b, 4, true).unwrap_or(0) as usize + 8;
+        let mut private = false;
         for (name, data) in &WebpChunks::parse(b)?.chunks {
-            let private = match name {
+            private |= match name {
                 b"ICCP" => false,
                 b"EXIF" => exif_is_private(tiff_payload(data)),
                 b"ANMF" => anmf_shown(data)?.len() != data.len(),
                 _ => !WEBP_SHOWN.contains(name),
             };
-            if private {
-                return Ok(Some(true));
-            }
         }
-        return Ok(Some(b.len() > end + (end & 1)));
-    }
-    Ok(None)
+        (private, b.get(end + (end & 1)..).unwrap_or_default())
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(if holds_video(after) {
+        PrivateData::Attached
+    } else if private || after.iter().any(|b| *b != 0) {
+        PrivateData::Removable
+    } else {
+        PrivateData::None
+    }))
+}
+
+/// Whether data has a video in it, as a Motion Photo has after its picture: told by its first box.
+fn holds_video(b: &[u8]) -> bool {
+    b.windows(8).any(|w| w.ends_with(b"ftyp") && (16..=1024).contains(&u32::from_be_bytes([w[0], w[1], w[2], w[3]])))
+}
+
+/// Whether an MPF index lists a panorama's, a 3D pair's or other angles' pictures.
+fn mpf_has_views(tiff: &[u8]) -> bool {
+    let le = tiff.starts_with(b"II");
+    let entries = read_u32(tiff, 4, le).map(|at| ifd_entries(tiff, at as usize, le, usize::MAX)).unwrap_or_default();
+    let list = entries.iter().find(|e| e.tag == 0xB002).map_or(&[][..], |e| &e.value);
+    list.as_chunks::<16>()
+        .0
+        .iter()
+        .any(|e| read_u32(e, 0, le).is_some_and(|kind| matches!(kind & 0xFF_FFFF, 0x02_0001..=0x02_0003)))
 }
 
 const ISO_GAIN_MAP_ID: &[u8] = b"urn:iso:std:iso:ts:21496";
 
 /// Whether an EXIF block has more than how the pixels are stored and shown: an allowlist, so a tag
-/// nobody thought of is private. So are a place, a thumbnail and a block that cannot be read.
+/// nobody thought of is private. So are a place, a thumbnail, bytes no tag names and a block that cannot
+/// be read.
 fn exif_is_private(tiff: &[u8]) -> bool {
     let le = match tiff.get(0..4) {
         Some(b"II\x2a\0") => true,
@@ -848,13 +882,26 @@ fn exif_is_private(tiff: &[u8]) -> bool {
                 | 0x0211..=0x0214 | EXIF_IFD | GPS_IFD
                 | 0x9000 | 0x9101 | 0x9102 | 0xA000..=0xA003 | INTEROP_IFD | 0xA500
             )
+            // A standard scene, as ImageIO says of every picture it writes.
+            || e.tag == 0xA406 && e.value == [0, 0]
     };
     let count = |at: usize| usize::from(read_u16(tiff, at, le).unwrap_or(0));
+    // The bytes some directory or value has.
+    let mut used = vec![false; tiff.len()];
+    let mut mark = |at: usize, length: usize| {
+        let end = at.saturating_add(length).min(tiff.len());
+        used[at.min(end)..end].fill(true);
+    };
+    mark(0, 8);
     // As many as the directory says, or some were too many or could not be read.
-    let ifd = |at: Option<u32>| {
-        at.map_or(Some(Vec::new()), |at| {
-            Some(ifd_entries(tiff, at as usize, le, usize::MAX)).filter(|e| e.len() == count(at as usize))
-        })
+    let mut ifd = |at: Option<u32>| {
+        let Some(at) = at.map(|at| at as usize) else { return Some(Vec::new()) };
+        let entries = ifd_entries(tiff, at, le, usize::MAX);
+        mark(at, 2 + count(at) * 12 + 4);
+        for (i, e) in entries.iter().enumerate().filter(|(_, e)| e.value.len() > 4) {
+            mark(read_u32(tiff, at + 2 + i * 12 + 8, le)? as usize, e.value.len());
+        }
+        (entries.len() == count(at)).then_some(entries)
     };
     let first_at = read_u32(tiff, 4, le);
     let next = first_at.and_then(|at| read_u32(tiff, at as usize + 2 + count(at as usize) * 12, le));
@@ -866,6 +913,7 @@ fn exif_is_private(tiff: &[u8]) -> bool {
         || !gps.is_empty()
         || !first.iter().chain(&exif).all(technical)
         || !interop.iter().all(|e| matches!(e.tag, 0x0001 | 0x0002) && e.value.len() <= 8)
+        || tiff.iter().zip(&used).any(|(byte, used)| *byte != 0 && !used)
 }
 
 // MARK: PNG
@@ -1431,6 +1479,14 @@ mod tests {
         for text in ["Harbour wall at dusk, 2026-01-02 03:04", "GIF, RIFF and TIFF", "Barcelona 41.38, 2.17"] {
             assert!(!holds_picture(text.as_bytes()), "{text}");
         }
+    }
+
+    #[test]
+    fn utf16_is_judged_as_the_text_it_is() {
+        let wide = |t: &str| t.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        assert!(is_utf16_text(&wide(&"みなとのかべのゆうぐれ".repeat(12))));
+        assert!(!is_utf16_text(&wide(&format!("みなと：{}", "Qk02AAAAAAAAADYAAAAo".repeat(5)))));
+        assert!(!is_utf16_text(b"\0\xD8a\0"));
     }
 
     #[test]

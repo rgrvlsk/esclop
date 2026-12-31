@@ -226,6 +226,28 @@ func options(_ tmp: TempDir, scripts: Bool = false) -> PipelineRunOptions {
     #expect(try options.backups?.entries().map { try Data(contentsOf: $0.backup) } == [newer])
 }
 
+/// A script step takes what the input holds as the run's own, so that the run goes on. Restore must
+/// not: an edit made just before the script, allowed or not, is still someone's.
+@Test(arguments: [true, false]) func restoreKnowsOnlyWhatTheRunPlaced(scripts: Bool) async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png")
+    let edit = Data(repeating: 0x62, count: 700)
+    var options = options(tmp, scripts: scripts)
+    options.allowDelete = true
+    let backups = BackupStore(root: tmp.url.appendingPathComponent("backups"))
+    options.backups = backups
+    var engine = FakeEngine(recorder: Recorder())
+    engine.meanwhile = { if try Data(contentsOf: png).count == 500 { try edit.write(to: png, options: .atomic) } }
+    let steps: [PipelineStep] = [
+        .optimise(location: .temporary), .copy(to: png.path), .downscale(factor: 0.5, location: .temporary), .runScript(path: nil, code: "true"),
+    ]
+    let report = await PipelineRunner(engine: engine).run(steps: steps, on: [png], options: options)
+    #expect(report.files[0].status == (scripts ? .completed : .failed), "\(report.files[0].log)")
+    #expect(try Data(contentsOf: png) == edit)
+    let entry = try #require(report.files[0].originalBackup.flatMap { backups.entry(forBackup: $0) })
+    #expect(entry.placed != nil && entry.placed != FileVersion(png), "Restore sends the edit to the Trash instead of replacing it")
+}
+
 /// What the run's own steps write to the input is no change of someone else's.
 @Test func aPipelineMayReplaceWhatItWrote() async throws {
     let tmp = try TempDir()

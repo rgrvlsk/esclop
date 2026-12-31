@@ -9,7 +9,7 @@ use crate::format;
 use crate::fsio;
 use crate::meta;
 use crate::pixels;
-use crate::protocol::{Format, OpResult, ProbeInfo, ProbeParams, Request};
+use crate::protocol::{Format, OpResult, PrivateData, ProbeInfo, ProbeParams, Request};
 use image::{ImageDecoder, ImageReader};
 use std::io::Cursor;
 
@@ -92,7 +92,7 @@ pub fn probe(req: &Request, _ctx: &Ctx) -> Result<OpResult> {
         }
         _ => {}
     }
-    info.private_data = meta::has_private_data(&bytes).ok().flatten();
+    info.private_data = meta::private_data(&bytes).unwrap_or(Some(PrivateData::Unreadable));
     info.animated = info.frames > 1;
     (info.display_width, info.display_height) = pixels::display_size(w, h, info.orientation);
     r.frames = Some(info.frames);

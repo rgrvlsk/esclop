@@ -568,9 +568,9 @@ public final class AppModel {
                 }
                 result.origin = job.request.origin
                 // A pipeline whose filter stopped the file (an earlier step may have copied it, its
-                // place and all), or whose steps left it as it was.
+                // place and all), or whose steps left it as it was, under any name of it.
                 if case .pipeline = job.operation {
-                    madeNothing = result.stoppedByFilter == true || (result.output.standardizedFileURL == source.standardizedFileURL && FileVersion(source) == read)
+                    madeNothing = result.stoppedByFilter == true || (FileIdentity(result.output).map { $0 == FileIdentity(source) } == true && FileVersion(source) == read)
                 }
                 if let dropOriginal {
                     result = Self.dropCopySettled(result, workingCopy: source, version: dropOriginal.version, of: dropOriginal.original)
@@ -640,7 +640,7 @@ public final class AppModel {
                 row?.state = .unchanged
                 // VoiceOver hears that nothing changed, as it hears a saving.
                 if row == nil {
-                    announce(kept ? Strings.text("Unchanged · metadata kept (removing it would make the file larger)") : Strings.format("Already optimised · %@", Figures.bytes(bytes)))
+                    announce(kept ? Strings.text("Unchanged · metadata kept (removing it would enlarge or damage the file)") : Strings.format("Already optimised · %@", Figures.bytes(bytes)))
                 }
             } else {
                 if error == .notPermitted(EsclopError.noReadPermission) { card?.readAccess = ReadAccess.needed(for: source) }

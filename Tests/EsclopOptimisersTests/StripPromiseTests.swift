@@ -322,21 +322,77 @@ import UniformTypeIdentifiers
         var tagged = plainJPEG
         tagged.insert(contentsOf: Data([0xFF, 0xE1]) + be(exif.count + 2, 2) + exif, at: 2)
         cases.append(("unknown tag", jpeg, tagged))
+        // XMP of someone's own under ImageIO's prefix, and a packet hidden by an empty one after it.
+        func xmp(_ body: String) -> Data {
+            let packet = Data("http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x='adobe:ns:meta/'><r:RDF xmlns:r='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\(body)</r:RDF></x:xmpmeta>".utf8)
+            return Data([0xFF, 0xE1]) + be(packet.count + 2, 2) + packet
+        }
+        let own = xmp("<r:Description r:about='' xmlns:iio='http://example.com/' iio:hasXMP='PlantedSecret'/>")
+        for (name, segments) in [("a prefix of ImageIO's", own), ("an earlier packet", own + xmp(""))] {
+            var data = plainJPEG
+            data.insert(contentsOf: segments, at: 2)
+            cases.append((name, jpeg, data))
+        }
         for (name, file, data) in cases {
             try data.write(to: file)
-            #expect(await images.hasPrivateData(file), "\(name)")
+            #expect(try await images.privateData(file) == .removable, "\(name)")
             var request = world.request(file)
             request.stripMetadata = true
             // As small as it gets: the fit has nothing else to do.
             _ = try await world.engine.fit(file, underBytes: data.count * 2, request: request, progress: { _ in })
             let left = try Data(contentsOf: file)
             #expect(left != data && left.range(of: secret) == nil, "\(name)")
-            #expect(await !images.hasPrivateData(file), "\(name): the next time it is left alone")
+            #expect(try await images.privateData(file) == .none, "\(name): the next time it is left alone")
         }
         for (file, plain) in [(png, plainPNG), (webp, plainWebP), (jpeg, plainJPEG)] {
             try plain.write(to: file)
-            #expect(await !images.hasPrivateData(file), "\(file.lastPathComponent)")
+            #expect(try await images.privateData(file) == .none, "\(file.lastPathComponent)")
         }
+    }
+
+    /// A Motion Photo's video, another picture after the first and a file nobody can follow: a fit or
+    /// an optimise that has nothing else to do leaves them as they are and says so. Remove metadata
+    /// itself still takes them out.
+    @Test(.enabled(if: Harness.hasRealEngine)) func aFitThatHasNothingToDoKeepsAMotionPhoto() async throws {
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        let photo = world.file("motion.jpg")
+        try Personal.plant(photo, type: .jpeg, noise: true, width: 400, height: 300)
+        let picture = try Data(contentsOf: photo)
+        let video = Data([0, 0, 0, 24]) + Data("ftypmp42\0\0\0\0isommp42".utf8) + Data(repeating: 7, count: 5000)
+        let end = try #require(picture.range(of: Data([0xFF, 0xD9]), options: .backwards)?.lowerBound)
+        let broken = picture[..<end] + Data([0xFF, 0xED, 0xFF, 0xFF]) + Data("Someone".utf8)
+        for (name, data) in [("a video", picture + video), ("another picture", picture + picture), ("cut in a segment", broken)] {
+            try data.write(to: photo)
+            await #expect(throws: EsclopError.metadataKept, "\(name)") {
+                try await world.engine.fit(photo, underBytes: data.count * 2, request: world.request(photo), progress: { _ in })
+            }
+            #expect(try Data(contentsOf: photo) == data, "\(name)")
+        }
+        try (picture + video).write(to: photo)
+        _ = try await world.engine.stripMetadata(photo, request: world.request(photo))
+        #expect(try Data(contentsOf: photo).range(of: Data("ftyp".utf8)) == nil && ImageIOCodec.personalMetadata(photo) == [])
+    }
+
+    /// What an HDR photo needs to be shown is not private: stripped once, it is left alone.
+    @Test(.enabled(if: Harness.hasRealEngine)) func aStrippedHDRPhotoIsLeftAlone() async throws {
+        guard #available(macOS 15, *) else { return }
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        let photo = world.file("hdr.jpeg")
+        try Fixture.hdrPhotoJPEG(photo)
+        var request = world.request(photo, location: .temporary)
+        request.stripMetadata = true
+        request.keepHDR = true
+        let small = try await world.engine.fit(photo, underBytes: Inspect.bytes(photo) * 7 / 10, request: request, progress: { _ in }).output
+        try #require(ImageInfo.probe(small)?.hasGainMap == true)
+        #expect(try await ImageEngine(env: world.engine.env).privateData(small) == .none)
+        #expect(ImageIOCodec.personalMetadata(small) == [])
+        let before = try Data(contentsOf: small)
+        var again = world.request(small)
+        again.stripMetadata = true
+        _ = try await world.engine.fit(small, underBytes: before.count * 2, request: again, progress: { _ in })
+        #expect(try Data(contentsOf: small) == before)
     }
 
     /// HC-46 H4: the same for a video (an iPhone MOV keeps its location), a song whose strip is

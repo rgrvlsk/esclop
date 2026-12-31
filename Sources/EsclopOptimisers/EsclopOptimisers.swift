@@ -283,7 +283,7 @@ public struct EsclopEngine: OptimisationEngine {
            request.downscale == nil, fileSize(source) <= target
         {
             try checkPermission(request, source: source)
-            guard await stripsWhenUnchanged(source, kind: kind, request: request) else {
+            guard try await stripsWhenUnchanged(source, kind: kind, request: request) else {
                 return try alreadyUnder(source, target: target, kind: kind, request: request)
             }
             return try await stripUnchanged(source, kind: kind, request: request, limit: target, progress: progress)
@@ -294,7 +294,7 @@ public struct EsclopEngine: OptimisationEngine {
         } catch EsclopError.alreadySmaller where operation != .strip {
             // With strip on, a file that cannot get smaller still loses its location, camera,
             // author and dates: the strip is the result, the same size or a little smaller.
-            guard await stripsWhenUnchanged(source, kind: kind, request: request) else { throw EsclopError.alreadySmaller }
+            guard try await stripsWhenUnchanged(source, kind: kind, request: request) else { throw EsclopError.alreadySmaller }
             return try await stripUnchanged(
                 source, kind: kind, request: request, limit: request.targetBytes ?? fileSize(source) + fileSize(source) / 100, progress: progress
             )
@@ -325,13 +325,18 @@ public struct EsclopEngine: OptimisationEngine {
 
     /// Whether `request` strips `source` and it carries something a strip removes. Audio strips
     /// only when asked (the setting is for pictures, video and PDF), as `AudioEngine` does.
-    private func stripsWhenUnchanged(_ source: URL, kind: MediaKind, request: OptimisationRequest) async -> Bool {
+    /// `metadataKept` for a picture that would lose more: nobody asked for that here, and Remove
+    /// metadata itself still does it.
+    private func stripsWhenUnchanged(_ source: URL, kind: MediaKind, request: OptimisationRequest) async throws -> Bool {
         let strip = kind == .audio ? request.stripMetadata == true : Plan(operation: .optimise, request: request, env: env).strip
         guard strip else { return false }
         switch kind {
-        case .image: 
-            if !ImageIOCodec.personalMetadata(source).isEmpty { return true }
-            return await ImageEngine(env: env).hasPrivateData(source)
+        case .image:
+            switch try await ImageEngine(env: env).privateData(source) {
+            case .removable: return true
+            case .attached, .unreadable: throw EsclopError.metadataKept
+            case .none: return !ImageIOCodec.personalMetadata(source).isEmpty
+            }
         case .video, .audio: return await (try? MediaInfo.probe(source, tools: env.tools))?.personalTags.isEmpty == false
         case .pdf: return PDFEngine.hasPersonalMetadata(source)
         }

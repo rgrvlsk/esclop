@@ -484,12 +484,12 @@ struct HostileFile {
         }
         // Of any other kind, a BMP here. The engine's test has the same lists.
         let line = "Qk02AAAAAAAAADYAAAAoAAAAIAAAABIAAAABABgAAAAAAMAGAAATCwAAEwsAAAAAAAAAAAAAGRnmGRnmGRnm"
-        let hex = "42 4d 36 00 00 00 00 00 36 00 00 00 28 00 00 00 20 00 00 00 12 00 00 00 01 00 18 00 00 00 00 00 c0 06"
+        let hex = "42 4d 36 00 00 00 00 00 36 00 00 00 28 00 00 00 20 00 00 00 12 00 00 00 01 00 18 00 00 00 00 00 c0 06 19 e6 19 e6 19 e6"
         func spaced(_ count: Int, _ separator: String) -> String {
             stride(from: 0, to: line.count, by: count).map { String(line.dropFirst($0).prefix(count)) }.joined(separator: separator)
         }
         for text in [
-            line, "Preview: \(line)", spaced(40, "\n"), spaced(20, " "), hex, hex.replacingOccurrences(of: " ", with: ", "),
+            line, "Preview: \(line)", "Vista prèvia:\(line)", "プレビュー：\(line)", "[\(spaced(9, "/"))]", spaced(40, "\n"), spaced(20, " "), hex, hex.replacingOccurrences(of: " ", with: ", "),
             hex.replacingOccurrences(of: " ", with: ""), String(repeating: "\\x42\\x4d\\x36", count: 12), "https://example.com/\(line)",
         ] { #expect(CropMetadata.holdsPicture(text.utf8), "\(text)") }
         for text in [
@@ -497,6 +497,9 @@ struct HostileFile {
             "Donaudampfschifffahrtsgesellschaftskapitän Rechtsschutzversicherungsgesellschaften",
             "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.ca?utm_source=lesclop&ref=caption",
             "3F2504E0-4F89-11D3-9A0C-0305E82C3301", "IMG_2026_0102_030405_Barcelona_Port-Vell_edited-3.jpg",
+            "https://example.com/2026/01/02/the-harbour-wall-at-dusk-as-seen-from-the-old-customs-house-and-why-it-was-never-finished",
+            "https://ca.wikipedia.org/wiki/%E6%B8%AF%E3%81%AE%E5%A3%81%E3%81%AE%E5%A4%95%E6%9A%AE%E3%82%8C%E3%81%AE%E9%A2%A8%E6%99%AF",
+            "#BarcelonaHarbour #SunsetLovers #TravelPhotography #StreetPhotography #GoldenHour #OldTownWalks",
             "41.38, 2.17; 12 31 2026 10 20 30; ISO 100 f/2.8 1/250 s 35 mm",
             "NASA ESA CSA STSCI WEBB HUBBLE CHANDRA SPITZER KEPLER TESS CASSINI HUYGENS GALILEO",
             "港の壁の夕暮れ、古い税関から見た風景。写真は二〇二六年一月二日に撮影されました。港の壁の夕暮れ、古い税関から見た風景。",

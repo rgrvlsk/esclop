@@ -47,7 +47,7 @@ struct Terminal {
         let name = bold(URL(fileURLWithPath: failure.source).lastPathComponent)
         if failure.isUnchanged {
             if failure.error == EsclopError.metadataKept.description {
-                return "\(dim("–")) \(name) \(dim("unchanged · metadata kept (removing it would make the file larger)"))"
+                return "\(dim("–")) \(name) \(dim("unchanged · metadata kept (removing it would enlarge or damage the file)"))"
             }
             let reason = failure.error == EsclopError.alreadySmaller.description ? "already as small as it gets" : failure.error
             return "\(dim("–")) \(name) \(dim("unchanged: \(reason)"))"

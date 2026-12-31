@@ -311,7 +311,8 @@ public enum EsclopError: Error, Codable, Equatable, Sendable, CustomStringConver
     case toolFailed(tool: String, exitCode: Int32, stderr: String)
     case alreadySmaller
     /// Unchanged, as `alreadySmaller`, and its metadata stays: with strip on, removing it would
-    /// have made the file larger (a picture ImageIO must re-encode). Its code is `alreadySmaller`.
+    /// have made the file larger (a picture ImageIO must re-encode) or taken more than metadata (a
+    /// Motion Photo's video), or the file cannot be followed to its end. Its code is `alreadySmaller`.
     case metadataKept
     case cancelled
     case notPermitted(String)
@@ -368,7 +369,7 @@ public enum EsclopError: Error, Codable, Equatable, Sendable, CustomStringConver
         case let .toolMissing(t): return "Missing tool: \(t)"
         case let .toolFailed(tool, code, stderr): return "\(tool) failed (\(code)): \(stderr)"
         case .alreadySmaller: return "The file is already as small as it gets"
-        case .metadataKept: return "Metadata kept (removing it would make the file larger)"
+        case .metadataKept: return "Metadata kept (removing it would enlarge or damage the file)"
         case .cancelled: return "Cancelled"
         case let .notPermitted(why): return "Not permitted: \(why)"
         case let .invalidPipeline(why): return "Invalid pipeline: \(why)"

@@ -551,12 +551,12 @@
         }
       }
     },
-    "%@, unchanged, metadata kept: removing it would make the file larger": {
+    "%@, unchanged, metadata kept: removing it would enlarge or damage the file": {
       "localizations": {
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@, sense canvis, metadades conservades: treure-les faria el fitxer més gran"
+            "value": "%@, sense canvis, metadades conservades: treure-les engrandiria o malmetria el fitxer"
           }
         }
       }
@@ -5891,12 +5891,12 @@
         }
       }
     },
-    "Metadata kept: removing it would make the file larger.": {
+    "Metadata kept: removing it would enlarge or damage the file.": {
       "localizations": {
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "S’han conservat les metadades: treure-les faria el fitxer més gran."
+            "value": "S’han conservat les metadades: treure-les engrandiria o malmetria el fitxer."
           }
         }
       }
@@ -13131,12 +13131,12 @@
         }
       }
     },
-    "Removing it would make the file larger": {
+    "Removing it would enlarge or damage the file": {
       "localizations": {
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "Treure-les faria el fitxer més gran"
+            "value": "Treure-les engrandiria o malmetria el fitxer"
           }
         }
       }
@@ -16141,12 +16141,12 @@
         }
       }
     },
-    "Unchanged · metadata kept (removing it would make the file larger)": {
+    "Unchanged · metadata kept (removing it would enlarge or damage the file)": {
       "localizations": {
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sense canvis · metadades conservades (treure-les faria el fitxer més gran)"
+            "value": "Sense canvis · metadades conservades (treure-les engrandiria o malmetria el fitxer)"
           }
         }
       }

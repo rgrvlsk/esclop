@@ -177,6 +177,23 @@ final class EventLog: @unchecked Sendable {
         #expect(backups.entries().isEmpty)
     }
 
+    /// Restore may replace the PDF put in place, not one saved over it before the job ended.
+    @Test func aPDFSavedRightAfterItsCropIsNoneOfOurs() async throws {
+        let temp = TempDir()
+        let pdf = temp.pdf("doc.pdf", pages: [CGSize(width: 600, height: 600)])
+        let newer = try Data(contentsOf: temp.pdf("newer.pdf", pages: [CGSize(width: 800, height: 400)]))
+        let backups = BackupStore(root: temp.url.appendingPathComponent("backups"))
+        let executor = JobExecutor(engine: FakeEngine(), backups: backups.root)
+        let request = OptimisationRequest(sources: [pdf], origin: .cli, location: .inPlace)
+        _ = try await executor.pdfOperation(pdf, request: request, suffix: "cropped", step: "crop") { output, read in
+            let written = try executor.pdf.crop(pdf, spec: PDFCropSpec(aspectRatio: 0.75), to: output, read: read)
+            try newer.write(to: pdf, options: .atomic)
+            return written
+        }
+        let entry = try #require(backups.entries().first)
+        #expect(entry.placed != nil && entry.placed != FileVersion(pdf))
+    }
+
     /// A template that names another file replaces it, and keeps what was there.
     @Test func aPDFCropOverAnotherFileKeepsThatFile() async throws {
         let temp = TempDir()

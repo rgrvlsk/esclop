@@ -310,7 +310,7 @@ enum ImageIOCodec {
         }
         if type == UTType.jpeg.identifier, let data = try? Data(contentsOf: url), hasJPEGComment(data) { note("comment") }
         func check(_ dictionary: [CFString: Any], _ group: String, technical: Set<String>) {
-            for key in (dictionary.keys.map { $0 as String }).sorted() where !technical.contains(key) {
+            for key in (dictionary.keys.map { $0 as String }).sorted() where !technical.contains(key) && !isStandardScene(key, dictionary[key as CFString]) {
                 note(personalTagNames[key] ?? "\(group) \(key)")
             }
         }
@@ -326,17 +326,25 @@ enum ImageIOCodec {
             // `iio` flags say which blocks it read.
             let tags = CGImageSourceCopyMetadataAtIndex(source, index, nil).flatMap { CGImageMetadataCopyTags($0) as? [CGImageMetadataTag] } ?? []
             for tag in tags {
-                let prefix = CGImageMetadataTagCopyPrefix(tag) as String? ?? ""
+                // By namespace: a file can give any prefix to its own.
+                let space = CGImageMetadataTagCopyNamespace(tag) as String? ?? ""
                 let name = CGImageMetadataTagCopyName(tag) as String? ?? ""
-                if prefix != "iio", technicalTags[prefix]?.contains(name) != true { note("XMP") }
+                if space != imageIOSpace, technicalSpaces[space]?.contains(name) != true,
+                   space != kCGImageMetadataNamespaceExif as String || !isStandardScene(name, CGImageMetadataTagCopyValue(tag))
+                { note("XMP") }
             }
         }
         return found
     }
 
+    /// ImageIO says of every HDR picture it writes that its scene is a standard one.
+    private static func isStandardScene(_ name: String, _ value: Any?) -> Bool {
+        name == kCGImagePropertyExifSceneCaptureType as String && ((value as? Int) == 0 || (value as? String) == "0")
+    }
+
     /// Whether a JPEG has a COM segment before its first scan, walking the segments by their
     /// lengths (the bytes 0xFF 0xFE can sit inside another segment). One between a progressive JPEG's
-    /// scans, or after the end, is the engine's to see (`ImageEngine.hasPrivateData`).
+    /// scans, or after the end, is the engine's to see (`ImageEngine.privateData`).
     static func hasJPEGComment(_ data: Data) -> Bool {
         let bytes = [UInt8](data)
         guard bytes.starts(with: [0xFF, 0xD8]) else { return false }
@@ -397,6 +405,12 @@ enum ImageIOCodec {
             kCGImagePropertyExifGamma, kCGImagePropertyExifCompressedBitsPerPixel,
         ].map { $0 as String } + ["FlashpixVersion"]), // XMP's spelling
     ]
+
+    /// The same by XMP namespace, and the one of ImageIO's own flags.
+    static let technicalSpaces = [
+        kCGImageMetadataNamespaceTIFF as String: technicalTags["tiff"]!, kCGImageMetadataNamespaceExif as String: technicalTags["exif"]!,
+    ]
+    static let imageIOSpace = "http://ns.apple.com/ImageIO/1.0/"
 
     /// Plain names for the personal tags people know, in the read-back's message.
     static let personalTagNames: [String: String] = [

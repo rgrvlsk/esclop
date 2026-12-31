@@ -108,34 +108,50 @@ enum CropMetadata {
         return starts.contains { data.range(of: $0) != nil } || holdsPicture(data)
     }
 
-    /// Whether a text is, or has in it, encoded data of any kind: 64 characters or more in words
-    /// that are no words, or one word of 128. That holds no picture's 50 bytes; a longer serial
-    /// number or checksum goes with it. The engine has the same rule (`xmp.rs`).
+    /// Whether a text is, or has in it, encoded data of any kind: 80 letters and digits or more in
+    /// pieces that are no words (160 in a link, or 64 in one), or 128 characters without a space.
+    /// That holds no picture's 60 bytes; a longer list of numbers or checksums goes with it. The
+    /// engine has the same rule (`xmp.rs`).
     private static func isEncoded(_ text: some Sequence<UInt8>) -> Bool {
         var run = 0
-        let separators = Set(" \t\n\r\u{B}\u{C},;".utf8), inLinks = Set("/?&=.:#%".utf8)
+        let separators = Set(" \t\n\r\u{C},;".utf8)
         for word in text.filter({ $0 != 0 }).split(whereSeparator: separators.contains) {
-            let isLink = (word.starts(with: "http://".utf8) || word.starts(with: "https://".utf8)) && word.count <= 1024
-            let longest = isLink ? word.split(whereSeparator: inLinks.contains).map(\.count).max() ?? 0
-                : word.allSatisfy { $0 < 0x80 } ? word.count / 2 : 0
-            run = !isLink && isCode(word) ? run + word.count : 0
-            if run >= 64 || longest >= 64 { return true }
+            let isLink = word.count <= 1024 && (word.starts(with: "http://".utf8) || word.starts(with: "https://".utf8))
+            if !isLink, word.count >= 128, word.allSatisfy({ $0 < 0x80 }) { return true }
+            if isLink { run = 0 }
+            var rest = word
+            while let byte = rest.first {
+                let piece = rest.prefix { isDigit($0) || isUpper($0) || isLower($0) }
+                if isCode(piece) { run += piece.count } else if piece.count > 3 || byte >= 0x80 { run = 0 }
+                if run >= (isLink ? 160 : 80) || isLink && piece.count >= 64 { return true }
+                // In a link, %C3 is a letter.
+                rest = rest.dropFirst(isLink && byte == UInt8(ascii: "%") ? 3 : max(piece.count, 1))
+            }
+            if isLink { run = 0 }
         }
         return false
     }
 
-    /// Whether a word looks like a piece of base64, hex or a list of numbers.
-    private static func isCode(_ word: ArraySlice<UInt8>) -> Bool {
-        func isDigit(_ byte: UInt8) -> Bool { (0x30 ... 0x39).contains(byte) }
-        func isUpper(_ byte: UInt8) -> Bool { (0x41 ... 0x5A).contains(byte) }
-        func isLower(_ byte: UInt8) -> Bool { (0x61 ... 0x7A).contains(byte) }
-        func isHex(_ byte: UInt8) -> Bool { isDigit(byte) || (0x41 ... 0x46).contains(byte & 0xDF) }
-        let signs = Set("+/=_-".utf8)
-        guard word.allSatisfy({ isDigit($0) || isUpper($0) || isLower($0) || signs.contains($0) }) else { return false }
-        return word.count >= 16 || word.count <= 4 && word.allSatisfy(isHex)
-            || word.contains(where: isDigit) && word.contains { isUpper($0) || isLower($0) }
-            || word.dropFirst().contains(where: isUpper) && word.contains(where: isLower)
+    /// Whether letters and digits look like a piece of base64, hex or a list of numbers.
+    private static func isCode(_ piece: ArraySlice<UInt8>) -> Bool {
+        let lower = piece.contains(where: isLower)
+        // "aQ" or "QaQ", not "GoldenHour".
+        func isMixed() -> Bool {
+            piece.indices.dropFirst().contains { isUpper(piece[$0]) && piece[($0 + 1)...].prefix(while: isLower).count < 2 }
+        }
+        func repeats() -> Bool {
+            piece.indices.dropLast(3).contains { at in piece[at ..< at + 4].allSatisfy { $0 == piece[at] } }
+        }
+        return !piece.isEmpty && (
+            piece.count >= 64 || piece.count >= 16 && !lower
+                || piece.count <= 4 && piece.allSatisfy { isDigit($0) || (0x41 ... 0x46).contains($0 & 0xDF) }
+                || piece.contains(where: isDigit) || lower && isMixed() || repeats()
+        )
     }
+
+    private static func isDigit(_ byte: UInt8) -> Bool { (0x30 ... 0x39).contains(byte) }
+    private static func isUpper(_ byte: UInt8) -> Bool { (0x41 ... 0x5A).contains(byte) }
+    private static func isLower(_ byte: UInt8) -> Bool { (0x61 ... 0x7A).contains(byte) }
 
     /// Whether a text is, or has in it, a picture written as base64 (also as in web addresses) or
     /// hex, told by how a JPEG, PNG, WebP, GIF, HEIC, AVIF or TIFF starts, so of any length (the engine's `holds_picture` has the same rule).

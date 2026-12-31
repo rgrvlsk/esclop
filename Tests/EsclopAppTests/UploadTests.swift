@@ -624,6 +624,14 @@ struct SilentServer {
             job.operation = .pipeline(name)
             #expect(await harness.model.run(job).results.count == 1, "\(name)")
         }
+        // Another spelling of its own name: the copy step has nothing to copy.
+        let original = harness.temp.png("OriginalName.png")
+        if FileManager.default.fileExists(atPath: harness.temp.url.appendingPathComponent("originalname.png").path) {
+            try harness.model.service.context.pipelines.save(PipelineParser.parse("copy(to: \"originalname.png\")", name: "Other letters"))
+            var job = harness.job(original, origin: .dropZone)
+            job.operation = .pipeline("Other letters")
+            #expect(await harness.model.run(job).results.count == 1)
+        }
         var job = harness.job(harness.temp.png("made.png"), origin: .dropZone)
         try harness.model.service.context.pipelines.save(PipelineParser.parse("optimise", name: "Works"))
         job.operation = .pipeline("Works")

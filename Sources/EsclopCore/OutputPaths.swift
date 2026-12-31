@@ -112,6 +112,7 @@ package final class PipelineInput: @unchecked Sendable, Codable {
     package let url: URL
     private let lock = NSLock()
     private var version: FileVersion?
+    private var lastPlaced: FileVersion?
 
     package init(_ url: URL) {
         self.url = url.standardizedFileURL
@@ -141,6 +142,10 @@ package final class PipelineInput: @unchecked Sendable, Codable {
     /// The version the run last read or wrote at the input's path.
     package var current: FileVersion? { lock.withLock { version } }
 
+    /// The version a step of the run itself last put at the input's path, and so the only one
+    /// Restore may replace. Never what was found there after a script: that can be someone's edit.
+    package var placed: FileVersion? { lock.withLock { lastPlaced } }
+
     /// The only version a step may replace or delete at `destination`; nil for any other file.
     package func known(at destination: URL) -> FileVersion? {
         isAt(destination) ? lock.withLock { version } : nil
@@ -149,7 +154,10 @@ package final class PipelineInput: @unchecked Sendable, Codable {
     /// The run put `placed` at `destination`.
     package func wrote(_ placed: FileVersion?, at destination: URL) {
         guard let placed, isAt(destination) else { return }
-        lock.withLock { version = placed }
+        lock.withLock {
+            version = placed
+            lastPlaced = placed
+        }
     }
 
     /// After a script or a Shortcut, which may write the input: takes what is there as the run's

@@ -320,7 +320,7 @@ func rejects(_ arguments: [String]) -> Bool {
         #expect(code([.metadataKept]) == 0)
         let kept = FailureSummary(FileFailure(source: URL(fileURLWithPath: "/x/a.tiff"), error: .metadataKept))
         #expect(kept.code == "alreadySmaller")
-        #expect(Terminal(color: false).line(kept) == "– a.tiff unchanged · metadata kept (removing it would make the file larger)")
+        #expect(Terminal(color: false).line(kept) == "– a.tiff unchanged · metadata kept (removing it would enlarge or damage the file)")
         #expect(code([.alreadySmaller], results: 1) == 0)
         #expect(code([.alreadySmaller, .fileNotFound("/x/c.png")]) == 1)
         #expect(code([.fileNotFound("/x/c.png")]) == 66)

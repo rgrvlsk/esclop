@@ -12,10 +12,10 @@ import PDFKit
 public struct PDFPageTools: Sendable {
     public init() {}
 
-    /// Sets every page's crop box to `spec`'s aspect ratio, centred. Returns the page count.
+    /// Sets every page's crop box to `spec`'s aspect ratio, centred.
     /// `read` is the version of `source` the caller backed up: only that one is replaced.
     @discardableResult
-    package func crop(_ source: URL, spec: PDFCropSpec, to output: Occupant, read: FileVersion?) throws -> Int {
+    package func crop(_ source: URL, spec: PDFCropSpec, to output: Occupant, read: FileVersion?) throws -> Written {
         guard spec.aspectRatio > 0, spec.aspectRatio.isFinite else {
             throw EsclopError.invalidArgument("The aspect ratio must be a positive number")
         }
@@ -30,21 +30,19 @@ public struct PDFPageTools: Sendable {
             }
             page.setBounds(box, for: .cropBox)
         }
-        try write(document, to: output, replacing: source, read: read)
-        return document.pageCount
+        return try Written(pages: document.pageCount, placed: write(document, to: output, replacing: source, read: read))
     }
 
-    /// Resets every page's crop box to its media box. Returns the page count.
+    /// Resets every page's crop box to its media box.
     @discardableResult
-    package func uncrop(_ source: URL, to output: Occupant, read: FileVersion?) throws -> Int {
+    package func uncrop(_ source: URL, to output: Occupant, read: FileVersion?) throws -> Written {
         let document = try open(source)
         try PDFSignature.refuseSigned(source)
         for index in 0 ..< document.pageCount {
             guard let page = document.page(at: index) else { continue }
             page.setBounds(page.bounds(for: .mediaBox), for: .cropBox)
         }
-        try write(document, to: output, replacing: source, read: read)
-        return document.pageCount
+        return try Written(pages: document.pageCount, placed: write(document, to: output, replacing: source, read: read))
     }
 
     /// The crop box for one page. `rotation` swaps the ratio for pages displayed sideways.
@@ -76,14 +74,21 @@ public struct PDFPageTools: Sendable {
         return document
     }
 
-    func write(_ document: PDFDocument, to output: Occupant, replacing source: URL, read: FileVersion?) throws {
+    /// How many pages a PDF has, and the version of it put in place.
+    package struct Written {
+        let pages: Int
+        let placed: FileVersion?
+    }
+
+    @discardableResult
+    func write(_ document: PDFDocument, to output: Occupant, replacing source: URL, read: FileVersion?) throws -> FileVersion? {
         let folder = output.url.deletingLastPathComponent()
         try Paths.ensure(folder)
         let staging = folder.appendingPathComponent(".\(output.url.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
         do {
             guard document.write(to: staging) else { throw EsclopError.other("Cannot write \(output.url.path)") }
             if output.url.standardizedFileURL == source.standardizedFileURL { try read?.checkStillThere(source) }
-            try output.replace(with: staging)
+            return try output.replace(with: staging)
         } catch {
             try? FileManager.default.removeItem(at: staging)
             throw error

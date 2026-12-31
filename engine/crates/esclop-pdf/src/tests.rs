@@ -358,6 +358,9 @@ fn a_jpeg_of_thousands_of_scans_is_left_as_it_is() {
     };
     assert!(!left(times(1)));
     assert!(left(times(1000)));
+    // The same bytes in a comment are no scans.
+    let note = [&[0xFF, 0xFE, 0x03, 0xEA][..], &[0xFF, 0xDA].repeat(500)].concat();
+    assert!(!left([&jpg[..2], &note, &jpg[2..]].concat()));
 }
 
 #[test]

@@ -285,9 +285,9 @@ struct FileRun {
         }
         report.finalFile = fm.fileExists(atPath: current.path) ? current : nil
         // A later step may have written over the input again: what Restore may replace is the last.
-        if let backup = report.originalBackup {
+        if let backup = report.originalBackup, let placed = input.placed {
             let store = BackupStore(root: backup.deletingLastPathComponent().deletingLastPathComponent())
-            if let entry = store.entry(forBackup: backup) { _ = try? store.setOutput(entry.output ?? source, for: entry, placed: input.current) }
+            if let entry = store.entry(forBackup: backup) { _ = try? store.setOutput(entry.output ?? source, for: entry, placed: placed) }
         }
         return report
     }
