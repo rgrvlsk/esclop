@@ -7,6 +7,7 @@ import AppKit
 import EsclopCore
 import EsclopIPC
 import EsclopOptimisers
+import EsclopPipelines
 import Foundation
 import os
 
@@ -31,9 +32,8 @@ public final class AppServices {
     /// A disk with watched folders mounted or went away.
     private var volumeObservers: [NSObjectProtocol] = []
     private var isStarted = false
-    private var heldFiles: [URL] = []
-    /// Those as they were when they were opened.
-    private var heldVersions: [String: FileVersion] = [:]
+    /// Files opened before `start`, as they were then, and the drop zone's pipelines of that moment.
+    private var held: (files: ChosenFiles, pipelines: [Pipeline])?
     /// The hourly sweep of old backups and temporary files (`BackupPruner.prune`).
     private var sweep: Task<Void, Never>?
     let watcher: ClipboardWatcher
@@ -248,22 +248,23 @@ public final class AppServices {
     /// The end of `start`: files opened before it go now, later ones at once.
     func releaseHeldFiles() {
         isStarted = true
-        if !heldFiles.isEmpty { open(heldFiles) }
-        (heldFiles, heldVersions) = ([], [:])
+        if let held { model.optimiseDropped(held.files, harder: false, keepOriginals: false, triggered: held.pipelines) }
+        held = nil
     }
 
     /// Handles `esclop://` links (`esclop://settings/...` opens the Settings window there) and
     /// files: Open With and a drop on the app's icon (Info.plist's document types) optimise
     /// them as a drop on the drop zone does.
     public func open(_ urls: [URL]) {
-        let files = urls.filter(\.isFileURL).map(PathInput.resolvingLink)
+        let files = ChosenFiles(urls.filter(\.isFileURL))
         // Open With on a closed app sends the files before launch finishes: they wait for `start`.
         if !files.isEmpty {
             if isStarted {
-                model.optimiseDropped(files, harder: false, keepOriginals: false, versions: heldVersions)
+                model.optimiseDropped(files, harder: false, keepOriginals: false, triggered: model.pipelines(for: .dropZone))
+            } else if held == nil {
+                held = (files, model.pipelines(for: .dropZone))
             } else {
-                heldFiles += files
-                heldVersions.merge(PathInput.versions(of: files)) { first, _ in first }
+                held?.files.add(files)
             }
         }
         for url in urls where !url.isFileURL && !settingsWindow.open(url) && !pipelinesWindow.open(url) && !compareWindow.open(url) && !dropZone.open(url) {

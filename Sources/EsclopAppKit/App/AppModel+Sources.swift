@@ -22,16 +22,17 @@ extension AppModel {
         case .ignore:
             return
         case let .optimiseImage(data, type, copy):
+            // Read now: someone may save another workflow while the clipboard is looked at.
+            let triggered = pipelines(for: .clipboard)
             Task {
                 // Our own write, back again without its marker: a result already, not a new copy.
                 guard await !clipboard.run({ $0.isOwnBytes(.image(data, type)) }) else { return }
-                let triggered = pipelines(for: .clipboard)
                 optimiseImageData(data, type: type, aggressive: false, copy: copy, pipeline: { Self.first(of: triggered, for: $0) })
             }
         case let .optimiseFiles(urls, copied, copy):
+            let triggered = pipelines(for: .clipboard)
             Task {
                 guard await !clipboard.run({ $0.isOwnBytes(.files(urls)) }) else { return }
-                let triggered = pipelines(for: .clipboard)
                 optimise(urls, origin: .clipboard, copy: copy, copied: copied, pipeline: { Self.first(of: triggered, for: $0) })
             }
         case let .optimiseAddress(address, copy):
@@ -200,8 +201,11 @@ extension AppModel {
                     piped.request.askedVersions = sends ? [copy.url.path: copy.version ?? .never] : nil
                 } catch {
                     guard sends, FileVersion(url) != asked(url) else { return (url, nil, job) }
-                    // Not what was copied: the job fails and says so, and nothing touches the file.
-                    piped.request.askedVersions = [source.path: .never]
+                    // Not what was copied: the job fails and says so. It is for a copy that is not
+                    // there, never for the file itself: Try Again must not run on that one.
+                    let missing = OutputLocation.temporary.destination(for: url, extension: url.pathExtension)
+                    piped.request.sources = [missing]
+                    piped.request.askedVersions = [missing.path: .never]
                 }
             } else {
                 piped.request.askedVersions = sends ? [source.path: asked(source)] : nil
@@ -478,7 +482,9 @@ extension AppModel {
         let card = intake.remoteCount > 0 ? downloadCard(named: intake.remoteName, origin: .dropZone) : nil
         let progress: @Sendable (Double) -> Void = (intake.remoteCount == 1 ? card?.downloadProgress : nil) ?? { _ in }
         let terms = WebDownload.Terms(progress: progress)
-        let versions = intake.versions
+        // The workflows too: a folder question or a download gives time to save others.
+        let preset = zone.map { HeldPipeline($0, in: service.context.pipelines) }
+        let triggered = preset == nil && !harder ? pipelines(for: .dropZone) : []
         let stop = intake.resolve(download: { try await download($0, terms) }, waiting: { [weak self] left in
             if left == 0, let card { self?.downloaded(card) }
         }) { [self] files, failures in
@@ -486,10 +492,11 @@ extension AppModel {
                 notice(Strings.text("Could not get the dropped file"), CardPresentation.message(for: failure))
                 guard !files.isEmpty else { return }
             }
-            if let zone {
-                runPresetZone(zone, on: files, keepOriginals: keepOriginals, versions: versions)
+            let chosen = intake.chosen.covering(files)
+            if let preset {
+                runPresetZone(preset, on: chosen, keepOriginals: keepOriginals)
             } else {
-                optimiseDropped(files, harder: harder, keepOriginals: keepOriginals, versions: versions)
+                optimiseDropped(chosen, harder: harder, keepOriginals: keepOriginals, triggered: triggered)
             }
         }
         card?.cancelWork = stop
@@ -497,19 +504,18 @@ extension AppModel {
 
     /// `keepOriginals` (⌥ held at the drop): every original stays as it is.
     public func optimiseDropped(_ urls: [URL], harder: Bool, keepOriginals: Bool = false) {
-        optimiseDropped(urls, harder: harder, keepOriginals: keepOriginals, versions: [:])
+        optimiseDropped(ChosenFiles(urls), harder: harder, keepOriginals: keepOriginals, triggered: pipelines(for: .dropZone))
     }
 
-    /// `versions`: the files as they were at the drop (`PathInput.versions`); others count as they are now.
-    func optimiseDropped(_ urls: [URL], harder: Bool, keepOriginals: Bool, versions: [String: FileVersion]) {
-        let files = PathInput.expand(urls, recursive: true).filter { MediaKind.of($0) != nil }
-        guard !files.isEmpty else { return notice(Strings.text("Nothing to optimise"), Strings.text("Drop images, videos, PDFs or audio files.")) }
+    /// `triggered`: the drop zone's pipelines as they were at the drop.
+    func optimiseDropped(_ chosen: ChosenFiles, harder: Bool, keepOriginals: Bool, triggered: [Pipeline]) {
         // Before any question: a folder's files as they are now.
-        let versions = versions.merging(PathInput.versions(of: files)) { first, _ in first }
+        let (files, versions) = chosen.media()
+        guard !files.isEmpty else { return notice(Strings.text("Nothing to optimise"), Strings.text("Drop images, videos, PDFs or audio files.")) }
         // A folder dropped here or on the Dock icon asks as Finder's action does.
-        guard foldersConfirmed(files, in: urls) else { return }
+        guard foldersConfirmed(files, in: chosen.urls) else { return }
         // Harder is a plain optimisation the person asked for; a plain drop runs a drop-zone pipeline.
-        let triggered = harder ? [] : pipelines(for: .dropZone)
+        let triggered = harder ? [] : triggered
         optimiseDrop(files, aggressive: harder, keepOriginals: keepOriginals, versions: versions, pipeline: { Self.first(of: triggered, for: $0) })
     }
 
@@ -597,18 +603,17 @@ extension AppModel {
     /// Files dropped on a preset zone: the pipeline runs on each, through the usual floating
     /// results, or the batch window from `batchWindowFrom` files, like a plain drop.
     public func runPresetZone(_ name: String, on urls: [URL], keepOriginals: Bool = false) {
-        runPresetZone(name, on: urls, keepOriginals: keepOriginals, versions: [:])
+        runPresetZone(HeldPipeline(name, in: service.context.pipelines), on: ChosenFiles(urls), keepOriginals: keepOriginals)
     }
 
-    func runPresetZone(_ name: String, on urls: [URL], keepOriginals: Bool, versions: [String: FileVersion]) {
-        let files = PathInput.expand(urls, recursive: true).filter { MediaKind.of($0) != nil }
+    /// `held`: the preset as it was at the drop. One that could not be read fails on each file's
+    /// card, saying why.
+    func runPresetZone(_ held: HeldPipeline, on chosen: ChosenFiles, keepOriginals: Bool) {
+        let (files, versions) = chosen.media()
         guard !files.isEmpty else { return notice(Strings.text("Nothing to optimise"), Strings.text("Drop images, videos, PDFs or audio files.")) }
-        let versions = versions.merging(PathInput.versions(of: files)) { first, _ in first }
-        // One that cannot be read fails on each file's card, saying why.
-        let held = HeldPipeline(name, in: service.context.pipelines)
-        guard foldersConfirmed(files, in: urls) else { return }
-        var zone = (try? held.pipeline.get()) ?? Pipeline(name: name, steps: [])
-        zone.name = name
-        optimiseDrop(files, aggressive: false, keepOriginals: keepOriginals, versions: versions, held: [name: held], pipeline: { _ in zone })
+        guard foldersConfirmed(files, in: chosen.urls) else { return }
+        var zone = (try? held.pipeline.get()) ?? Pipeline(name: held.name, steps: [])
+        zone.name = held.name
+        optimiseDrop(files, aggressive: false, keepOriginals: keepOriginals, versions: versions, held: [held.name: held], pipeline: { _ in zone })
     }
 }

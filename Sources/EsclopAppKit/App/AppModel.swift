@@ -24,6 +24,10 @@ public final class AppModel {
     /// three-second protection), so a result written in place is never optimised again.
     @ObservationIgnored var recentlyWritten: [String: Date] = [:]
     static let writeProtection: TimeInterval = 3
+    /// Results whose copy for an upload is being made, by path, as L'Esclop put them there.
+    @ObservationIgnored var placed: [String: FileVersion] = [:]
+    /// Makes that copy; a slow one in tests.
+    @ObservationIgnored var copyForUpload: @Sendable (URL, FileVersion?) async -> Result<UploadCopy, EsclopError> = { await UploadCopy.make(of: $0, version: $1) }
     /// Every pasteboard read and write for results, and what the clipboard holds.
     @ObservationIgnored let clipboard: ClipboardKeeper
     /// Fetches a copied web address (`WebDownload.fetch`); a fake in tests.
@@ -655,15 +659,23 @@ public final class AppModel {
             }
         }
         if case let .success(copy) = sent { copy.remove() }
+        // Before anything waits: a watched folder must not take what was just written for a new file.
+        if case let .success(result) = outcome { noteWritten([result.output, result.source] + [result.backup].compactMap { $0 }) }
         await gate.release()
         // Before anyone sees the result and can restore it.
         var uploadCopy: Result<UploadCopy, EsclopError>?
-        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsResult, uploadsAutomatically(job, held: held) { uploadCopy = await UploadCopy.make(of: result.output, version: result.placed) }
+        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsResult, uploadsAutomatically(job, held: held) {
+            // From another disk the copy can take longer than `writeProtection`.
+            let path = Self.writtenPath(result.output), version = result.placed ?? FileVersion(result.output)
+            placed[path] = version
+            uploadCopy = await copyForUpload(result.output, result.placed)
+            placed[path] = nil
+            if version == FileVersion(result.output) { noteWritten([result.output]) }
+        }
 
         switch outcome {
         case let .success(result):
             events(.result(result))
-            noteWritten([result.output, result.source] + [result.backup].compactMap { $0 })
             record(result)
             card?.phase = .done(result)
             if let card {
@@ -750,18 +762,23 @@ public final class AppModel {
     /// Remembers files L'Esclop just wrote, for the watched folders.
     func noteWritten(_ urls: [URL]) {
         let time = now()
-        for url in urls { recentlyWritten[url.standardizedFileURL.resolvingSymlinksInPath().path] = time }
+        for url in urls { recentlyWritten[Self.writtenPath(url)] = time }
         recentlyWritten = recentlyWritten.filter { time.timeIntervalSince($0.value) < Self.writeProtection * 10 }
     }
 
     /// Someone changed the file since: it is a new one for the watched folders.
     func forgetWritten(_ url: URL) {
-        recentlyWritten[url.standardizedFileURL.resolvingSymlinksInPath().path] = nil
+        recentlyWritten[Self.writtenPath(url)] = nil
     }
 
-    /// L'Esclop wrote this file in the last three seconds.
+    nonisolated private static func writtenPath(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
+
+    /// L'Esclop wrote this file in the last three seconds, or wrote it and is still copying it for
+    /// its upload.
     public func wasJustWritten(_ url: URL) -> Bool {
-        guard let at = recentlyWritten[url.standardizedFileURL.resolvingSymlinksInPath().path] else { return false }
+        let path = Self.writtenPath(url)
+        if let version = placed[path], version == FileVersion(url) { return true }
+        guard let at = recentlyWritten[path] else { return false }
         return now().timeIntervalSince(at) < Self.writeProtection
     }
 

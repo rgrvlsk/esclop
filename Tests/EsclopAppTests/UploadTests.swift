@@ -830,12 +830,107 @@ struct SilentServer {
                 try? theirs.write(to: inside, options: .atomic)
                 return OptimiseChoice(compression: .adaptive)
             }
-            model.optimise(try PathInput.expand([folder], recursive: true), origin: .finder)
+            model.optimise(PathInput.expand([folder], recursive: true), origin: .finder)
         }
         #expect(await eventually { (!model.cards.isEmpty || model.batch != nil) && model.batch?.isRunning != true && model.cards.allSatisfy { !$0.isWorking } && model.activeFiles == 0 })
         #expect(await eventually { model.uploadsUnderWay.isEmpty })
         #expect(!uploader.sent.values.contains(theirs))
         #expect(uploader.started.count == ["option": 0, "pixels": 0, "link": 1][way, default: 2])
+    }
+
+    /// The same for what starts later: a workflow saved, or a file or folder swapped, between the
+    /// drop or copy and its work.
+    @Test(arguments: ["preset", "plain", "web", "question", "clipboard", "file to link", "link's file", "option link", "file to folder", "folder to link"])
+    func whatWasDroppedStaysDropped(way: String) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, store = model.service.context.pipelines, fm = FileManager.default
+        let file = harness.temp.png("shared.png"), theirs = try Data(contentsOf: file) + Data("with its place".utf8)
+        let hidden = harness.temp.url.appendingPathComponent("private", isDirectory: true), folder = harness.temp.url.appendingPathComponent("pictures", isDirectory: true)
+        for each in [hidden, folder] { try fm.createDirectory(at: each, withIntermediateDirectories: true) }
+        let secret = hidden.appendingPathComponent("secret.png")
+        try theirs.write(to: secret)
+        for index in 0 ..< 3 { try fm.copyItem(at: file, to: folder.appendingPathComponent("\(index).png")) }
+        try EsclopSettings.batchWindowFrom.set(2, in: harness.settings.store)
+        func pipeline(_ text: String) throws -> Pipeline {
+            var made = try PipelineParser.parse(text, name: "Send")
+            made.triggers = [way == "clipboard" ? .clipboard : .dropZone]
+            return made
+        }
+        let send = try pipeline("upload(to: \"Fake\")"), harmless = try pipeline("copy(to: \"export-%f.png\")")
+        let swaps = way.contains("link") || way.contains("folder")
+        try store.save(swaps ? send : harmless)
+        func swap(_ item: URL, for target: URL) throws {
+            try fm.removeItem(at: item)
+            try fm.createSymbolicLink(at: item, withDestinationURL: target)
+        }
+        func drop(_ item: URL, zone: String? = nil, keep: Bool = false) {
+            model.takeDrop(DropIntake(files: [item]), harder: false, keepOriginals: keep, zone: zone)
+        }
+        switch way {
+        case "preset": drop(file, zone: "Send")
+        case "web": model.takeDrop(DropIntake(addresses: [URL(string: "https://example.com/a.png")!]), harder: false, keepOriginals: false, zone: "Send", download: { _, _ in file })
+        case "question":
+            model.confirmFolders = { _, _ in (try? store.save(send, overwrite: true)) != nil }
+            drop(folder)
+        case "clipboard": model.handleClipboard(harness.copy(files: [file]))
+        case "link's file", "option link":
+            let link = harness.temp.url.appendingPathComponent("latest.png")
+            try fm.createSymbolicLink(at: link, withDestinationURL: file)
+            drop(link, keep: way == "option link")
+            try swap(file, for: secret)
+        case "file to link":
+            drop(file)
+            try swap(file, for: secret)
+        case "file to folder":
+            drop(file)
+            try fm.removeItem(at: file)
+            try fm.moveItem(at: hidden, to: file)
+        case "folder to link":
+            drop(folder)
+            try swap(folder, for: hidden)
+        default: drop(file)
+        }
+        if !swaps, way != "question" { try store.save(send, overwrite: true) }
+        #expect(await eventually { (!model.cards.isEmpty || model.batch != nil) && model.batch?.isRunning != true && model.cards.allSatisfy { !$0.isWorking } && model.activeFiles == 0 })
+        #expect(uploader.started.isEmpty)
+    }
+
+    /// A folder keeps its place while files come and go in it.
+    @Test func aDroppedFolderThatGrowsIsStillRead() async throws {
+        let temp = TempDir(), folder = temp.url.appendingPathComponent("pictures", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let chosen = ChosenFiles([folder, temp.png("alone.png")])
+        for index in 0 ..< 2 { try Data([1]).write(to: folder.appendingPathComponent("\(index).png")) }
+        let (files, versions) = chosen.media()
+        #expect(files.map(\.lastPathComponent) == ["0.png", "1.png", "alone.png"])
+        #expect(files.allSatisfy { versions[$0.path] == FileVersion($0) })
+    }
+
+    /// A copied file that changed before its workflow's copy was made: Try Again does not run the
+    /// workflow on the file itself.
+    @Test(arguments: [false, true]) func tryingAChangedCopyAgainLeavesTheFile(batch: Bool) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, file = harness.temp.png("shared.png"), theirs = try Data(contentsOf: file) + Data("with its place".utf8)
+        var pipeline = try PipelineParser.parse("rename(to: \"moved.png\")\nupload(to: \"Fake\")", name: "Send")
+        pipeline.triggers = [.clipboard]
+        try model.service.context.pipelines.save(pipeline)
+        try EsclopSettings.batchWindowFrom.set(2, in: harness.settings.store)
+        model.handleClipboard(harness.copy(files: batch ? [file, harness.temp.png("second.png")] : [file]))
+        try theirs.write(to: file, options: .atomic)
+        func ended() -> Bool { (!model.cards.isEmpty || model.batch != nil) && model.batch?.isRunning != true && model.cards.allSatisfy { !$0.isWorking } && model.activeFiles == 0 }
+        try #require(await eventually { ended() })
+        if let batch = model.batch {
+            #expect(batch.retriable.map(\.source.lastPathComponent) == ["shared.png"])
+            model.retryFailed(batch)
+        } else {
+            model.cards.forEach { $0.retry?() }
+        }
+        try #require(await eventually { ended() })
+        #expect(try Data(contentsOf: file) == theirs)
+        #expect(!FileManager.default.fileExists(atPath: harness.temp.url.appendingPathComponent("moved.png").path))
+        #expect(!uploader.sent.values.contains(theirs))
     }
 
     /// A copied file replaced before its workflow's copy is made fails: no other operation runs on
