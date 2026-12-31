@@ -1129,6 +1129,53 @@ struct SilentServer {
         #expect(uploader.started.count == (way == "as it was" || way == "in memory" ? 1 : 0))
     }
 
+    /// Another run of a result whose original was replaced stays here, however it starts: from its
+    /// card, from Recent or the log, by Harder twice, and for copied pixels too.
+    @Test(arguments: ["card", "batch", "reopened", "from the log", "twice", "pixels"]) func aReplacedOriginalStaysHere(way: String) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model
+        let source = way == "pixels" ? try #require(try Clipboard.materialise(.image(pngData(), .png)).first) : harness.temp.file("replaced.png")
+        defer { if way == "pixels" { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) } }
+        let batch = way == "batch" ? model.openBatch(origin: .clipboard) : nil
+        let made = try #require(await model.run(harness.job(source, origin: .clipboard, location: .sameFolder), batch: batch).results.first)
+        try #require(made.backup == nil && made.madeFrom == FileVersion(source) && AppModel.isCopiedImage(source) == (way == "pixels"))
+        try EsclopSettings.uploadAutomatically.set(["clipboard"], in: harness.settings.store)
+        try Data(repeating: 0x55, count: 120_000).write(to: source, options: .atomic)
+        func over(_ requests: Int) async -> Bool {
+            await eventually { harness.requests.requests.count == requests && model.activeFiles == 0 && model.cards.allSatisfy { !$0.isWorking } && model.uploadsUnderWay.isEmpty }
+        }
+        func harder(on file: URL) async throws {
+            model.writeClipboard(files: [file])
+            try #require(await eventually { Clipboard.isOwnWrite(harness.pasteboard) && harness.pasteboard.string(forType: .string) == file.path })
+            await harness.clipboardSettles()
+            await model.optimiseClipboard(aggressive: true)
+        }
+        if way == "card" {
+            model.reprocess(try #require(model.cards.first), choice: OptimiseChoice(compression: .aggressive))
+            #expect(await over(2))
+        } else if let batch {
+            await model.rerun(batch.rows, compression: .aggressive)
+            #expect(await over(2))
+        } else {
+            try await harder(on: made.output)
+            #expect(await over(2))
+            let second = try #require(model.recent.first)
+            try #require(second.id != made.id && uploader.started.isEmpty)
+            if way == "twice" {
+                try await harder(on: second.output)
+                #expect(await over(3))
+            } else if way != "pixels" {
+                model.cards.forEach(model.dismiss)
+                let again = way == "reopened" ? second : try #require(model.service.results.recent(limit: 1).first)
+                model.reprocess(model.show(again), choice: OptimiseChoice(compression: .adaptive))
+                #expect(await over(3))
+            }
+        }
+        #expect(uploader.started.isEmpty)
+        #expect(model.recent.first?.staysHere == true)
+    }
+
     /// A folder that took a card's file's name goes to no upload app.
     @Test func aFolderIsNotHandedOver() async throws {
         let harness = Harness(), model = harness.model, file = harness.temp.file("card.png"), fm = FileManager.default
@@ -1210,12 +1257,12 @@ struct SilentServer {
     }
 
     /// The ordinary case of the same: nothing changed, and the new result goes up.
-    @Test func anotherRunUploadsItsResult() async throws {
+    @Test(arguments: [OutputLocation.inPlace, .sameFolder]) func anotherRunUploadsItsResult(location: OutputLocation) async throws {
         let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
         uploader.answer()
         let model = harness.model
         try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
-        await model.run(harness.job(harness.temp.file("again.png"), origin: .dropZone))
+        await model.run(harness.job(harness.temp.file("again.png"), origin: .dropZone, location: location))
         let card = try #require(model.cards.last)
         #expect(await eventually { model.uploadsUnderWay.isEmpty && uploader.started.count == 1 })
         model.reprocess(card, choice: OptimiseChoice(compression: .aggressive))
@@ -1306,9 +1353,16 @@ struct SilentServer {
         end.signal()
         _ = await run.value
         try #require(!model.recent.isEmpty)
+        // Enough others to push it out of Recent before its original is back.
+        if restored == 1 {
+            for n in 0 ..< AppModel.recentLimit {
+                let other = harness.temp.file("other-\(n).png")
+                model.record(OptimisationResult(source: other, output: other, kind: .image, bytesBefore: 2, bytesAfter: 1, startedAt: Date(), finishedAt: Date()))
+            }
+        }
         await slow.release()
         await undo.value
-        #expect(model.recent.isEmpty && model.service.results.recent(limit: 100).isEmpty)
+        #expect(!(model.recent + model.service.results.recent(limit: 100)).contains { $0.source == file })
         #expect(model.cards.filter { $0.source == file }.count == 1)
         #expect(model.cards.allSatisfy { $0.result == nil })
         #expect(await eventually { model.uploadsUnderWay.isEmpty })

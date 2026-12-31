@@ -296,6 +296,9 @@ public struct OptimisationResult: Codable, Identifiable, Sendable {
     /// The version of `source` it was made from, when the original stayed where it was and so has no
     /// backup. In the log (`ResultsLog`), not on the wire; nil in lines written before 0.2.4.
     package var madeFrom: FileVersion?
+    /// Its request's `staysHere`: another run of this result is not uploaded on its own either. In
+    /// the log, not on the wire.
+    package var staysHere: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case id, source, output, backup, kind, bytesBefore, bytesAfter, width, height, duration, startedAt, finishedAt

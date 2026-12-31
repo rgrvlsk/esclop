@@ -83,6 +83,9 @@ public final class AppModel {
     @ObservationIgnored var restoringIDs = Set<UUID>()
     /// Results someone asked to undo, from the click until all of them are back.
     @ObservationIgnored var undoIDs = Set<UUID>()
+    /// Results recorded while their original was being put back: Recent may have dropped them by the
+    /// time it is.
+    @ObservationIgnored private var endedMeanwhile: [OptimisationResult] = []
     /// Reads Recent from the log at launch; Clear stops it, so cleared names never come back.
     @ObservationIgnored private var loadingRecent: Task<Void, Never>?
     /// An ⌥-drop's copies a pipeline runs on, by path, with the original each stands for.
@@ -481,9 +484,16 @@ public final class AppModel {
     private func undoing(_ results: [OptimisationResult], _ work: () async -> Void) async {
         let keys = results.reduce(into: Set<UUID>()) { $0.formUnion(Self.restoreKeys(of: $1)) }
         undoIDs.formUnion(keys)
-        defer { undoIDs.subtract(keys) }
+        defer {
+            undoIDs.subtract(keys)
+            endedMeanwhile.removeAll { !isBeingUndone($0) }
+        }
         stopUploads(of: keys)
         await work()
+    }
+
+    private func isBeingUndone(_ result: OptimisationResult) -> Bool {
+        !Self.restoreKeys(of: result).isDisjoint(with: restoringIDs.union(undoIDs))
     }
 
     private func stopUploads(of keys: Set<UUID>) {
@@ -504,7 +514,10 @@ public final class AppModel {
         let keys = Self.restoreKeys(of: result)
         guard restoringIDs.isDisjoint(with: keys) else { throw RestoreUnderWay() }
         restoringIDs.formUnion(keys)
-        defer { restoringIDs.subtract(keys) }
+        defer {
+            restoringIDs.subtract(keys)
+            endedMeanwhile.removeAll { !isBeingUndone($0) }
+        }
         // Now, not when the original is back: a large one takes its time.
         stopUploads(of: keys)
         let (service, restoreBackup) = (service, restoreBackup)
@@ -516,7 +529,7 @@ public final class AppModel {
         }.value
         restoredIDs.formUnion(keys)
         // Also as a job that ended meanwhile recorded it: Originals knew the result by its backup alone.
-        let others = recent.filter { $0.id != result.id && !keys.isDisjoint(with: Self.restoreKeys(of: $0)) }
+        let others = (recent + endedMeanwhile).filter { $0.id != result.id && !keys.isDisjoint(with: Self.restoreKeys(of: $0)) }
         ([result] + others).forEach(forget)
         if outcome != nil { noteWritten([result.source, result.output]) }
         // Put back outside this app: out of the saving and Recent, as the service's restore does.
@@ -674,6 +687,7 @@ public final class AppModel {
                     }
                 }
                 result.origin = job.request.origin
+                result.staysHere = job.request.staysHere
                 // A pipeline whose file is gone or was stopped by a filter (an earlier step may have copied it, its
                 // place and all), or whose steps left it as it was, under any name of it.
                 if case .pipeline = job.operation {
@@ -688,6 +702,7 @@ public final class AppModel {
                 // Earlier steps changed the file: keep that in Recent, where its backup restores.
                 partial = failed.partial
                 partial?.origin = job.request.origin
+                partial?.staysHere = job.request.staysHere
                 if let partial {
                     events(.result(partial))
                     noteWritten([partial.output, partial.source] + [partial.backup].compactMap { $0 })
@@ -731,7 +746,7 @@ public final class AppModel {
             if row == nil { announce(CardPresentation.announcement(for: result)) }
             if let link = result.link {
                 await copyToClipboard(links: [link])
-            } else if let uploadSince, !Task.isCancelled, Self.restoreKeys(of: result).isDisjoint(with: restoringIDs.union(undoIDs)) {
+            } else if let uploadSince, !Task.isCancelled, !isBeingUndone(result) {
                 // Every result, also a batch row's or one shown nowhere (a quiet pipeline), and none
                 // of a job that was stopped or a result being undone. Nothing waits between here and the result's record, so
                 // that Undo and Stop find the upload.
@@ -875,6 +890,7 @@ public final class AppModel {
     func record(_ result: OptimisationResult) {
         recent.removeAll { $0.id == result.id }
         recent.insert(result, at: 0)
+        if isBeingUndone(result) { endedMeanwhile.append(result) }
         if recent.count > Self.recentLimit { recent.removeLast(recent.count - Self.recentLimit) }
         // The CLI and MCP server read the same log (`esclop_recent_results`, restore). Written
         // off the main actor, in order with every other read and write of the log.
@@ -1248,6 +1264,8 @@ public final class AppModel {
                 besideOriginal = result.backup == nil && result.output.standardizedFileURL != result.source.standardizedFileURL
                 if result.backup == nil {
                     replaced = result
+                    // Another file by now, or nobody can tell: the new result is not uploaded on its own.
+                    if !Self.isVerified(result, there: asked) { card.staysHere = true }
                 } else if !(await restore(result)) {
                     // A failed restore shows a notice and the card keeps its result as it was;
                     // encoding the optimised file again would not start from the original.
@@ -1359,7 +1377,10 @@ public final class AppModel {
             // Also the card of a job that ended meanwhile.
             let known = shown ?? showing()
             let card = known ?? ResultCard(jobID: result.requestID ?? result.id, source: result.source, origin: result.origin ?? .app, bytesBefore: result.bytesBefore, phase: .done(result))
-            if known == nil { add(card) }
+            if known == nil {
+                card.staysHere = result.staysHere
+                add(card)
+            }
             // `putBack` did this for the cards on screen, not for a new one or one that has gone since.
             if case .done = card.phase { showRestored(result, on: card, editInTrash: editInTrash, version: version) }
             settle(card)
@@ -1440,6 +1461,7 @@ public final class AppModel {
         let origin = result.origin ?? (copiedImage ? .clipboard : .app)
         let card = ResultCard(jobID: result.requestID ?? result.id, source: result.source, origin: origin, bytesBefore: result.bytesBefore, phase: .done(result))
         if copiedImage { card.displayName = Strings.text("Copied image") }
+        card.staysHere = result.staysHere
         add(card)
         loadThumbnail(card, url: result.output)
         if let backup = result.backup { loadThumbnail(card, url: backup, original: true) }

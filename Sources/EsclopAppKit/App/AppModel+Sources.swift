@@ -412,12 +412,10 @@ extension AppModel {
         }
         // An original with no backup may be another file by now, also since the click for one only the
         // log knew. Harder still works on it, but what it makes is not uploaded on its own.
-        var unverified = Set<String>()
-        for result in matches where result.backup == nil && !Self.isCopiedImage(result.source) {
-            let there = copy.versions[result.source.path] ?? .asked(result.source)
-            copy.versions[result.source.path] = there
-            if there != result.madeFrom { unverified.insert(result.source.path) }
+        for result in matches where result.backup == nil && copy.versions[result.source.path] == nil {
+            copy.versions[result.source.path] = .asked(result.source)
         }
+        var unverified = Set<String>()
         let backups = BackupStore(root: service.context.locations.backups)
         var items: [URL] = []
         var originals: [URL: URL] = [:]
@@ -426,13 +424,17 @@ extension AppModel {
                 let pixels = Self.isCopiedImage(result.source)
                 if result.backup != nil || pixels {
                     // A job and its card may later change their input. Never hand them the managed backup.
-                    originals[result.output] = try await Task.detached {
+                    let there = result.backup == nil ? copy.versions[result.source.path] : nil
+                    let made = try await Task.detached {
                         let input = result.backup == nil ? result.source : try backups.validatedBackup(for: result)
-                        return try Self.workingCopy(of: input, copiedImage: pixels).url
+                        return try Self.workingCopy(of: input, copiedImage: pixels, asked: there)
                     }.value
+                    originals[result.output] = made.url
+                    copy.versions[made.url.path] = made.version ?? .never
                 } else {
                     originals[result.output] = result.source
                 }
+                if let input = originals[result.output], !Self.isVerified(result, there: copy.versions[result.source.path]) { unverified.insert(input.path) }
             } catch {
                 notice(Strings.format("Could not optimise %@", result.source.lastPathComponent), CardPresentation.message(for: error))
                 continue
@@ -444,6 +446,12 @@ extension AppModel {
         optimise(items, origin: .clipboard, aggressive: true, copy: copy, copied: copied, originals: originals, adjust: { [unverified] job in
             if job.request.sources.contains(where: { unverified.contains($0.path) }) { job.request.staysHere = true }
         })
+    }
+
+    /// Whether another run of `result` may be uploaded on its own: it starts from its backup, or from
+    /// the very file the result was made from, `there` now, and no earlier run was in doubt.
+    nonisolated static func isVerified(_ result: OptimisationResult, there: FileVersion?) -> Bool {
+        result.staysHere != true && (result.backup != nil || there == result.madeFrom)
     }
 
     /// A file L'Esclop saved from copied pixels (it is optimised in place; the backup is the copy).

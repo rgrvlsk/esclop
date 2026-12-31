@@ -152,23 +152,26 @@ public struct ResultsLog: Sendable {
     /// escaped.
     private static let withdrawnMark = Data(#""withdrawn":true"#.utf8)
 
-    /// A result as the log keeps it: with the version of its original, which nothing else needs.
+    /// A result as the log keeps it: with what only another run of it needs.
     private struct Line: Codable {
         var result: OptimisationResult
 
-        private enum CodingKeys: String, CodingKey { case madeFrom }
+        private enum CodingKeys: String, CodingKey { case madeFrom, staysHere }
 
         init(result: OptimisationResult) { self.result = result }
 
         init(from decoder: any Decoder) throws {
             result = try OptimisationResult(from: decoder)
-            result.madeFrom = try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(FileVersion.self, forKey: .madeFrom)
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            result.madeFrom = try? container.decodeIfPresent(FileVersion.self, forKey: .madeFrom)
+            result.staysHere = try? container.decodeIfPresent(Bool.self, forKey: .staysHere)
         }
 
         func encode(to encoder: any Encoder) throws {
             try result.encode(to: encoder)
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encodeIfPresent(result.madeFrom, forKey: .madeFrom)
+            try container.encodeIfPresent(result.staysHere, forKey: .staysHere)
         }
     }
 

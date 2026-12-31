@@ -85,6 +85,7 @@ extension AppModel {
             let besideOriginal = row.result.map {
                 $0.backup == nil && $0.output.standardizedFileURL != $0.source.standardizedFileURL
             } ?? false
+            var staysHere = false
             if case let .done(result) = row.state {
                 if result.backup != nil {
                     await restore(row)
@@ -92,6 +93,7 @@ extension AppModel {
                 } else {
                     // Written beside its original, which is untouched: the new result replaces
                     // this one in Recent and the saving, as a card's re-run does.
+                    staysHere = !Self.isVerified(result, there: asked[row.source.path])
                     forget(result)
                     service.results.append([], withdrawing: [result], wait: false)
                 }
@@ -99,8 +101,9 @@ extension AppModel {
             let source = row.source
             // Put back since, here or from another window: the original as it came back.
             let version = (optimised.contains(row.id) ? row.restoredVersion : asked[source.path]) ?? .never
-            row.runAgain? { job in
+            row.runAgain? { [staysHere] job in
                 job.request.askedVersions = [source.path: version]
+                if staysHere { job.request.staysHere = true }
                 // A selection is a new operation, like reprocessing a card. Only Retry
                 // should replay a workflow (including scripts and uploads).
                 if case .pipeline = job.operation {
