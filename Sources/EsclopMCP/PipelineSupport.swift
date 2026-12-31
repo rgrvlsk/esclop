@@ -17,6 +17,17 @@ extension Pipeline {
         allSteps.contains { if case .upload = $0 { return true } else { return false } }
     }
 
+    /// Steps that send the file away, to an upload target or with an upload app.
+    public var sendsFiles: Bool {
+        allSteps.contains { step in
+            switch step {
+            case .upload, .uploadWith: return true
+            case let .openWith(app): return isUploadApp(named: app)
+            default: return false
+            }
+        }
+    }
+
     /// Steps that run the person's own code or Shortcuts.
     public var usesScripts: Bool {
         allSteps.contains { step in
@@ -136,6 +147,54 @@ public enum PipelineTriggers {
     }
 }
 
+/// A job's pipeline as it was when the job was asked for: someone may save another under its name
+/// while the job waits, one that uploads, say.
+package struct HeldPipeline: Sendable {
+    package let name: String
+    package let pipeline: Result<Pipeline, any Error>
+
+    package init(_ name: String, in store: PipelineStore) {
+        self.name = name
+        pipeline = Result { try store.resolve(name) }
+    }
+
+    /// The one already read and chosen.
+    package init(_ pipeline: Pipeline) {
+        name = pipeline.name
+        self.pipeline = .success(pipeline)
+    }
+
+    /// The one a client held when it asked the app for `job`, else its pipeline as it is now; nil when
+    /// it runs none.
+    package init?(for job: OptimisationJob, in store: PipelineStore) throws {
+        guard case let .pipeline(name) = job.operation else { return nil }
+        guard let asked = job.request.askedPipeline else {
+            self.init(name, in: store)
+            return
+        }
+        self.init(name: name, pipeline: .success(try JSONCoding.wireDecoder().decode(Pipeline.self, from: asked)))
+    }
+
+    private init(name: String, pipeline: Result<Pipeline, any Error>) {
+        (self.name, self.pipeline) = (name, pipeline)
+    }
+
+    /// Throws rather than leave the app to look the name up again.
+    package func encoded() throws -> Data { try JSONCoding.wireEncoder().encode(pipeline.get()) }
+
+    package var sendsFiles: Bool { (try? pipeline.get())?.sendsFiles ?? false }
+    package var usesUploads: Bool { (try? pipeline.get())?.usesUploads ?? false }
+}
+
+package extension JobExecutor {
+    /// Runs `held` for its name, whatever the store has under it by then.
+    mutating func hold(_ held: HeldPipeline?) {
+        guard var runner = pipelineRunner as? StorePipelineRunner else { return }
+        runner.held = held
+        pipelineRunner = runner
+    }
+}
+
 /// `PipelineRunning` over the pipeline runner and store.
 public struct StorePipelineRunner: PipelineRunning {
     public let store: PipelineStore
@@ -148,6 +207,8 @@ public struct StorePipelineRunner: PipelineRunning {
     /// The app a copy came from, for `if(copiedBy:)`; nil outside a clipboard run.
     public let sourceApp: String?
     private let backups: BackupStore
+    /// Run instead of what the store has under its name by then.
+    package var held: HeldPipeline?
 
     public init(
         store: PipelineStore, allowRunScripts: Bool, allowDelete: Bool, temporaryDirectory: URL = Paths.temporary,
@@ -164,7 +225,7 @@ public struct StorePipelineRunner: PipelineRunning {
 
     /// A saved name, a built-in preset, or inline steps.
     public func resolve(_ pipeline: String) throws -> Pipeline {
-        do { return try store.resolve(pipeline) } catch let error as PipelineSyntaxError { throw error.esclopError }
+        do { return try held?.name == pipeline ? held!.pipeline.get() : store.resolve(pipeline) } catch let error as PipelineSyntaxError { throw error.esclopError }
     }
 
     public func usesScripts(_ pipeline: String) throws -> Bool {
@@ -188,6 +249,7 @@ public struct StorePipelineRunner: PipelineRunning {
             quality: request.quality, temporaryDirectory: temporaryDirectory
         )
         options.protectedOriginals = request.protectedOriginals
+        options.sourceVersion = request.sourceVersion
         options.backups = backups
         let requestID = request.id
         let report = await PipelineRunner(engine: engine, host: host).run(resolved, on: [source], options: options) { step in
@@ -197,14 +259,10 @@ public struct StorePipelineRunner: PipelineRunning {
         let log = file.log.map { entry in
             "\(entry.step): \(entry.outcome.rawValue)\(entry.message.map { " (\($0))" } ?? "")"
         }
-        // Whether any step other than a filter did something (an engine step, a file operation, a
-        // script).
-        let untouched = !file.log.contains { entry in
-            entry.outcome == .done && (try? PipelineParser.parseSteps(entry.step))?.first?.isFilter != true
-        }
+        let untouched = !file.didSomething
         func result(_ prefix: [String] = []) -> OptimisationResult {
             let last = file.results.last
-            return OptimisationResult(
+            var result = OptimisationResult(
                 source: source, output: file.finalFile ?? source, backup: file.originalBackup,
                 kind: file.kind ?? MediaKind.of(source) ?? .image,
                 bytesBefore: before, bytesAfter: file.finalFile.map(Self.size) ?? 0,
@@ -212,6 +270,9 @@ public struct StorePipelineRunner: PipelineRunning {
                 startedAt: started, finishedAt: Date(),
                 steps: prefix + log + file.extraOutputs.map(ResultSummary.alsoWroteStep), requestID: requestID
             )
+            result.placed = file.finalVersion
+            if file.status == .filtered || file.finalFile == nil { result.leftNothing = true }
+            return result
         }
         switch file.status {
         case .completed where untouched && file.log.contains(where: { $0.outcome == .unchanged }):

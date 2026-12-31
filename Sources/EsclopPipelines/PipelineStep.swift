@@ -91,6 +91,8 @@ public enum PageImageQuality: String, Codable, CaseIterable, Hashable, Sendable 
 public let shelfApps = ["yoink", "dockside", "dropover", "atoll"]
 /// Apps an `uploadWith` step can hand files to.
 public let uploadApps = ["dropshare"]
+/// Whether an `openWith` step's app is one of those: it sends what it opens, whatever step named it.
+package func isUploadApp(named name: String) -> Bool { uploadApps.contains { name.lowercased().contains($0) } }
 
 // MARK: - Filter conditions
 
@@ -253,6 +255,8 @@ public enum PipelineStep: Hashable, Codable, Sendable {
         default: false
         }
     }
+
+    var isDelete: Bool { if case .delete = self { true } else { false } }
 
     /// The step as pipeline text, e.g. `crop(longEdge: 1600)`.
     public var text: String { PipelineSerializer.serialize(self) }

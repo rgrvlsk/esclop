@@ -295,6 +295,23 @@ import UniformTypeIdentifiers
         #expect(options.quality != 40)
     }
 
+    /// Closed while the card works, the popover still stops its estimates: the card has no original then.
+    @Test func closingWhileTheCardWorksStopsTheEstimates() async throws {
+        // Far longer than the test: only a stop ends the estimate.
+        let harness = Harness(delay: .seconds(600))
+        let file = harness.temp.file("a.png", bytes: 100_000)
+        let result = OptimisationResult(source: file, output: file, kind: .image, bytesBefore: 100_000, bytesAfter: 40_000, startedAt: Date(), finishedAt: Date())
+        let card = ResultCard(jobID: result.id, source: file, origin: .dropZone, bytesBefore: 100_000, phase: .done(result))
+        let options = OptionsModel(card: card, app: harness.model)
+        let load = Task { await options.load(EstimateRequest(choice: OptimiseChoice(format: .webp))) }
+        #expect(await eventually { harness.requests.requests.count == 1 })
+        card.phase = .working(fraction: 0)
+        try #require(options.original == nil)
+        options.disappear()
+        await load.value
+        #expect(options.estimate(EstimateRequest(choice: OptimiseChoice(format: .webp))) == nil, "stopped, not finished")
+    }
+
     /// A re-run that fails closes the popover: a failed card has no "…", and its Retry shows.
     @Test func aFailedRunClosesThePopover() async throws {
         let harness = Harness(failure: .toolMissing("ffmpeg"))
@@ -447,6 +464,20 @@ import UniformTypeIdentifiers
         let again = try #require(harness.model.cards.last { $0.pages != nil })
         #expect(again.shownFile.lastPathComponent == "Dossier pages 2")
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
+    }
+
+    /// An export that fails takes back its folder, unless someone put a file in it.
+    @Test(arguments: [true, false]) func aFailedExportDeletesNothingElse(shared: Bool) async throws {
+        let harness = Harness()
+        let pdf = harness.temp.file("doc.pdf")
+        let card = ResultCard(jobID: UUID(), source: pdf, origin: .app, bytesBefore: 1000, phase: .unchanged(bytes: 1000))
+        harness.model.exportPages(card)
+        let folder = harness.temp.url.appendingPathComponent("doc pages", isDirectory: true)
+        let mine = folder.appendingPathComponent("keep.txt")
+        if shared { try Data("mine".utf8).write(to: mine) }
+        #expect(await eventually { !harness.model.cards.contains { $0.isWorking } })
+        #expect(FileManager.default.fileExists(atPath: folder.path) == shared)
+        #expect(FileManager.default.fileExists(atPath: mine.path) == shared)
     }
 
     /// A typed size is kept for next time: five at most, newest first, in one setting.

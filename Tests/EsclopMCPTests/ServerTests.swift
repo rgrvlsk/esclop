@@ -322,14 +322,15 @@ final class SentProgress: @unchecked Sendable {
 /// An app stand-in whose job holds until it is stopped, as a long ffmpeg run does.
 final class HoldingApp: AppRequestHandler, @unchecked Sendable {
     private let lock = NSLock()
-    private var started: [UUID] = []
+    private var started: [OptimisationJob] = []
     private var stopped: [UUID] = []
 
-    var startedJobs: [UUID] { lock.withLock { started } }
+    var jobs: [OptimisationJob] { lock.withLock { started } }
+    var startedJobs: [UUID] { jobs.map(\.id) }
     var stoppedJobs: [UUID] { lock.withLock { stopped } }
 
     func perform(_ job: OptimisationJob, events: @escaping @Sendable (JobEvent) -> Void) async throws {
-        lock.withLock { started.append(job.id) }
+        lock.withLock { started.append(job) }
         while !lock.withLock({ stopped.contains(job.id) }) {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -343,6 +344,86 @@ final class HoldingApp: AppRequestHandler, @unchecked Sendable {
 }
 
 @Suite struct ToolCancellation {
+    /// The app hears which version of each file to send: the agent's copy, or the file as it was
+    /// when the upload was asked for.
+    @Test(arguments: [true, false]) func theAppHearsWhichVersionToSend(workflow: Bool) async throws {
+        let temp = TempDir()
+        let ports = IPCPorts(prefix: "dev.esclop.test.asked.\(UUID().uuidString.prefix(6))")
+        let app = HoldingApp()
+        let appServer = AppServer(handler: app, ports: ports)
+        try appServer.start()
+        defer { appServer.stop() }
+        let service = makeService(temp, origin: .mcp, allow: [.allowUploads], app: AppClient(ports: ports))
+        let file = temp.file("photo.png")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + [UInt8](repeating: 0, count: 100)).write(to: file)
+        let call = Task {
+            try await service.perform(OptimisationJob(
+                request: OptimisationRequest(sources: [file], origin: .mcp, location: .sameFolder), operation: workflow ? .pipeline("upload(to: \"Fake\")") : .upload(target: nil)
+            ))
+        }
+        let deadline = Date().addingTimeInterval(60)
+        while app.jobs.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        let request = try #require(app.jobs.first).request
+        let source = try #require(request.sources.first)
+        #expect(source.lastPathComponent == (workflow ? "photo-esclop.png" : "photo.png"))
+        #expect(request.askedVersions?[source.path] == FileVersion(source))
+        #expect(request.asked(for: source).sourceVersion == FileVersion(source))
+        // And which workflow, whatever its name stands for when the app gets to it.
+        #expect(try request.askedPipeline.map { try JSONCoding.wireDecoder().decode(Pipeline.self, from: $0) } == (workflow ? service.context.pipelines.resolve("upload(to: \"Fake\")") : nil))
+        service.stop([try #require(app.jobs.first).id])
+        _ = try? await call.value
+    }
+
+    /// A file replaced while the copies for an agent's workflow are made is not sent, nor one that
+    /// was not there: the rest of the batch is.
+    @Test func aCopyIsMadeOnlyOfWhatWasAskedFor() async throws {
+        let temp = TempDir()
+        let ports = IPCPorts(prefix: "dev.esclop.test.copies.\(UUID().uuidString.prefix(6))")
+        let app = HoldingApp()
+        let appServer = AppServer(handler: app, ports: ports)
+        try appServer.start()
+        defer { appServer.stop() }
+        let service = makeService(temp, origin: .mcp, allow: [.allowUploads], app: AppClient(ports: ports))
+        let bytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + [UInt8](repeating: 0, count: 100))
+        let files = (0..<80).map { temp.url.appendingPathComponent("p\($0).png") }
+        for file in files.dropLast() { try bytes.write(to: file) }
+        let first = temp.url.appendingPathComponent("p0-esclop.png"), late = files[78], theirs = bytes + Data("original".utf8)
+        let restoring = Task.detached {
+            let deadline = Date().addingTimeInterval(60)
+            while !FileManager.default.fileExists(atPath: first.path), Date() < deadline { usleep(50) }
+            try theirs.write(to: late, options: .atomic)
+        }
+        let call = Task {
+            try await service.perform(OptimisationJob(request: OptimisationRequest(sources: files, origin: .mcp, location: .sameFolder), operation: .pipeline("upload(to: \"Fake\")")))
+        }
+        try await restoring.value
+        let deadline = Date().addingTimeInterval(60)
+        while app.jobs.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        let request = try #require(app.jobs.first).request
+        #expect(!request.sources.contains(files[79]))
+        for source in request.sources {
+            #expect(try Data(contentsOf: source) == bytes)
+            #expect(request.askedVersions?[source.path] == FileVersion(source))
+        }
+        #expect(request.sources.count >= 78)
+        service.stop([try #require(app.jobs.first).id])
+        _ = try? await call.value
+    }
+
+    /// Cropping a PDF is no way over a file that is there, for an agent that may not overwrite:
+    /// also when the file came after the request was allowed.
+    @Test func anAgentsPDFReplacesNothing() async throws {
+        let temp = TempDir()
+        let taken = temp.file("taken.pdf"), before = try Data(contentsOf: taken)
+        let executor = makeService(temp, origin: .mcp).executor
+        #expect(!executor.mayOverwrite)
+        let request = OptimisationRequest(sources: [temp.file("in.pdf")], origin: .mcp, location: .path(taken.path))
+        await #expect(throws: EsclopError.notPermitted(EsclopError.agentOverwriteMessage)) {
+            _ = try await executor.process(request.sources[0], job: OptimisationJob(request: request, operation: .uncropPDF)) { _ in }
+        }
+        #expect(try Data(contentsOf: taken) == before)
+    }
+
     /// A client that cancels a tool call (notifications/cancelled) stops the job the app runs for it.
     @Test func aCancelledCallStopsTheAppsJob() async throws {
         let temp = TempDir()
@@ -388,6 +469,8 @@ final class HoldingApp: AppRequestHandler, @unchecked Sendable {
             app: AppClient(ports: ports), useApp: true
         ))
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        // Connected first: this transport drops what the client says before that, and the client would wait for ever.
+        try await serverTransport.connect()
         let serving = Task { try await EsclopMCPServer(service: service).serve(transport: serverTransport) }
         let client = Client(name: "esclop-tests", version: "1")
         _ = try await client.connect(transport: clientTransport)

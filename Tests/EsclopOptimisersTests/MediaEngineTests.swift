@@ -296,7 +296,7 @@ import UniformTypeIdentifiers
         let full = try #require(PDFDocument(url: uncropped.output)?.page(at: 0)?.bounds(for: .cropBox))
         #expect(abs(full.height - 792) < 1)
 
-        let pages = try await world.engine.extractPDFPages(pdf, format: .png, dpi: 72, to: world.file("pages"))
+        let pages = try await world.engine.extractPDFPages(pdf, format: .png, dpi: 72, to: world.file("pages")).map(\.url)
         #expect(pages.count == 1)
         #expect(Inspect.size(pages[0])! == (612, 792))
     }
@@ -314,6 +314,20 @@ import UniformTypeIdentifiers
         #expect(PDFDocument(url: result.output) != nil)
     }
 
+    @Test func aCancelledPageExportLeavesNoPages() async throws {
+        let world = try await TestWorld()
+        defer { Task { await world.finish() } }
+        let pdf = world.file("doc.pdf"), folder = world.file("pages"), engine = world.engine
+        try Fixture.pdf(pdf, pages: 2)
+        let export = Task {
+            while !Task.isCancelled { await Task.yield() }
+            _ = try await engine.extractPDFPages(pdf, format: .png, dpi: 72, to: folder)
+        }
+        export.cancel()
+        await #expect(throws: CancellationError.self) { try await export.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
     /// The pipelines' page export (`extractPDFPages`, which `esclop pdf pages` also uses)
     /// optimises every page it writes: it used to leave them as rendered.
     @Test func exportedPagesAreOptimised() async throws {
@@ -322,8 +336,8 @@ import UniformTypeIdentifiers
         let pdf = world.file("doc.pdf")
         try Fixture.pdf(pdf, pages: 2)
         for format in [OutputFormat.png, .jpeg] {
-            let plain = try PDFEngine(env: world.engine.env).extractPages(pdf, format: format, dpi: 144, to: world.file("plain-\(format)"))
-            let pages = try await world.engine.extractPDFPages(pdf, format: format, dpi: 144, to: world.file("pages-\(format)"))
+            let plain = try PDFEngine(env: world.engine.env).extractPages(pdf, format: format, dpi: 144, to: world.file("plain-\(format)")).map(\.url)
+            let pages = try await world.engine.extractPDFPages(pdf, format: format, dpi: 144, to: world.file("pages-\(format)")).map(\.url)
             #expect(pages.map(\.lastPathComponent) == plain.map(\.lastPathComponent))
             for (page, rendered) in zip(pages, plain) {
                 #expect(Inspect.bytes(page) < Inspect.bytes(rendered), "\(page.lastPathComponent)")
@@ -373,8 +387,8 @@ import UniformTypeIdentifiers
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
         // A second export next to the first keeps it.
-        let first = try engine.extractPages(pdf, format: .png, dpi: 18, to: folder)
-        let second = try engine.extractPages(pdf, format: .png, dpi: 18, to: folder)
+        let first = try engine.extractPages(pdf, format: .png, dpi: 18, to: folder).map(\.url)
+        let second = try engine.extractPages(pdf, format: .png, dpi: 18, to: folder).map(\.url)
         #expect(first.map(\.lastPathComponent) == ["doc-1.png", "doc-2.png", "doc-3.png"])
         #expect(second.map(\.lastPathComponent) == ["doc-1 2.png", "doc-2 2.png", "doc-3 2.png"])
     }
@@ -386,7 +400,7 @@ import UniformTypeIdentifiers
         let pdf = world.file("doc.pdf")
         try Fixture.pdf(pdf, pages: 3)
         let engine = PDFEngine(env: world.engine.env)
-        let written = try engine.extractPages(pdf, pages: [1, 3], format: .png, dpi: 144, to: world.file("pages"))
+        let written = try engine.extractPages(pdf, pages: [1, 3], format: .png, dpi: 144, to: world.file("pages")).map(\.url)
         #expect(written.map(\.lastPathComponent) == ["doc-1.png", "doc-3.png"])
         #expect(Inspect.size(written[0])! == (1224, 1584))
         #expect(ImageInfo.probe(written[0])?.dpi == 144, "a 144 dpi export says 144")
@@ -416,9 +430,9 @@ import UniformTypeIdentifiers
         context.endPDFPage()
         context.closePDF()
         let engine = PDFEngine(env: world.engine.env)
-        let written = try engine.extractPages(pdf, format: nil, dpi: 72, to: world.file("pages"))
+        let written = try engine.extractPages(pdf, format: nil, dpi: 72, to: world.file("pages")).map(\.url)
         #expect(written.map(\.lastPathComponent) == ["scan-1.jpg", "scan-2.png"])
-        let forced = try engine.extractPages(pdf, pages: [2], format: .jpeg, dpi: 72, to: world.file("jpeg"))
+        let forced = try engine.extractPages(pdf, pages: [2], format: .jpeg, dpi: 72, to: world.file("jpeg")).map(\.url)
         #expect(forced.map(\.lastPathComponent) == ["scan-2.jpg"])
     }
 }

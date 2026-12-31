@@ -74,6 +74,9 @@ extension AppModel {
     @discardableResult
     public func rerun(_ rows: [BatchRow], _ change: @escaping (_ original: URL) async -> ((inout OptimisationJob) -> Void)?) async -> Int {
         var unchanged = 0
+        // The files as they were when the selection was made: a row's turn comes after the others'.
+        let asked = Dictionary(rows.map { ($0.source.path, FileVersion.asked($0.source)) }) { first, _ in first }
+        let optimised = Set(rows.filter { $0.result?.backup != nil }.map(\.id))
         for row in rows where row.isFinished {
             guard let change = await change(row.result?.backup ?? row.source) else {
                 unchanged += 1
@@ -82,6 +85,8 @@ extension AppModel {
             let besideOriginal = row.result.map {
                 $0.backup == nil && $0.output.standardizedFileURL != $0.source.standardizedFileURL
             } ?? false
+            // What the row knows of its original; nothing after a failure, as Try again.
+            var known: FileVersion?, staysHere = false
             if case let .done(result) = row.state {
                 if result.backup != nil {
                     await restore(row)
@@ -89,13 +94,29 @@ extension AppModel {
                 } else {
                     // Written beside its original, which is untouched: the new result replaces
                     // this one in Recent and the saving, as a card's re-run does.
+                    known = result.madeFrom ?? .never
                     forget(result)
                     service.results.append([], withdrawing: [result], wait: false)
                 }
             }
-            row.runAgain? { job in
+            switch row.state {
+            case let .restored(result):
+                known = row.sourceVersion ?? .never
+                staysHere = result.staysHere == true
+            case let .done(result): staysHere = result.staysHere == true
+            case .unchanged: known = row.sourceVersion ?? .never
+            case .waiting, .working, .failed, .cancelled: break
+            }
+            let source = row.source
+            // Put back since, here or from another window: the original as it came back.
+            let version = (optimised.contains(row.id) ? row.sourceVersion : asked[source.path]) ?? .never
+            row.runAgain? { [known, staysHere] job in
+                job.request.askedVersions = [source.path: version]
+                if let known { job.request.knownVersion = known }
+                if staysHere { job.request.staysHere = true }
                 // A selection is a new operation, like reprocessing a card. Only Retry
                 // should replay a workflow (including scripts and uploads).
+                if case .upload = job.operation { job.operation = .optimise }
                 if case .pipeline = job.operation {
                     job.operation = .optimise
                     if besideOriginal, job.request.location == .inPlace {

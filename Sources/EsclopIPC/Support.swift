@@ -79,7 +79,7 @@ public struct ResultsLog: Sendable {
             data.append(0x0A)
         }
         for result in results {
-            guard let line = try? encoder.encode(result) else { continue }
+            guard let line = try? encoder.encode(Line(result: result)) else { continue }
             data.append(line)
             data.append(0x0A)
         }
@@ -141,7 +141,7 @@ public struct ResultsLog: Sendable {
         })
         var results: [OptimisationResult] = []
         for line in lines.reversed() where !isWithdrawn(line) {
-            guard let result = try? decoder.decode(OptimisationResult.self, from: Data(line)), seen.insert(result.id).inserted else { continue }
+            guard let result = try? decoder.decode(Line.self, from: Data(line)).result, seen.insert(result.id).inserted else { continue }
             results.append(result)
             if results.count >= limit { break }
         }
@@ -151,6 +151,31 @@ public struct ResultsLog: Sendable {
     /// How `wireEncoder` writes a withdrawn line's mark. A name cannot hold it: its quotes would be
     /// escaped.
     private static let withdrawnMark = Data(#""withdrawn":true"#.utf8)
+
+    /// A result as the log keeps it: with what only another run of it needs.
+    private struct Line: Codable {
+        var result: OptimisationResult
+
+        private enum CodingKeys: String, CodingKey { case placed, madeFrom, staysHere }
+
+        init(result: OptimisationResult) { self.result = result }
+
+        init(from decoder: any Decoder) throws {
+            result = try OptimisationResult(from: decoder)
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            result.placed = try? container.decodeIfPresent(FileVersion.self, forKey: .placed)
+            result.madeFrom = try? container.decodeIfPresent(FileVersion.self, forKey: .madeFrom)
+            result.staysHere = try? container.decodeIfPresent(Bool.self, forKey: .staysHere)
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            try result.encode(to: encoder)
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeIfPresent(result.placed, forKey: .placed)
+            try container.encodeIfPresent(result.madeFrom, forKey: .madeFrom)
+            try container.encodeIfPresent(result.staysHere, forKey: .staysHere)
+        }
+    }
 
     /// What one line says about the saving, whether a whole result or a cleared one.
     public struct Saving: Codable, Sendable, Equatable {
@@ -307,6 +332,17 @@ public enum PathInput {
         return out
     }
 
+    /// The files as they are now, by path, also by the path a link of theirs leads to (`resolvingLink`).
+    package static func versions(of files: [URL]) -> [String: FileVersion] {
+        var versions: [String: FileVersion] = [:]
+        for file in files {
+            let version = FileVersion.asked(file)
+            versions[file.path] = version
+            versions[resolvingLink(file).path] = version
+        }
+        return versions
+    }
+
     /// A link becomes the file it points at, so the result replaces that file and the link keeps
     /// pointing at it (the link's own size made every link "already as small"). Only when the
     /// target's name says its kind: a result named from `store/abc123` would be a new file beside
@@ -366,7 +402,10 @@ public enum ByteSize {
         guard let multiplier = multipliers[unit] else {
             throw EsclopError.invalidArgument("Unknown size unit \(unit) in \(text); use B, KB, MB, GB, KiB, MiB or GiB")
         }
-        return Int((value * multiplier).rounded())
+        guard let bytes = Int(exactly: (value * multiplier).rounded()) else {
+            throw EsclopError.invalidArgument("Expected a size like 2MB, 500KB or 300000, not \(text)")
+        }
+        return bytes
     }
 
     /// `512 B`, `340 KB`, `1.2 MB`: decimal units like Finder, always with a dot.

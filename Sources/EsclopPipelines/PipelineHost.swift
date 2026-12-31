@@ -61,8 +61,20 @@ public struct CommandLinePipelineHost: PipelineHost {
     public func perform(_ action: PipelineHostAction, file: URL, options: PipelineRunOptions) async throws -> PipelineHostOutcome {
         switch action {
         case let .open(app):
-            let out = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-a", app, file.path], environment: nil, input: nil)
-            guard out.status == 0 else { throw EsclopError.toolFailed(tool: "open", exitCode: out.status, stderr: out.stderr) }
+            // The file as the run left it. An upload app gets a copy, as from the app: it reads the
+            // file when it likes, and by then the original may be back.
+            let version = options.fileVersion ?? .asked(file)
+            let copy = isUploadApp(named: app) ? try UploadCopy.copy(of: file, version: version, in: UploadCopy.handedOver) : nil
+            if copy == nil { try version.checkStillThere(file) }
+            do {
+                let given = try copy?.checked() ?? file
+                if Task.isCancelled { throw EsclopError.cancelled }
+                let out = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-a", app, given.path], environment: nil, input: nil)
+                guard out.status == 0 else { throw EsclopError.toolFailed(tool: "open", exitCode: out.status, stderr: out.stderr) }
+            } catch {
+                copy?.remove()
+                throw error
+            }
             return .handled(nil)
         case let .copyToClipboard(format, relativeTo):
             guard format != .imageData else { return .unavailable("copying image data needs the L'Esclop app") }
@@ -105,7 +117,7 @@ public protocol PipelineMediaOperations: Sendable {
     func removeAudio(_ source: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult
     func watermark(_ source: URL, image: URL, position: WatermarkPosition, opacity: Double, scale: Double, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult
     /// Writes one image per page into `directory` and returns them in page order.
-    func extractPages(_ source: URL, format: PageImageFormat, scale: Double, into directory: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> [URL]
+    func extractPages(_ source: URL, format: PageImageFormat, scale: Double, into directory: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> [MadeFile]
 }
 
 // MARK: - Processes

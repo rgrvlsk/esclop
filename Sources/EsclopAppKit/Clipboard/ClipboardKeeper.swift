@@ -10,6 +10,7 @@
 
 import AppKit
 import EsclopCore
+import EsclopIPC
 import EsclopOptimisers
 import Foundation
 import UniformTypeIdentifiers
@@ -36,6 +37,8 @@ final class ClipboardKeeper: @unchecked Sendable {
     // before the watcher's next poll. Several files go back without pixels (`Clipboard.write`),
     // so an app that pastes only pixels gets nothing once a second result gathers.
     private var lastFiles: (count: Int, files: [URL], at: Date)?
+    /// Which version each file of L'Esclop's last write had then, at its change count.
+    private var written: (count: Int, versions: [String: FileVersion])?
     /// Results gather only within this long of the last one, as in Clop: an old result does not
     /// come back in a paste.
     static let gatherWindow: TimeInterval = 30
@@ -93,6 +96,7 @@ final class ClipboardKeeper: @unchecked Sendable {
         Clipboard.write(files: files, to: pasteboard)
         held = (pasteboard.changeCount, files)
         lastFiles = (pasteboard.changeCount, files, now())
+        written = (pasteboard.changeCount, PathInput.versions(of: files))
         if automatic { continued(from: before) } else { ownRun = nil }
     }
 
@@ -158,13 +162,14 @@ final class ClipboardKeeper: @unchecked Sendable {
 
     /// What the clipboard holds now, for "Optimise Clipboard": the content, its change count,
     /// whether it carries L'Esclop's marker, whether it is L'Esclop's (marker or bytes), and the
-    /// app it was copied from when the watcher saw that copy.
-    func snapshot() -> (content: ClipboardContent, count: Int, marked: Bool, own: Bool, app: String?) {
+    /// app it was copied from when the watcher saw that copy. `written`: the files as they were when
+    /// L'Esclop put them there.
+    func snapshot() -> (content: ClipboardContent, count: Int, marked: Bool, own: Bool, app: String?, written: [String: FileVersion]) {
         // The person asked: any one copied address is fetched, its content type decides.
         let content = ClipboardPolicy.read(pasteboard, anyAddress: true)
         let marked = Clipboard.isOwnWrite(pasteboard)
         let count = pasteboard.changeCount
-        return (content, count, marked, marked || isOwnBytes(content), lastCopy?.changeCount == count ? lastCopy?.app : nil)
+        return (content, count, marked, marked || isOwnBytes(content), lastCopy?.changeCount == count ? lastCopy?.app : nil, written?.count == count ? written?.versions ?? [:] : [:])
     }
 }
 

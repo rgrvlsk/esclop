@@ -69,13 +69,15 @@ final class FinderServices: NSObject {
         guard !media.isEmpty else {
             return model.notice(Strings.text("Nothing to optimise"), Strings.text("Choose images, videos, PDFs or audio files in Finder."))
         }
+        // As they are now, before any question.
+        let versions = PathInput.versions(of: media)
         // A pipeline is asked about once there is one to run.
         guard action == .runPipeline || confirmed(action, media, in: files) else { return }
         switch action {
         case .optimise:
-            model.optimise(media, origin: .finder)
+            model.optimise(media, origin: .finder, versions: versions)
         case .optimiseHarder:
-            model.optimise(media, origin: .finder, aggressive: true)
+            model.optimise(media, origin: .finder, aggressive: true, versions: versions)
         case .convertToWebP:
             let images = media.filter { MediaKind.of($0) == .image }
             guard !images.isEmpty else {
@@ -83,7 +85,7 @@ final class FinderServices: NSObject {
             }
             var choice = OptimiseChoice()
             choice.format = .webp
-            model.optimise(images, origin: .finder, aggressive: false, copy: nil) { choice.apply(to: &$0.request) }
+            model.optimise(images, origin: .finder, aggressive: false, copy: nil, versions: versions) { choice.apply(to: &$0.request) }
         case .runPipeline:
             let offered = finderPipelines
             switch offered.count {
@@ -94,10 +96,10 @@ final class FinderServices: NSObject {
                 )
             case 1:
                 guard confirmed(action, media, in: files) else { return }
-                run(offered[0], on: media)
+                run(offered[0], on: media, versions: versions)
             default:
                 guard confirmed(action, media, in: files) else { return }
-                choosePipeline(offered) { [weak self] pipeline in self?.run(pipeline, on: media) }
+                choosePipeline(offered) { [weak self] pipeline in self?.run(pipeline, on: media, versions: versions) }
             }
         }
     }
@@ -136,8 +138,8 @@ final class FinderServices: NSObject {
 
     /// Like a plain Finder optimisation: floating results, or the batch window from
     /// `batchWindowFrom` files, and automatic uploads for Finder.
-    func run(_ pipeline: Pipeline, on files: [URL]) {
-        model.optimise(files, origin: .finder, copy: nil, pipeline: { _ in pipeline })
+    func run(_ pipeline: Pipeline, on files: [URL], versions: [String: FileVersion]? = nil) {
+        model.optimise(files, origin: .finder, copy: nil, versions: versions, pipeline: { _ in pipeline })
     }
 
     /// A menu at the pointer, the way a context menu shows: no window opens.

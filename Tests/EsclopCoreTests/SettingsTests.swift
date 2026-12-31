@@ -270,7 +270,8 @@ final class KeyWatcher: NSObject, @unchecked Sendable {
         try EsclopSettings.uploadTargets.set([mine], in: store)
         let theirs = #"{"name":"R2","endpoint":"https://elsewhere.example.net","bucket":"b"}"#
         let file = try JSONEncoder().encode(["format": JSONValue.string("esclop-settings"), "version": 1, "settings": [
-            "uploadTargets": [.string(theirs)], "uploadAutomatically": ["clipboard"], "uploadTarget": "R2", "batchWindowFrom": 6,
+            // "cli": earlier versions stored any source.
+            "uploadTargets": [.string(theirs)], "uploadAutomatically": ["clipboard", "cli"], "uploadTarget": "R2", "batchWindowFrom": 6,
         ]])
         let read = try SettingsFile.import(file, into: store)
         #expect(read.permissions == ["uploadAutomatically", "uploadTarget", "uploadTargets"], "the default target goes with the targets")

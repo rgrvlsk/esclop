@@ -41,6 +41,10 @@ struct FakeEngine: OptimisationEngine, PipelineMediaOperations {
     var failOn: String?
     var alreadySmallerOn: String?
     var pages = 3
+    /// What someone does to the files while an engine step runs.
+    var meanwhile: (@Sendable () throws -> Void)?
+    /// And right after its result is in place.
+    var afterwards: (@Sendable () throws -> Void)?
 
     func output(for source: URL, ext: String? = nil, request: OptimisationRequest) -> URL {
         let ext = ext ?? source.pathExtension
@@ -68,11 +72,19 @@ struct FakeEngine: OptimisationEngine, PipelineMediaOperations {
         if op == alreadySmallerOn { throw EsclopError.alreadySmaller }
         let out = output(for: source, ext: ext, request: request)
         let data = try Data(contentsOf: source)
+        try meanwhile?()
         let smaller = data.prefix(max(1, data.count / 2))
         try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try smaller.write(to: out)
+        let there = Occupant(out, known: request.pipelineInput?.known(at: out))
+        let staged = out.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString)")
+        try smaller.write(to: staged)
+        let placed = try there.replace(with: staged)
+        request.pipelineInput?.wrote(placed, at: out)
         if case .inPlace = request.location, out != source { try FileManager.default.removeItem(at: source) }
-        return OptimisationResult(source: source, output: out, kind: MediaKind.of(out) ?? .image, bytesBefore: data.count, bytesAfter: smaller.count, startedAt: Date(), finishedAt: Date())
+        var result = OptimisationResult(source: source, output: out, kind: MediaKind.of(out) ?? .image, bytesBefore: data.count, bytesAfter: smaller.count, startedAt: Date(), finishedAt: Date())
+        result.placed = placed
+        try afterwards?()
+        return result
     }
 
     func optimise(_ source: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult {
@@ -133,13 +145,15 @@ struct FakeEngine: OptimisationEngine, PipelineMediaOperations {
         try process("watermark", source, request: request, detail: "\(image.lastPathComponent) \(position.rawValue) \(opacity) \(scale)")
     }
 
-    func extractPages(_ source: URL, format: PageImageFormat, scale: Double, into directory: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> [URL] {
+    func extractPages(_ source: URL, format: PageImageFormat, scale: Double, into directory: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> [MadeFile] {
         recorder.record("pages(\(source.lastPathComponent), \(format.rawValue), \(scale)x)")
         let stem = source.deletingPathExtension().lastPathComponent
         return try (0 ..< pages).map { $0 + 1 }.map { n in
             let url = directory.appendingPathComponent("\(stem)-page\(n)").appendingPathExtension(format == .png ? "png" : "jpg")
             try Data([1, 2, 3]).write(to: url)
-            return url
+            let made = MadeFile(url: url, version: FileVersion(url))
+            try afterwards?()
+            return made
         }
     }
 }

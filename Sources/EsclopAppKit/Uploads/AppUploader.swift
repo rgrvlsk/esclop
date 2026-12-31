@@ -24,11 +24,15 @@ public struct AppUploader: FileUploading {
     }
 
     public func upload(_ file: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        try await upload(file, of: file, to: target, progress: progress)
+    }
+
+    public func upload(_ copy: URL, of file: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         let target = try UploadTarget.resolve(target, in: settings)
         guard let keys = try credentials.credentials(for: target.name) else {
             throw EsclopError.invalidArgument(Strings.format("The keys for “%@” are missing. Enter them in Settings › Uploads (esclop://settings/uploads).", target.name))
         }
-        return try await s3.upload(file, to: target, key: target.key(for: file), credentials: keys, progress: progress)
+        return try await s3.upload(copy, to: target, key: target.key(for: file), credentials: keys, progress: progress)
     }
 }
 
@@ -59,6 +63,12 @@ public struct AppPipelineHost: PipelineHost {
         ("dropshare", "Dropshare", ["net.mkswap.Dropshare5", "net.mkswap.Dropshare5-setapp", "net.mkswap.Dropshare-setapp"]),
     ]
 
+    /// Whether `app` is one of `uploadApps`, by its bundle id or its name.
+    static func isUploadApp(_ app: URL) -> Bool {
+        let id = Bundle(url: app)?.bundleIdentifier, name = app.deletingPathExtension().lastPathComponent
+        return uploadApps.contains { entry in id.map(entry.bundleIDs.contains) == true || name.caseInsensitiveCompare(entry.title) == .orderedSame }
+    }
+
     public func perform(_ action: PipelineHostAction, file: URL, options: PipelineRunOptions) async throws -> PipelineHostOutcome {
         switch (action, desktop) {
         case let (.uploadTo(target), _):
@@ -67,7 +77,10 @@ public struct AppPipelineHost: PipelineHost {
             guard AgentPolicy.isUploadable(file) else {
                 return .unavailable(Strings.text("Only images, videos, PDFs and audio files are uploaded."))
             }
-            let link = try await uploader.upload(file, to: target) { _ in }
+            // As the run left it: someone may put the original back meanwhile.
+            let copy = try await UploadCopy.make(of: file, version: options.fileVersion ?? FileVersion(file)).get()
+            defer { copy.remove() }
+            let link = try await uploader.upload(copy.checked(), of: file, to: target) { _ in }
             await copyLink(link)
             return .handled(link.absoluteString)
         case (.copyLinkForSending, _):
@@ -75,11 +88,12 @@ public struct AppPipelineHost: PipelineHost {
         case (_, nil):
             return try await NoopPipelineHost().perform(action, file: file, options: options)
         case let (_, desktop?):
-            return try await perform(action, file: file, on: desktop)
+            return try await perform(action, file: file, version: options.fileVersion ?? FileVersion(file), on: desktop)
         }
     }
 
-    private func perform(_ action: PipelineHostAction, file: URL, on desktop: any PipelineDesktop) async throws -> PipelineHostOutcome {
+    /// `version`: the file as the run left it; an app or the clipboard gets no other.
+    private func perform(_ action: PipelineHostAction, file: URL, version: FileVersion?, on desktop: any PipelineDesktop) async throws -> PipelineHostOutcome {
         switch action {
         case let .copyToClipboard(format, relativeTo):
             guard format == .imageData else {
@@ -90,19 +104,36 @@ public struct AppPipelineHost: PipelineHost {
             guard MediaKind.of(file) == .image, let type = UTType(filenameExtension: file.pathExtension.lowercased()) else {
                 return .unavailable(Strings.text("Only images can be copied as image data."))
             }
-            await desktop.copy(imageData: try Data(contentsOf: file), type: type)
+            let data = try Data(contentsOf: file)
+            try version?.checkStillThere(file)
+            await desktop.copy(imageData: data, type: type)
             return .handled("copied the image")
         case let .open(app):
             // A name, never a path: a pipeline must not reach an app outside where apps live.
             guard !app.contains("/"), let url = await desktop.app(named: app, toOpen: file) else {
                 throw EsclopError.invalidArgument(Strings.format("There is no app called “%@” on this Mac.", app))
             }
+            if let entry = Self.uploadApps.first(where: { _ in Self.isUploadApp(url) }) {
+                return try await perform(.upload(app: entry.name), file: file, version: version, on: desktop)
+            }
+            try version?.checkStillThere(file)
+            if Task.isCancelled { throw EsclopError.cancelled }
             try await desktop.open(file, with: url)
             return .handled(nil)
         case let .shelve(app):
-            return try await handOver(file, to: app, from: Self.shelves, desktop: desktop)
+            return try await handOver(file, version: version, to: app, from: Self.shelves, desktop: desktop)
         case let .upload(app):
-            return try await handOver(file, to: app, from: Self.uploadApps, desktop: desktop)
+            // A copy: the app reads the file when it likes, and by then someone may have put the
+            // original back. It stays for the sweep of temporary files, days later.
+            let copy = try await UploadCopy.make(of: file, version: version, in: UploadCopy.handedOver).get()
+            do {
+                let outcome = try await handOver(copy.file, version: copy.version, to: app, from: Self.uploadApps, desktop: desktop)
+                if outcome != .handled(nil) { copy.remove() }
+                return outcome
+            } catch {
+                copy.remove()
+                throw error
+            }
         case .presentFork:
             await desktop.presentFork(file)
             return .handled(nil)
@@ -113,7 +144,7 @@ public struct AppPipelineHost: PipelineHost {
     }
 
     /// Opens the file with the installed app `name` stands for, as the Share tab does.
-    private func handOver(_ file: URL, to name: String, from apps: [(name: String, title: String, bundleIDs: [String])], desktop: any PipelineDesktop) async throws -> PipelineHostOutcome {
+    private func handOver(_ file: URL, version: FileVersion?, to name: String, from apps: [(name: String, title: String, bundleIDs: [String])], desktop: any PipelineDesktop) async throws -> PipelineHostOutcome {
         guard let entry = apps.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
             return .unavailable(Strings.format("L’Esclop does not know the app “%@”.", name))
         }
@@ -122,6 +153,9 @@ public struct AppPipelineHost: PipelineHost {
         guard let app = found else {
             return .unavailable(Strings.format("%@ is not installed.", entry.title))
         }
+        try version?.checkStillThere(file)
+        // Stopped while the file was copied or the app looked up: it is not handed over.
+        if Task.isCancelled { throw EsclopError.cancelled }
         try await desktop.open(file, with: app)
         return .handled(nil)
     }

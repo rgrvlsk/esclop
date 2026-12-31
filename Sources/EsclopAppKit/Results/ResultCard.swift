@@ -79,6 +79,10 @@ public final class ResultCard: Identifiable {
     public var restoring = false
     /// Undo moved a version edited after optimising to the Trash: the restored card says so.
     public var editInTrash = false
+    /// The original as L'Esclop last knew it: put back by a restore, or left unchanged.
+    @ObservationIgnored var sourceVersion: FileVersion?
+    /// Its job's `staysHere`, for the runs that start from the card.
+    @ObservationIgnored var staysHere: Bool?
     /// The detail's name is being edited: the card's keys stand aside, and come back after.
     public var renaming = false
     /// The "Go to the newest result" hotkey asked for this card to take the keys; the card
@@ -100,6 +104,7 @@ public final class ResultCard: Identifiable {
     /// The target the last upload went to, for "Upload again".
     var uploadTarget: String?
     var uploadTask: Task<Void, Never>?
+    @ObservationIgnored var uploadTurn: UUID?
     /// Runs the job again after an error.
     var retry: (() -> Void)?
     /// A notice's one action and what it runs: a watched folder's "Optimise Them Anyway", a

@@ -133,7 +133,7 @@ pub fn jpeg_with_metadata(jpeg: &[u8], orientation: u16) -> Vec<u8> {
     extra.push((meta::APP1, xmp));
     extra.extend(meta::icc_app2(&fake_icc()).into_iter().map(|d| (meta::APP2, d)));
     extra.push((meta::COM, b"synthetic comment".to_vec()));
-    meta::jpeg_rebuild(&parts, &extra, |_| true)
+    meta::jpeg_rebuild(&parts, &extra, |_| true).unwrap()
 }
 
 /// Adds tEXt, eXIf and iCCP chunks to a PNG.

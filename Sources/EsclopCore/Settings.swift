@@ -306,6 +306,10 @@ public struct Setting<Value: SettingValue>: Sendable {
         if case let .array(allowed)? = schemaExtras["enum"], !allowed.contains(value.json) {
             throw EsclopError.invalidArgument("\(key) must be one of \(JSONValue.array(allowed)), got \(value.json)")
         }
+        // The same for each item of a list.
+        if case let .array(allowed)? = schemaExtras["items"]?.objectValue?["enum"], let items = value.json.arrayValue, let other = items.first(where: { !allowed.contains($0) }) {
+            throw EsclopError.invalidArgument("\(key) must hold only \(allowed.compactMap(\.stringValue).joined(separator: ", ")), got \(other)")
+        }
     }
 
     public var erased: AnySetting { AnySetting(self) }
@@ -378,6 +382,12 @@ public struct AnySetting: Sendable, Identifiable {
     public func isSet(in store: SettingsStore = .shared) -> Bool { isSetter(store) }
     /// Throws when `json` is not a valid value for this setting; writes nothing.
     public func validate(_ json: JSONValue) throws { try validator(json) }
+
+    /// A list without the items its schema does not name.
+    func withoutUnknownItems(_ json: JSONValue) -> JSONValue {
+        guard case let .array(allowed)? = schema.objectValue?["items"]?.objectValue?["enum"], case let .array(items) = json else { return json }
+        return .array(items.filter { $0.stringValue == nil || allowed.contains($0) })
+    }
 }
 
 // MARK: - Registry

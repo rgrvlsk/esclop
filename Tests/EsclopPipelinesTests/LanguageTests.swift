@@ -193,6 +193,10 @@ func clopSampleParses(_ text: String) throws {
     #expect(ByteSize.parse("100kb") == 100_000)
     #expect(ByteSize.parse("2048") == 2048)
     #expect(ByteSize.parse("big") == nil)
+    // More than an `Int` holds: refused, not a crash.
+    #expect(ByteSize.parse("1e20GB") == nil)
+    #expect(ByteSize.format(.max) == String(Int.max))
+    for text in ["1e308d", "1e300s", "1e300"] { #expect(Durations.parse(text) == nil) }
     #expect(ByteSize.format(1_048_576) == "1MiB")
     #expect(ByteSize.format(1_500_000) == "1.5MB")
     #expect(ByteSize.format(1234) == "1234")
@@ -228,6 +232,8 @@ func firstError(_ text: String) -> PipelineDiagnostic? {
     let e = try #require(firstError("downscale(factor: 2)"))
     #expect(e.column == 19)
     #expect(e.message.contains("only scales down"))
+    // `Double` reads these; nobody means them, and JSON cannot carry them to the app.
+    for text in ["nan", "inf", "1e999"] { #expect(firstError("downscale(factor: \(text))") != nil) }
     let pct = try #require(firstError("downscale(factor: 50%)"))
     #expect(pct.replacement == "0.5")
 }

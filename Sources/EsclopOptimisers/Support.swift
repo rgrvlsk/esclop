@@ -189,10 +189,12 @@ enum ResultWriter {
     }
 
     /// Moves `produced` where the request says and returns the result. Backs up the original
-    /// before anything overwrites it, marks the output, copies the original's dates.
+    /// before anything overwrites it, marks the output, copies the original's dates. `read` is the
+    /// version of the source the result was made from: any other version is never replaced.
+    /// `published` is for tests: it runs once the result is in place.
     static func place(
         _ produced: Produced, source: URL, kind: MediaKind, request: OptimisationRequest,
-        started: Date, env: EngineEnvironment
+        started: Date, read: FileVersion? = nil, env: EngineEnvironment, published: () throws -> Void = {}
     ) throws -> OptimisationResult {
         let fm = FileManager.default
         let bytesBefore = fileSize(source)
@@ -223,23 +225,30 @@ enum ResultWriter {
         if case .path = location { try OutputLocation.checkExtension(of: destination, matches: ext) }
         try request.protectedOriginals?.checkWrite(to: destination)
         let sourcePath = source.standardizedFileURL.path
-        let replacesSource = destination.standardizedFileURL.path == sourcePath
+        let replacesSource = isSameName(destination, source)
         // A template can resolve to the source itself; that is an in-place write too.
         let inPlace = location == .inPlace || replacesSource
         if inPlace, !replacesSource { try request.protectedOriginals?.checkWrite(to: source) }
         if inPlace, request.origin == .mcp, !env.value(EsclopSettings.allowOverwriteOriginals) {
-            throw EsclopError.notPermitted(Self.agentOverwriteMessage)
+            throw EsclopError.notPermitted(EsclopError.agentOverwriteMessage)
         }
 
+        // Seen before its backup. The source, in any spelling, counts as it was read; a pipeline's
+        // input counts as the run knows it, whichever file this step works on.
+        let isSource = replacesSource || FileIdentity(destination).map { $0 == FileIdentity(source) } == true
+        let there = Occupant(destination, known: isSource ? read : request.pipelineInput?.known(at: destination))
+        try Self.checkMayReplace(there, for: request, env: env)
         var backup: BackupEntry?
         if inPlace {
             backup = try env.backups.backUp(source, requestID: request.id)
         }
         var overwritten: BackupEntry?
-        if !replacesSource, fm.fileExists(atPath: destination.path) {
+        // A pipeline's input written over from a copy: its backup is the run's to return.
+        let overInput = request.pipelineInput.map { isSameName($0.url, destination) } == true
+        if !replacesSource, there.version != nil {
             // A file a template names is about to be overwritten: it is kept too. No backup, no
             // overwrite. (In place, a sibling with the new extension is never replaced.)
-            overwritten = try env.backups.backUp(destination, requestID: request.id)
+            overwritten = try env.backups.backUp(request.pipelineInput?.original(at: destination) ?? destination, requestID: request.id)
         }
 
         if env.value(EsclopSettings.preserveDates) {
@@ -248,7 +257,8 @@ enum ResultWriter {
 
         // Stage next to the destination so the final swap stays on one volume.
         let folder = destination.deletingLastPathComponent()
-        let staging = folder.appendingPathComponent(".\(destination.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        let staging = StagedFiles.name(beside: destination)
+        let placed: FileVersion?
         do {
             try Paths.ensure(folder)
             StagedFiles.removeLeftovers(in: folder)
@@ -256,11 +266,10 @@ enum ResultWriter {
             if inPlace, kind == .image {
                 try copyFinderDetails(from: source, to: staging)
             }
-            if fm.fileExists(atPath: destination.path) {
-                _ = try fm.replaceItemAt(destination, withItemAt: staging)
-            } else {
-                try fm.moveItem(at: staging, to: destination)
-            }
+            // The last thing before the swap. The source is still the version read, so the backup
+            // made above holds that version too.
+            if inPlace || request.sourceVersion != nil { try read?.checkStillThere(source) }
+            placed = try there.replace(with: staging)
         } catch {
             try? fm.removeItem(at: staging)
             // Nothing was replaced: a backup of it would list a file never changed in Originals.
@@ -268,25 +277,39 @@ enum ResultWriter {
             throw error
         }
 
+        try published()
+
         // In place with a new extension: the converted file replaces the original.
         if location == .inPlace, !replacesSource, fm.fileExists(atPath: sourcePath) {
-            try fm.removeItem(at: source)
+            do {
+                if let read { try Occupant.remove(read, at: source) } else { try fm.removeItem(at: source) }
+            } catch {
+                // Only the file put there above: someone may have saved their own under that name.
+                Occupant.withdraw(placed, at: destination)
+                if let backup { try? env.backups.delete(backup) }
+                throw error
+            }
         }
 
-        try? OptimisedMark.set(destination, note: markNote())
+        request.pipelineInput?.wrote(placed, at: destination)
+        // A newer version that took its place is not optimised: without the mark it still can be.
+        if placed == FileVersion(destination) { try? OptimisedMark.set(destination, note: markNote()) }
         if let entry = backup {
-            backup = try? env.backups.setOutput(destination, for: entry)
+            // The backup is there whether or not its manifest could be written again.
+            backup = (try? env.backups.setOutput(destination, for: entry, placed: placed)) ?? entry
             BackupPruner.pruneIfDue(env)
         }
 
         let finished = Date()
         Log.engine.info("\(source.lastPathComponent, privacy: .private): \(bytesBefore) -> \(bytesAfter) bytes in \(String(format: "%.2f", finished.timeIntervalSince(started))) s")
-        return OptimisationResult(
-            source: source, output: destination, backup: backup?.backup,
+        var result = OptimisationResult(
+            source: source, output: destination, backup: (backup ?? (overInput ? overwritten : nil))?.backup,
             kind: MediaKind.of(destination) ?? kind, bytesBefore: bytesBefore, bytesAfter: bytesAfter,
             width: produced.width, height: produced.height, duration: produced.duration,
             startedAt: started, finishedAt: finished, steps: produced.steps, requestID: request.id
         )
+        result.placed = placed
+        return result
     }
 
     /// The request's location, except for a result in another format (`ext` differs from the
@@ -303,8 +326,14 @@ enum ResultWriter {
         return converted
     }
 
-    static let agentOverwriteMessage =
-        "agents may not overwrite originals. Choose another output location, or allow it in Settings → Agents (esclop://settings/agents/allowOverwriteOriginals)"
+    /// Agents (MCP) replace a file only when the person allowed it, except those the same pipeline
+    /// run works on or made: a step can name any place, whatever the request's own location is.
+    static func checkMayReplace(_ there: Occupant, for request: OptimisationRequest, env: EngineEnvironment) throws {
+        guard request.origin == .mcp, there.version != nil, !env.value(EsclopSettings.allowOverwriteOriginals),
+              request.pipelineInput?.known(at: there.url) == nil
+        else { return }
+        throw EsclopError.notPermitted(EsclopError.agentOverwriteMessage)
+    }
 
     static func markNote() -> String {
         let date = ISO8601DateFormatter().string(from: Date())

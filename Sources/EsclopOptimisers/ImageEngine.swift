@@ -56,7 +56,7 @@ struct ImageEngine: Sendable {
     ) async throws -> Produced {
         let target = targetFormat(for: sourceFormat, source: source, info: info, plan: plan)
         if target == .pdf {
-            let geometry = try geometry(for: source, info: info, plan: plan)
+            let geometry = try await geometry(for: source, info: info, plan: plan)
             guard geometry.changed else { return try imageToPDF(source, info: info, work: work) }
             // The page shows the picture as asked, never what a crop took out.
             guard !info.isAnimated else { throw Self.keepsOnlyOneFrame }
@@ -74,7 +74,7 @@ struct ImageEngine: Sendable {
         }
         let factor = plan.factor(for: .image, format: target, env: env)
         let curves = Curves(factor)
-        let geometry = try geometry(for: source, info: info, plan: plan)
+        let geometry = try await geometry(for: source, info: info, plan: plan)
         try Self.checkKeepsFrames(info, from: sourceFormat, to: target, geometryChanged: geometry.changed)
         let formatChanged = target != sourceFormat
         var steps: [String] = []
@@ -188,7 +188,7 @@ struct ImageEngine: Sendable {
         MediaKind.of(source) == .image ? .unreadable(kind: .image) : .unsupportedFile(source.lastPathComponent)
     }
 
-    func geometry(for source: URL, info: ImageInfo, plan: Plan) throws -> Geometry {
+    func geometry(for source: URL, info: ImageInfo, plan: Plan) async throws -> Geometry {
         var crop: CGRect?
         var width = info.width
         var height = info.height
@@ -198,8 +198,9 @@ struct ImageEngine: Sendable {
             var available = (width: width, height: height)
             if size.cropsAspect(fromWidth: width, height: height) {
                 let aspect = Double(target.width) / Double(target.height)
+                let focus = size.smart ? await ImageIOCodec.salientCenter(source) : nil
                 let rect = size.region(inWidth: width, height: height)
-                    ?? ImageIOCodec.cropRect(for: source, width: width, height: height, aspect: aspect, smart: size.smart)
+                    ?? ImageIOCodec.cropRect(width: width, height: height, aspect: aspect, focus: focus)
                 crop = rect
                 available = (Int(rect.width), Int(rect.height))
             }
@@ -240,45 +241,64 @@ struct ImageEngine: Sendable {
         var inputFormat = sourceFormat
         let report: @Sendable (Double) -> Void = { progress($0) }
 
-        if !Self.engineReadable.contains(sourceFormat) || info.orientation != 1 && geometry.changed && !info.isAnimated {
+        let turned = info.orientation != 1 && geometry.changed && !info.isAnimated
+        var decodes = !Self.engineReadable.contains(sourceFormat)
+        if !decodes, turned { decodes = await !engineTurnsUpright(source, info: info, sourceFormat: sourceFormat, strip: strip) }
+        if decodes {
             // The engine reads PNG, JPEG, WebP and GIF; ImageIO decodes everything else (and
-            // applies the orientation so crop rectangles mean the same thing on both sides).
+            // applies the orientation where the engine might not, so crop rectangles mean the
+            // same thing on both sides).
             let decoded = work.file("decoded.png")
             try ImageIOCodec.decodeToPNG(source, to: decoded, strip: strip, dpi: info.dpi)
             input = decoded
             inputFormat = .png
         }
-        // Lossless intermediates: the final encode is the only lossy step. Animations go
-        // through WebP, which keeps their frames.
+        // Lossless intermediates: the final encode is the only lossy step. Animations go through
+        // WebP, which keeps their frames; at its quickest method, because the file is only read once.
         let between: (format: OutputFormat, params: [String: JSONValue]) = info.isAnimated
-            ? (.webp, ["format": "webp", "lossless": true])
+            ? (.webp, ["format": "webp", "lossless": true, "method": 0])
             : (.png, ["format": "png", "lossy": false])
+        var edits: [(op: String, params: [String: JSONValue], steps: [String])] = []
         if let crop = geometry.crop {
-            let cropped = work.file(stem: "cropped", ext: between.format.fileExtension)
-            try await engine.call("crop", input: input, output: cropped, params: between.params.merging([
+            edits.append(("crop", [
                 "x": .int(Int(crop.minX)), "y": .int(Int(crop.minY)),
                 "width": .int(Int(crop.width)), "height": .int(Int(crop.height)),
-            ]) { $1 })
-            input = cropped
-            inputFormat = between.format
-            steps.append("Cropped to \(Int(crop.width))x\(Int(crop.height))")
+            ], ["Cropped to \(Int(crop.width))x\(Int(crop.height))"]))
         }
         let current = geometry.crop.map { (Int($0.width), Int($0.height)) } ?? (info.width, info.height)
         if current.0 != geometry.width || current.1 != geometry.height {
-            let resized = work.file(stem: "resized", ext: between.format.fileExtension)
-            try await engine.call("resize", input: input, output: resized, params: between.params.merging([
-                "width": .int(geometry.width), "height": .int(geometry.height),
-            ]) { $1 })
-            input = resized
-            inputFormat = between.format
-            steps.append("Resized to \(geometry.width)x\(geometry.height)")
+            let step = "Resized to \(geometry.width)x\(geometry.height)"
+            if let crop = geometry.crop, let both = Self.cropToSize(crop, of: info, width: geometry.width, height: geometry.height) {
+                edits = [("crop", both, edits[0].steps + [step])]
+            } else {
+                edits.append(("resize", ["width": .int(geometry.width), "height": .int(geometry.height)], [step]))
+            }
         }
-
+        // The last edit writes the result itself, with the settings `encode` uses. Not for PNG,
+        // whose optimiser also tries a lossless file and keeps the smaller; nor when an
+        // alternative format is encoded from the same lossless input.
+        let final = target == .png || alternative != nil
+            ? nil : Self.encodeParams(target, curves: curves, strip: strip).merging(["format": .string(target.rawValue)]) { $1 }
         let output = work.file(stem: "optimised", ext: target.fileExtension)
         var reply: EngineReply?
+        for (index, edit) in edits.enumerated() {
+            if let final, index == edits.count - 1 {
+                reply = try await engine.call(edit.op, input: input, output: output, params: final.merging(edit.params) { $1 }, progress: report)
+                input = output
+            } else {
+                let edited = work.file(stem: edit.op, ext: between.format.fileExtension)
+                try await engine.call(edit.op, input: input, output: edited, params: between.params.merging(edit.params) { $1 })
+                input = edited
+                inputFormat = between.format
+            }
+            steps += edit.steps
+        }
+
         var primaryIsSource = false
         do {
-            reply = try await encode(input, inputFormat: inputFormat, to: output, target: target, curves: curves, strip: strip, work: work, report: report)
+            if reply == nil {
+                reply = try await encode(input, inputFormat: inputFormat, to: output, target: target, curves: curves, strip: strip, work: work, report: report)
+            }
             steps.append(reply?.raw["lossy"] == .bool(false) ? "Optimised without loss" : encodeStep(target, curves: curves))
         } catch EsclopError.alreadySmaller where input != source && inputFormat == target {
             // The optimiser could not beat the resized intermediate; that file is the answer.
@@ -322,6 +342,50 @@ struct ImageEngine: Sendable {
         return produced
     }
 
+    /// Whether the engine can turn `source` upright itself with the result ImageIO gives. It reads
+    /// the orientation from EXIF only, where ImageIO also takes it from XMP; it turns CMYK into
+    /// RGB without the profile and gives grey none. Kept EXIF would go across whole, with its
+    /// thumbnail of the uncropped picture. Those photos are decoded by ImageIO.
+    private func engineTurnsUpright(_ source: URL, info: ImageInfo, sourceFormat: OutputFormat, strip: Bool) async -> Bool {
+        guard strip, sourceFormat == .jpeg, let probe = try? await env.images.call("probe", input: source).raw["probe"]?.objectValue else { return false }
+        return probe["orientation"]?.intValue == info.orientation && probe["color_space"]?.stringValue == "rgb"
+    }
+
+    /// The engine's "crop to size" for `crop` followed by a resize, when it means exactly that:
+    /// it takes the largest rectangle of the crop's shape, so one that spans the picture from
+    /// side to side or from top to bottom, and it scales to the size as given, which the resize
+    /// must reach too. nil when it takes two calls.
+    static func cropToSize(_ crop: CGRect, of info: ImageInfo, width: Int, height: Int) -> [String: JSONValue]? {
+        let aspect = crop.width / crop.height
+        let scale = min(Double(width) / crop.width, Double(height) / crop.height)
+        guard crop.height == Double(info.height) || crop.width == Double(info.width), (0.001 ... 1000).contains(aspect), scale <= 1,
+              Int((crop.width * scale).rounded()) == width, Int((crop.height * scale).rounded()) == height
+        else { return nil }
+        // Centred on the crop itself, the engine lands on the same rectangle.
+        return [
+            "aspect": .double(aspect), "width": .int(width), "height": .int(height),
+            "smart": .object([
+                "x": .int(Int(crop.minX)), "y": .int(Int(crop.minY)),
+                "width": .int(Int(crop.width)), "height": .int(Int(crop.height)),
+            ]),
+        ]
+    }
+
+    /// The encoder settings of every target but PNG, for its own op and for a crop or resize
+    /// that writes it.
+    private static func encodeParams(_ target: OutputFormat, curves: Curves, strip: Bool) -> [String: JSONValue] {
+        var params: [String: JSONValue] = ["strip": .bool(strip), "quality": .int(curves.conversionQuality)]
+        switch target {
+        case .jpeg:
+            params["quality"] = .int(curves.jpegQuality)
+            params["progressive"] = true
+        case .webp: params["lossless"] = false
+        case .avif: params["speed"] = .int(curves.factor >= 60 ? 4 : 6)
+        default: break
+        }
+        return params
+    }
+
     /// One encode or optimise call for `target`.
     @discardableResult
     private func encode(
@@ -330,6 +394,7 @@ struct ImageEngine: Sendable {
     ) async throws -> EngineReply {
         let engine = env.images
         let stripValue = JSONValue.bool(strip)
+        let encoding = Self.encodeParams(target, curves: curves, strip: strip)
         switch target {
         case .png:
             var input = input
@@ -344,27 +409,16 @@ struct ImageEngine: Sendable {
             ]
             if let colors = curves.pngColors { params["colors"] = .int(colors) }
             return try await engine.call("png.optimise", input: input, output: output, params: params, progress: report)
-        case .jpeg:
-            if inputFormat == .jpeg {
-                return try await engine.call("jpeg.optimise", input: input, output: output, params: [
-                    "quality": .int(curves.jpegQuality), "progressive": true, "strip": stripValue,
-                ], progress: report)
-            }
-            return try await engine.call("convert", input: input, output: output, params: [
-                "format": "jpeg", "quality": .int(curves.jpegQuality), "progressive": true, "strip": stripValue,
-            ], progress: report)
+        case .jpeg where inputFormat == .jpeg:
+            return try await engine.call("jpeg.optimise", input: input, output: output, params: encoding, progress: report)
         case .webp:
-            return try await engine.call("webp.encode", input: input, output: output, params: [
-                "quality": .int(curves.conversionQuality), "lossless": false, "strip": stripValue,
-            ], progress: report)
+            return try await engine.call("webp.encode", input: input, output: output, params: encoding, progress: report)
         case .avif:
-            return try await engine.call("avif.encode", input: input, output: output, params: [
-                "quality": .int(curves.conversionQuality), "speed": .int(curves.factor >= 60 ? 4 : 6), "strip": stripValue,
-            ], progress: report)
+            return try await engine.call("avif.encode", input: input, output: output, params: encoding, progress: report)
         default:
-            return try await engine.call("convert", input: input, output: output, params: [
-                "format": .string(target.rawValue), "quality": .int(curves.conversionQuality), "strip": stripValue,
-            ], progress: report)
+            return try await engine.call(
+                "convert", input: input, output: output, params: encoding.merging(["format": .string(target.rawValue)]) { $1 }, progress: report
+            )
         }
     }
 
@@ -395,12 +449,18 @@ struct ImageEngine: Sendable {
             args += ["--resize", "\(geometry.width)x\(geometry.height)", "--resize-colors=256"]
             steps.append("Resized to \(geometry.width)x\(geometry.height)")
         }
-        if strip {
+        if strip || geometry.crop != nil {
+            // gifsicle keeps a comment, a name or an extension (XMP, or any program's own) whole or
+            // not at all, and each can hold the uncropped picture. The loop count is not one of them.
             args += ["--no-comments", "--no-names", "--no-extensions"]
-        } else if geometry.crop != nil, ImageIOCodec.gifXMPHoldsPicture(source) {
-            // gifsicle keeps the XMP whole or not at all; this one shows the uncropped picture.
-            args.append("--no-extensions")
-            steps.append("Removed the XMP metadata: it holds a preview of the uncropped picture")
+        }
+        if !strip, geometry.crop != nil {
+            if let data = try? Data(contentsOf: source), ImageIOCodec.hasGIFComment(data) {
+                steps.append("Removed the comments: they can hold a preview of the uncropped picture")
+            }
+            if ImageIOCodec.gifHasXMP(source) {
+                steps.append("Removed the XMP metadata: it can hold a preview of the uncropped picture")
+            }
         }
         args += ["--output", output.path]
         if let everyNth = curves.gifFrameDropEveryNth, info.isAnimated,
@@ -452,7 +512,7 @@ struct ImageEngine: Sendable {
             try ImageIOCodec.reencode(source, to: output, type: type, quality: quality ?? 0.8, strip: strip, keepGainMap: false)
         } else {
             let image = try ImageIOCodec.render(ImageIOCodec.uprightImage(source), crop: geometry.crop, width: geometry.width, height: geometry.height)
-            try ImageIOCodec.write(image, to: output, type: type, quality: quality, metadataFrom: source, strip: strip, dpi: info.dpi)
+            try ImageIOCodec.write(image, to: output, type: type, quality: quality, metadataFrom: source, strip: strip, dpi: info.dpi, cropped: geometry.crop != nil)
             if geometry.changed { steps.append("Resized to \(geometry.width)x\(geometry.height)") }
         }
         steps.append(quality.map { "Encoded \(target.rawValue.uppercased()) at quality \(Int($0 * 100))" } ?? "Encoded \(target.rawValue.uppercased())")
@@ -593,6 +653,11 @@ struct ImageEngine: Sendable {
                 "target_bytes": .int(target), "min_quality": 10, "allow_resize": true,
                 "format": .string(format.rawValue), "strip": .bool(plan.strip),
             ], progress: { progress($0) })
+            // The engine writes the smallest file it reached when none fits, and says so.
+            let size = fileSize(output)
+            guard reply.raw["fitted"] != .bool(false), size <= target else {
+                throw EsclopError.cannotFit(underBytes: target, smallest: size)
+            }
             let chosen = [reply.raw["quality"].map { "quality \($0)" }, reply.raw["scale"].map { "scale \($0)" }].compactMap { $0 }
             return Produced(
                 url: output, width: reply.width, height: reply.height, duration: nil,
@@ -616,6 +681,34 @@ struct ImageEngine: Sendable {
     }
 
     // MARK: Metadata
+
+    /// What a picture has beside what shows its picture.
+    enum PrivateData: String {
+        case none
+        /// Texts of any name, data of unknown kinds, unknown tags.
+        case removable
+        /// Also a Motion Photo's video or more pictures, which a strip takes with it.
+        case attached
+        /// Its structure cannot be followed, so nobody knows.
+        case unreadable
+    }
+
+    /// What the engine's strip removes, also what ImageIO does not show. The engine finds it with
+    /// the rules it strips by, so a file it stripped has none.
+    func privateData(_ source: URL) async throws -> PrivateData {
+        let format = ImageInfo.probe(source)?.format
+        if format == .heic || format == .avif, let data = try? Data(contentsOf: source), HEIFMetadata.hasVideo(data) { return .attached }
+        guard let format, [.jpeg, .png, .webp].contains(format),
+              await env.images.capabilitiesIfAvailable() != nil
+        else { return .none }
+        do {
+            let found = try await env.images.call("probe", input: source).raw["probe"]?.objectValue?["private_data"]?.stringValue
+            return found.map { PrivateData(rawValue: $0) ?? .unreadable } ?? .none
+        } catch {
+            try Task.checkCancellation()
+            return .unreadable
+        }
+    }
 
     func stripMetadata(_ source: URL, work: WorkFolder) async throws -> Produced {
         guard let info = ImageInfo.probe(source), let format = info.format else {
@@ -693,12 +786,12 @@ extension ImageIOCodec {
     }
 
     /// Copies EXIF, GPS, IPTC and XMP from `source` onto `target` without re-encoding, with the
-    /// orientation reset (the pixels are upright). When `cropped`, without what can show the
-    /// uncropped picture. Best effort: failures leave `target` as is.
+    /// orientation reset (the pixels are upright). When `cropped`, only what `CropMetadata` lets
+    /// a cropped picture keep. Best effort: failures leave `target` as is.
     static func copyMetadata(from source: URL, to target: URL, cropped: Bool = false) {
         guard let original = CGImageSourceCreateWithURL(source as CFURL, nil),
               let metadata = CGImageSourceCopyMetadataAtIndex(original, 0, nil),
-              let mutable = cropped ? withoutPreviews(metadata) : CGImageMetadataCreateMutableCopy(metadata),
+              let mutable = cropped ? CropMetadata.filtered(metadata) : CGImageMetadataCreateMutableCopy(metadata),
               let input = CGImageSourceCreateWithURL(target as CFURL, nil),
               let typeID = CGImageSourceGetType(input)
         else { return }
@@ -713,55 +806,9 @@ extension ImageIOCodec {
         _ = try? FileManager.default.replaceItemAt(target, withItemAt: staging)
     }
 
-    /// The tags of `metadata` that hold no picture (`xmp:Thumbnails`, Google's `GImage` and
-    /// `GDepth`, or any other). A copy would also take along the maker note, which no tag shows and
-    /// where most makers keep a preview, so this starts empty and takes the tags one by one.
-    static func withoutPreviews(_ metadata: CGImageMetadata) -> CGMutableImageMetadata {
-        func holdsPicture(_ tag: CGImageMetadataTag) -> Bool {
-            switch CGImageMetadataTagCopyValue(tag) {
-            case let text as String: Self.holdsPicture(text.utf8)
-            case let list as [CGImageMetadataTag]: list.contains(where: holdsPicture)
-            case let fields as [String: CGImageMetadataTag]: fields.values.contains(where: holdsPicture)
-            default: false
-            }
-        }
-        let kept = CGImageMetadataCreateMutable()
-        for tag in CGImageMetadataCopyTags(metadata) as? [CGImageMetadataTag] ?? [] where !holdsPicture(tag) {
-            guard let space = CGImageMetadataTagCopyNamespace(tag), let prefix = CGImageMetadataTagCopyPrefix(tag),
-                  let name = CGImageMetadataTagCopyName(tag)
-            else { continue }
-            CGImageMetadataRegisterNamespaceForPrefix(kept, space, prefix, nil)
-            CGImageMetadataSetTagWithPath(kept, nil, "\(prefix):\(name)" as CFString, tag)
-        }
-        return kept
-    }
-
-    /// Whether `text` holds a picture as base64: 512 characters or more in words of at least 40,
-    /// longer than any language's (the engine's `xmp_without_previews` has the same measures).
-    static func holdsPicture(_ text: some Sequence<UInt8>) -> Bool {
-        var word = 0, total = 0
-        for byte in text {
-            switch byte {
-            case 0x30 ... 0x39, 0x41 ... 0x5A, 0x61 ... 0x7A, 0x2B, 0x2D, 0x2F, 0x3D, 0x5F: word += 1
-            default: word = 0
-            }
-            if word >= 40 { total += word == 40 ? 40 : 1 }
-            if total >= 512 { return true }
-        }
-        return false
-    }
-
-    /// Whether the XMP in a GIF's application extension holds a picture. The packet is plain
-    /// bytes up to a trailer that counts down from 255.
-    static func gifXMPHoldsPicture(_ url: URL) -> Bool {
-        guard let data = try? Data(contentsOf: url) else { return false }
-        var from = data.startIndex
-        while let header = data.range(of: Data("XMP DataXMP".utf8), in: from ..< data.endIndex) {
-            let end = data.range(of: Data([1, 0xFF, 0xFE, 0xFD]), in: header.upperBound ..< data.endIndex)?.lowerBound ?? data.endIndex
-            if holdsPicture(data[header.upperBound ..< end]) { return true }
-            from = end
-        }
-        return false
+    /// Whether a GIF has an XMP application extension.
+    static func gifHasXMP(_ url: URL) -> Bool {
+        (try? Data(contentsOf: url, options: .mappedIfSafe))?.range(of: Data("XMP DataXMP".utf8)) != nil
     }
 
     /// Copies the IPTC record (keywords, captions, credits) of a JPEG's Photoshop APP13 segments,
@@ -808,9 +855,10 @@ extension ImageIOCodec {
         try? output.write(to: target, options: .atomic)
     }
 
-    /// An IPTC record's application datasets (title, keywords, credit) without the preview
-    /// (2:200 to 2:202), and without the records that carry the picture itself (7 to 9). What
-    /// follows a dataset it cannot read is left out.
+    /// The envelope and the texts of an IPTC record (title, keywords, credit): records 1 and 2 up
+    /// to 2:135, but not 2:125, a caption drawn as pixels. The preview (2:200 to 2:202), the
+    /// picture itself (records 7 to 9), datasets of no known meaning and any text that holds a
+    /// picture go. What follows a dataset it cannot read is left out.
     static func iptcWithoutPreview(_ record: [UInt8]) -> [UInt8] {
         var kept: [UInt8] = []
         var at = 0
@@ -819,8 +867,12 @@ extension ImageIOCodec {
         while at + 5 <= record.count, record[at] == 0x1C, record[at + 3] & 0x80 == 0 {
             let end = at + 5 + (Int(record[at + 3]) << 8 | Int(record[at + 4]))
             guard end <= record.count else { break }
-            let preview = record[at + 1] == 2 && (200 ... 202).contains(record[at + 2])
-            if !preview, !(7 ... 9).contains(record[at + 1]) { kept += record[at ..< end] }
+            let value = record[at + 5 ..< end]
+            if (1 ... 2).contains(record[at + 1]), record[at + 2] <= 135, record[at + 2] != 125,
+               !CropMetadata.holdsPictureBytes(Data(value)),
+               // The short ones are numbers and codes; a longer one with control characters is no text.
+               value.count <= 16 || !value.contains(where: { (1 ... 8).contains($0) || (14 ... 26).contains($0) || (28 ... 31).contains($0) })
+            { kept += record[at ..< end] }
             at = end
         }
         return kept

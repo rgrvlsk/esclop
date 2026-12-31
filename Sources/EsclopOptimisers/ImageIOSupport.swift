@@ -194,7 +194,7 @@ enum ImageIOCodec {
     /// Writes `image` as `type` at `dpi` when given. `metadataFrom` copies EXIF/GPS/IPTC from
     /// another file unless `strip`; the orientation is reset because the pixels are already upright.
     static func write(
-        _ image: CGImage, to url: URL, type: UTType, quality: Double?, metadataFrom: URL? = nil, strip: Bool, dpi: Double? = nil
+        _ image: CGImage, to url: URL, type: UTType, quality: Double?, metadataFrom: URL? = nil, strip: Bool, dpi: Double? = nil, cropped: Bool = false
     ) throws {
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
             throw EsclopError.unsupportedFile("This Mac cannot write \(type.preferredFilenameExtension ?? type.identifier)")
@@ -206,6 +206,7 @@ enum ImageIOCodec {
             for key in [kCGImagePropertyExifDictionary, kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary, kCGImagePropertyTIFFDictionary] {
                 if let value = original[key] { properties[key] = value }
             }
+            if cropped { properties = CropMetadata.filtered(properties) }
         }
         // The density describes the picture, not the person: it stays when stripping.
         if let dpi {
@@ -215,6 +216,10 @@ enum ImageIOCodec {
         properties[kCGImagePropertyOrientation] = 1
         if var tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
             tiff[kCGImagePropertyTIFFOrientation] = 1
+            // A HEIC's tiles are the size of the picture: a small crop of it as TIFF would be
+            // padded to one, and as large as the whole.
+            tiff[kCGImagePropertyTIFFTileWidth] = nil
+            tiff[kCGImagePropertyTIFFTileLength] = nil
             properties[kCGImagePropertyTIFFDictionary] = tiff
         }
         if let quality { properties[kCGImageDestinationLossyCompressionQuality] = quality }
@@ -303,9 +308,10 @@ enum ImageIOCodec {
             if data.range(of: Data([0x21, 0xFF, 0x0B]) + Data("XMP DataXMP".utf8)) != nil { note("XMP") }
             if hasGIFComment(data) { note("comment") }
         }
+        if heifTypes.contains(where: { $0.identifier == type }), let data = try? Data(contentsOf: url), HEIFMetadata.hasVideo(data) { note("video") }
         if type == UTType.jpeg.identifier, let data = try? Data(contentsOf: url), hasJPEGComment(data) { note("comment") }
         func check(_ dictionary: [CFString: Any], _ group: String, technical: Set<String>) {
-            for key in (dictionary.keys.map { $0 as String }).sorted() where !technical.contains(key) {
+            for key in (dictionary.keys.map { $0 as String }).sorted() where !technical.contains(key) && !isStandardScene(key, dictionary[key as CFString]) {
                 note(personalTagNames[key] ?? "\(group) \(key)")
             }
         }
@@ -321,17 +327,25 @@ enum ImageIOCodec {
             // `iio` flags say which blocks it read.
             let tags = CGImageSourceCopyMetadataAtIndex(source, index, nil).flatMap { CGImageMetadataCopyTags($0) as? [CGImageMetadataTag] } ?? []
             for tag in tags {
-                let prefix = CGImageMetadataTagCopyPrefix(tag) as String? ?? ""
+                // By namespace: a file can give any prefix to its own.
+                let space = CGImageMetadataTagCopyNamespace(tag) as String? ?? ""
                 let name = CGImageMetadataTagCopyName(tag) as String? ?? ""
-                if prefix != "iio", technicalTags[prefix]?.contains(name) != true { note("XMP") }
+                if space != imageIOSpace, technicalSpaces[space]?.contains(name) != true,
+                   space != kCGImageMetadataNamespaceExif as String || !isStandardScene(name, CGImageMetadataTagCopyValue(tag))
+                { note("XMP") }
             }
         }
         return found
     }
 
+    /// ImageIO says of every HDR picture it writes that its scene is a standard one.
+    private static func isStandardScene(_ name: String, _ value: Any?) -> Bool {
+        name == kCGImagePropertyExifSceneCaptureType as String && ((value as? Int) == 0 || (value as? String) == "0")
+    }
+
     /// Whether a JPEG has a COM segment before its first scan, walking the segments by their
-    /// lengths (the bytes 0xFF 0xFE can sit inside another segment). ponytail: a progressive
-    /// JPEG's comment between scans, or one after the end, is not seen; walk the scans if one turns up.
+    /// lengths (the bytes 0xFF 0xFE can sit inside another segment). One between a progressive JPEG's
+    /// scans, or after the end, is the engine's to see (`ImageEngine.privateData`).
     static func hasJPEGComment(_ data: Data) -> Bool {
         let bytes = [UInt8](data)
         guard bytes.starts(with: [0xFF, 0xD8]) else { return false }
@@ -392,6 +406,12 @@ enum ImageIOCodec {
             kCGImagePropertyExifGamma, kCGImagePropertyExifCompressedBitsPerPixel,
         ].map { $0 as String } + ["FlashpixVersion"]), // XMP's spelling
     ]
+
+    /// The same by XMP namespace, and the one of ImageIO's own flags.
+    static let technicalSpaces = [
+        kCGImageMetadataNamespaceTIFF as String: technicalTags["tiff"]!, kCGImageMetadataNamespaceExif as String: technicalTags["exif"]!,
+    ]
+    static let imageIOSpace = "http://ns.apple.com/ImageIO/1.0/"
 
     /// Plain names for the personal tags people know, in the read-back's message.
     static let personalTagNames: [String: String] = [
@@ -485,8 +505,9 @@ enum ImageIOCodec {
             properties[kCGImagePropertyTIFFDictionary as String] = tiff
         }
         if let crop {
-            // A maker note can hold a preview of the uncropped picture.
+            // A maker note can hold a preview of the uncropped picture, and so can a text.
             for key in makerDictionaries { properties[key as String] = nil }
+            properties = CropMetadata.filtered(properties as [CFString: Any]) as [String: Any]
             // Core Image's origin is bottom-left.
             let flipped = CGRect(x: crop.minX, y: hdr.extent.height - crop.maxY, width: crop.width, height: crop.height)
             hdr = hdr.cropped(to: flipped).transformed(by: CGAffineTransform(translationX: -flipped.minX, y: -flipped.minY))
@@ -511,9 +532,9 @@ enum ImageIOCodec {
 
     // MARK: Smart crop
 
-    /// A crop of `aspect` (width / height) inside a `width` x `height` image, centred on what
-    /// Vision finds salient when `smart`, else centred.
-    static func cropRect(for url: URL?, width: Int, height: Int, aspect: Double, smart: Bool) -> CGRect {
+    /// A crop of `aspect` (width / height) inside a `width` x `height` image, centred on
+    /// `focus` (normalised, the origin at the top left), else centred.
+    static func cropRect(width: Int, height: Int, aspect: Double, focus: CGPoint? = nil) -> CGRect {
         let w = Double(width)
         let h = Double(height)
         var cw = w
@@ -522,18 +543,25 @@ enum ImageIOCodec {
             ch = h
             cw = h * aspect
         }
-        var center = CGPoint(x: w / 2, y: h / 2)
-        if smart, let url, let focus = salientCenter(url) {
-            center = CGPoint(x: focus.x * w, y: focus.y * h)
-        }
+        let center = focus.map { CGPoint(x: $0.x * w, y: $0.y * h) } ?? CGPoint(x: w / 2, y: h / 2)
         let x = min(max(0, center.x - cw / 2), w - cw)
         let y = min(max(0, center.y - ch / 2), h - ch)
         return CGRect(x: x.rounded(), y: y.rounded(), width: cw.rounded(), height: ch.rounded())
     }
 
+    /// Vision's thread. It waits for work it hands to Swift's own threads, so asked from those, as
+    /// many times at once as there are cores, it waits for ever, and so does all else in Swift.
+    private static let vision = DispatchQueue(label: "dev.esclop.vision", qos: .userInitiated)
+
     /// Centre of the salient objects, normalised with the origin at the top left.
-    static func salientCenter(_ url: URL) -> CGPoint? {
+    static func salientCenter(_ url: URL) async -> CGPoint? {
         guard let image = try? uprightImage(url) else { return nil }
+        return await withCheckedContinuation { done in
+            vision.async { done.resume(returning: salientCenter(image)) }
+        }
+    }
+
+    private static func salientCenter(_ image: CGImage) -> CGPoint? {
         let request = VNGenerateAttentionBasedSaliencyImageRequest()
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         guard (try? handler.perform([request])) != nil,

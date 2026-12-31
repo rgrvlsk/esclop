@@ -29,6 +29,11 @@ public struct PipelineRunOptions: Sendable {
     public var trialFolder: URL?
     package var protectedOriginals: ProtectedOriginals?
     package var backups: BackupStore?
+    /// The version of the file the run is for, when whoever asks has seen one. nil: the one there
+    /// when the run starts. For a run of a single file.
+    package var sourceVersion: FileVersion?
+    /// For a host step: the version of its file the run knows.
+    package var fileVersion: FileVersion?
 
     public init(
         origin: RequestOrigin = .cli, allowRunScripts: Bool = false, allowDelete: Bool = true, sourceApp: String? = nil,
@@ -109,10 +114,22 @@ public struct PipelineFileReport: Codable, Sendable {
     public var results: [OptimisationResult]
     /// Only a backup made while the input file still occupied its original path.
     package var originalBackup: URL?
+    /// The version of `finalFile` the run left. At the input's path that is the one the run knows,
+    /// whatever someone put there since.
+    package var finalVersion: FileVersion?
     public var log: [PipelineLogEntry]
     public var error: String?
     /// The error that stopped the file, when it failed: `error` keeps its text.
     public var cause: EsclopError?
+    /// A step other than a filter did something: made, moved or sent a file, or ran a script. Then
+    /// the run is not to be repeated by itself, whatever stopped it: a second one would write over
+    /// what the first left.
+    package var didSomething = false
+
+    /// Without `finalVersion` and `didSomething`, which are for the process that ran it.
+    private enum CodingKeys: String, CodingKey {
+        case source, kind, status, finalFile, extraOutputs, results, originalBackup, log, error, cause
+    }
 }
 
 public struct PipelineRunReport: Codable, Sendable {
@@ -184,6 +201,16 @@ struct FileRun {
     let progress: @Sendable (PipelineProgress) -> Void
 
     var current: URL
+    /// The input as this run found it or last wrote it. No step replaces or deletes another
+    /// version at its path, whichever file the step works on.
+    let input: PipelineInput
+    /// The version of `current` the run found or made: each step works on this one, or the run
+    /// fails. Kept from when it was made, never asked of the path again: someone may put the
+    /// original back between two steps, or a link to it.
+    var currentVersion: FileVersion?
+    /// A script or a Shortcut ran while the input changed. It may have been someone else, so that
+    /// version is backed up before a file operation replaces it.
+    var inputMayBeForeign = false
     var context: TemplateContext
     var report: PipelineFileReport
     var stopped = false
@@ -194,6 +221,8 @@ struct FileRun {
         self.pipeline = pipeline
         self.source = source.standardizedFileURL
         inputIdentity = FileIdentity(self.source)
+        input = PipelineInput(self.source, version: options.sourceVersion)
+        currentVersion = input.current
         self.index = index
         self.count = count
         self.options = options
@@ -255,7 +284,10 @@ struct FileRun {
             }
             stepReport(0, nil)
             do {
+                // A missing file is each step's to report. What a deletion takes is checked there.
+                if !step.isFilter, !step.isDelete, FileVersion(current) != nil { try currentVersion?.checkStillThere(current) }
                 let (outcome, message) = try await perform(step, at: i, of: steps, kind: currentKind, report: stepReport)
+                if outcome == .done, !step.isFilter { self.report.didSomething = true }
                 log(outcome, message)
             } catch let error as EsclopError where error.isUnchanged {
                 log(.unchanged, error.description)
@@ -264,6 +296,7 @@ struct FileRun {
                 self.report.status = .cancelled
                 break
             } catch {
+                let error = (error as? EsclopError) == .changedMeanwhile && !onlyInputChanged ? EsclopError.otherFileChanged : error
                 let message = (error as? EsclopError)?.description ?? (error as? LocalizedError)?.errorDescription ?? "\(error)"
                 log(.failed, message)
                 self.report.status = .failed
@@ -277,6 +310,12 @@ struct FileRun {
             }
         }
         report.finalFile = fm.fileExists(atPath: current.path) ? current : nil
+        report.finalVersion = report.finalFile == nil ? nil : currentVersion
+        // A later step may have written over the input again: what Restore may replace is the last.
+        if let backup = report.originalBackup, let placed = input.placed {
+            let store = BackupStore(root: backup.deletingLastPathComponent().deletingLastPathComponent())
+            if let entry = store.entry(forBackup: backup) { _ = try? store.setOutput(entry.output ?? source, for: entry, placed: placed) }
+        }
         return report
     }
 
@@ -336,11 +375,17 @@ struct FileRun {
             let ops = try require(ops, "extractPagesAsImages")
             let dir = try pageDirectory(location)
             let request = baseRequest(location: .path(dir.path))
-            let pages = try await ops.extractPages(current, format: format, scale: quality.scale, into: dir, request: request, progress: engineProgress)
-            guard !pages.isEmpty else { throw EsclopError.other("No pages were exported from \(current.lastPathComponent)") }
-            self.report.extraOutputs += pages
-            if pages.count == 1 { current = pages[0] }
-            return (.done, "\(pages.count) page\(pages.count == 1 ? "" : "s") in \(dir.path)")
+            let made = try await ops.extractPages(current, format: format, scale: quality.scale, into: dir, request: request, progress: engineProgress)
+            guard !made.isEmpty else { throw EsclopError.other("No pages were exported from \(current.lastPathComponent)") }
+            self.report.extraOutputs += made.map(\.url)
+            self.report.didSomething = true
+            for page in made { input.wrote(page.version, at: page.url) }
+            try currentVersion?.checkStillThere(current)
+            if made.count == 1 {
+                current = made[0].url
+                currentVersion = made[0].version
+            }
+            return (.done, "\(made.count) page\(made.count == 1 ? "" : "s") in \(dir.path)")
 
         case let .targetSize(bytes, location):
             return try await engineStep(location, adjust: { $0.targetBytes = bytes }) { url, req in try await engine.fit(url, underBytes: bytes, request: req, progress: engineProgress) }
@@ -359,14 +404,14 @@ struct FileRun {
         case let .copy(to):
             let dest = try destination(for: to)
             guard dest != current else { return (.unchanged, "already there") }
-            try place(at: dest, move: false)
+            currentVersion = try place(at: dest, move: false)
             current = dest
             return (.done, "copied to \(dest.path)")
 
         case let .move(to):
             let dest = try destination(for: to)
             guard dest != current else { return (.unchanged, "already there") }
-            try place(at: dest, move: true)
+            currentVersion = try place(at: dest, move: true)
             current = dest
             return (.done, "moved to \(dest.path)")
 
@@ -376,7 +421,7 @@ struct FileRun {
             if !hasExtension(name, wanted: current.pathExtension) { name += current.pathExtension.isEmpty ? "" : ".\(current.pathExtension)" }
             let dest = current.deletingLastPathComponent().appendingPathComponent(name)
             guard dest != current else { return (.unchanged, nil) }
-            try place(at: dest, move: true)
+            currentVersion = try place(at: dest, move: true)
             current = dest
             return (.done, "renamed to \(name)")
 
@@ -393,6 +438,7 @@ struct FileRun {
             guard fm.fileExists(atPath: target.path, isDirectory: &isDir) else { return (.unchanged, "nothing at \(target.path)") }
             if isDir.boolValue { throw EsclopError.notPermitted("pipelines never delete folders (\(target.path))") }
             try options.protectedOriginals?.checkWrite(to: target)
+            try (target == current ? currentVersion : input.known(at: target))?.checkStillThere(target)
             try fm.trashItem(at: target, resultingItemURL: nil)
             return (.done, "moved \(target.path) to the Trash")
 
@@ -437,9 +483,12 @@ struct FileRun {
             return try await engineStep(.inPlace) { url, req in try await ops.normalizeLoudness(url, lufs: lufs, request: req, progress: engineProgress) }
 
         case let .runScript(path, code):
+            // A script may write the input, as part of the run.
+            defer { acceptWhatIsThere() }
             return try await runScript(path: path, code: code, kind: kind)
 
         case let .runShortcut(name):
+            defer { acceptWhatIsThere() }
             return try await runShortcut(name, kind: kind)
 
         case let .copyToClipboard(format, relativeTo):
@@ -460,6 +509,13 @@ struct FileRun {
         }
     }
 
+    /// After a script or a Shortcut: whatever it left counts as the run's.
+    mutating func acceptWhatIsThere() {
+        if input.acceptCurrent() { inputMayBeForeign = true }
+        currentVersion = FileVersion(current)
+        if let currentVersion, !input.isAt(current) { input.keep(currentVersion, at: current) }
+    }
+
     func require(_ ops: (any PipelineMediaOperations)?, _ step: String) throws -> any PipelineMediaOperations {
         guard let ops else { throw EsclopError.toolMissing("the engine cannot run `\(step)` yet") }
         return ops
@@ -470,6 +526,8 @@ struct FileRun {
     func baseRequest(location: OutputLocation) -> OptimisationRequest {
         var request = OptimisationRequest(sources: [current], origin: options.origin, quality: options.quality, stripMetadata: false, location: location, showResultUI: false)
         request.protectedOriginals = options.protectedOriginals
+        request.pipelineInput = input
+        request.sourceVersion = currentVersion
         return request
     }
 
@@ -481,11 +539,13 @@ struct FileRun {
     ) async throws -> StepOutcome {
         var request = baseRequest(location: try resolve(location, newExtension: newExtension))
         adjust(&request)
-        let processingInput = isOriginalInput(current)
+        let processingInput = isOriginalInput(current), inputIsOriginal = isOriginalInput(input.url)
         let result = try await call(current, request)
-        if processingInput { report.originalBackup = result.backup }
+        // Also when a step on a copy writes over the input.
+        if processingInput || (inputIsOriginal && isSameName(result.output, input.url)) { report.originalBackup = result.backup }
         report.results.append(result)
         current = result.output
+        currentVersion = result.placed ?? FileVersion(current)
         let saved = result.bytesBefore > 0 ? " (\(Int((result.savedFraction * 100).rounded()))% smaller)" : ""
         return (.done, "\(result.output.lastPathComponent)\(saved)")
     }
@@ -551,45 +611,81 @@ struct FileRun {
 
     /// Copies or moves the current file to `dest`. An existing file there is replaced like Clop
     /// does, but only once the new one is complete beside it: a copy that fails half way (a full
-    /// disk, no permission) leaves the old file as it was.
-    mutating func place(at dest: URL, move: Bool) throws {
+    /// disk, no permission) leaves the old file as it was. Returns the version at `dest`.
+    @discardableResult
+    mutating func place(at dest: URL, move: Bool) throws -> FileVersion? {
         try options.protectedOriginals?.checkWrite(to: dest)
         if move { try options.protectedOriginals?.checkWrite(to: current) }
         var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: dest.path, isDirectory: &isDir) else {
-            return move ? try fm.moveItem(at: current, to: dest) : try fm.copyItem(at: current, to: dest)
+        let read = currentVersion
+        let there = Occupant(dest, known: input.known(at: dest))
+        let exists = fm.fileExists(atPath: dest.path, isDirectory: &isDir)
+        // To another volume a move is a copy and a removal: it goes the long way below, which
+        // removes only the version it copied.
+        if !exists, move, let file = FileIdentity(current), FileIdentity(dest.deletingLastPathComponent())?.isOnVolume(of: file) == true {
+            try read?.checkStillThere(current)
+            try fm.moveToFree(current, to: dest)
+            // Another version, saved in between, goes back where it was.
+            if let read, FileVersion(dest) != read {
+                try? fm.moveToFree(dest, to: current)
+                throw EsclopError.changedMeanwhile
+            }
+            input.wrote(read, at: dest)
+            return read
         }
         if isDir.boolValue { throw EsclopError.notPermitted("pipelines never replace folders (\(dest.path))") }
         if let file = FileIdentity(dest), file == FileIdentity(current) {
             // Only the case of the name differs (`a.PNG` to `a.png`): rename, never replace.
             // ponytail: a hard link to the same file also lands here and its move fails with
             // "file exists"; nothing is lost. Compare the names too if that case ever matters.
-            if move { try fm.moveItem(at: current, to: dest) }
-            return
+            if move { try fm.moveToFree(current, to: dest) }
+            return read
         }
         // Replacing a file is deleting it: the same switch as the delete step.
-        guard options.allowDelete else {
+        guard !exists || options.allowDelete else {
             throw EsclopError.notPermitted("\(dest.path) already exists and replacing files is not allowed here")
         }
-        let staging = dest.deletingLastPathComponent().appendingPathComponent(".\(dest.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        let staging = StagedFiles.name(beside: dest)
         // A copy, move or rename can bring an intermediate back onto the input's name.
         // The next engine step would back up that intermediate, too late for Undo.
-        var original: BackupEntry?
+        let isOriginal = isOriginalInput(dest)
+        let isForeign = inputMayBeForeign && isSameName(dest, input.url)
+        var backup: BackupEntry?
+        let placed: FileVersion?
         do {
             try fm.copyItem(at: current, to: staging)
-            if isOriginalInput(dest) { original = try options.backups?.backUp(source, output: source) }
-            _ = try fm.replaceItemAt(dest, withItemAt: staging)
-            if let original { report.originalBackup = original.backup }
+            if isOriginal || (isForeign && exists) { backup = try options.backups?.backUp(source) }
+            try read?.checkStillThere(current)
+            placed = try there.replace(with: staging)
+            report.didSomething = true
+            input.wrote(placed, at: dest)
+            // Only now, with the version: a backup that names an output and no version is judged by
+            // size and date, as those of earlier versions are.
+            if let backup { _ = try? options.backups?.setOutput(source, for: backup, placed: placed) }
+            if isOriginal, let backup { report.originalBackup = backup.backup }
+            if isForeign { inputMayBeForeign = false }
         } catch {
-            if let original { try? options.backups?.delete(original) }
+            if let backup { try? options.backups?.delete(backup) }
             try? fm.removeItem(at: staging)
             throw error
         }
-        if move { try fm.removeItem(at: current) }
+        if move {
+            if let read { try Occupant.remove(read, at: current) } else { try fm.removeItem(at: current) }
+        }
+        return placed
     }
 
+    /// Someone changed the input, and the file the run works on is as the run left it: only then
+    /// may a folder run the workflow again. Otherwise a second run would write over that change.
+    var onlyInputChanged: Bool {
+        guard let now = FileVersion(input.url), now != input.current else { return false }
+        return isSameName(current, input.url) || FileVersion(current) == currentVersion
+    }
+
+    /// Whether `url` names the input and it is still the original. By name: a backup belongs to one
+    /// path, and a step on another hard link of the same file changes only that link.
     func isOriginalInput(_ url: URL) -> Bool {
-        guard let inputIdentity, report.originalBackup == nil, url.standardizedFileURL == source else { return false }
+        guard let inputIdentity, report.originalBackup == nil, isSameName(url, input.url) else { return false }
         return FileIdentity(url) == inputIdentity
     }
 
@@ -628,6 +724,7 @@ struct FileRun {
                 forked = current
             } else {
                 forked = try copyToTemporary(current, prefix: "fork")
+                try currentVersion?.checkStillThere(current)
             }
         case .inPlace?:
             forked = current
@@ -677,6 +774,8 @@ struct FileRun {
     // MARK: Host
 
     func host(_ action: PipelineHostAction) async throws -> StepOutcome {
+        var options = options
+        options.fileVersion = currentVersion
         switch try await runner.host.perform(action, file: current, options: options) {
         case let .handled(message): return (.done, message)
         case let .unavailable(reason): return (.skipped, reason)

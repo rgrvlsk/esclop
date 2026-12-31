@@ -542,10 +542,11 @@ public enum EsclopSettings {
     )
 
     /// How many new files of a kind may appear in the watched folders at once (within a second)
-    /// before L'Esclop leaves them all alone and says so: Clop's limits.
+    /// before L'Esclop leaves them alone and says so: Clop's limits. A fresh screenshot that comes
+    /// first has started by then (`WatchedFolders.startEarly`).
     public static let maxImageFileCount = Setting<Int>(
         "maxImageFileCount", default: 4, title: "Most new images at once",
-        description: "When more images than this appear in a watched folder together, as when a folder is copied or unzipped there, none of them is optimised.",
+        description: "When more images than this appear in a watched folder together, as when a folder is copied or unzipped there, they are left alone. If the first is a new screenshot, it may already have been optimised.",
         section: .images, minimum: 1, maximum: 100
     )
     public static let maxVideoFileCount = Setting<Int>(
@@ -604,7 +605,7 @@ public enum EsclopSettings {
         "uploadAutomatically", default: [], title: "Upload automatically",
         description: "Sources whose results are uploaded as soon as they are optimised, with the link put on the clipboard.",
         section: .uploads,
-        schema: ["x-details": "Any of: clipboard, dropZone, watchedFolder, finder."]
+        schema: ["items": ["type": "string", "enum": ["clipboard", "dropZone", "watchedFolder", "finder"]]]
     )
 
     // MARK: -

@@ -77,7 +77,29 @@ pub fn encode_animation(
         t += f.delay_ms.max(10) as i32;
     }
     let mem = enc.try_encode().map_err(|e| EngineError::encode(format!("libwebp animation: {e:?}")))?;
-    with_metadata(&mem, icc, exif, xmp)
+    let mut bytes = mem.to_vec();
+    set_length(&mut bytes, t);
+    with_metadata(&bytes, icc, exif, xmp)
+}
+
+/// Gives the last frame the time the others leave of `total` (ms). libwebp is only told when each
+/// frame starts, and shows the last one for the average length. It may have joined equal frames.
+fn set_length(webp: &mut [u8], total: i32) {
+    let (mut at, mut last, mut before) = (12, None, 0i32);
+    while let Some(head) = webp.get(at..at + 8) {
+        let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        // Three bytes each: x, y, width, height, then the duration.
+        if &head[..4] == b"ANMF"
+            && let Some(d) = webp.get(at + 20..at + 23)
+        {
+            let duration = i32::from_le_bytes([d[0], d[1], d[2], 0]);
+            before = before.saturating_add(last.replace((at + 20, duration)).map_or(0, |(_, d)| d));
+        }
+        at += 8 + len.next_multiple_of(2);
+    }
+    if let Some((at, _)) = last {
+        webp[at..at + 3].copy_from_slice(&total.saturating_sub(before).clamp(0, 0xFF_FFFF).to_le_bytes()[..3]);
+    }
 }
 
 fn with_metadata(webp: &[u8], icc: Option<&[u8]>, exif: Option<&[u8]>, xmp: Option<&[u8]>) -> Result<Vec<u8>> {
@@ -86,4 +108,32 @@ fn with_metadata(webp: &[u8], icc: Option<&[u8]>, exif: Option<&[u8]>, xmp: Opti
     }
     let chunks = WebpChunks::parse(webp)?;
     meta::webp_build(&chunks.chunks, icc, exif, xmp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pixels::Frame;
+
+    /// The durations in the file of an animation whose frames have `shades` and `delays`.
+    fn durations(shades: &[u8], delays: &[u32]) -> Vec<u32> {
+        let frames = shades.iter().zip(delays).map(|(shade, delay_ms)| Frame {
+            image: image::RgbaImage::from_fn(32, 32, |x, _| image::Rgba([*shade, x as u8, 0, 255])),
+            delay_ms: *delay_ms,
+        });
+        let a = Animation { width: 32, height: 32, frames: frames.collect(), repeat: 0 };
+        let bytes = encode_animation(&a, &WebpOptions { quality: 80, lossless: true, method: 0 }, None, None, None);
+        let bytes = bytes.unwrap();
+        let chunks = WebpChunks::parse(&bytes).unwrap().chunks;
+        let frames = chunks.iter().filter(|(name, _)| name == b"ANMF");
+        frames.map(|(_, d)| u32::from_le_bytes([d[12], d[13], d[14], 0])).collect()
+    }
+
+    #[test]
+    fn the_last_frame_keeps_its_length() {
+        assert_eq!(durations(&[10, 90, 200], &[50, 250, 950]), [50, 250, 950]);
+        assert_eq!(durations(&[10, 90], &[2000, 20]), [2000, 20]);
+        assert_eq!(durations(&[10, 90, 90], &[50, 250, 950]), [50, 1200], "libwebp joins equal frames");
+        assert_eq!(durations(&[10], &[950]).len(), 0, "a still");
+    }
 }

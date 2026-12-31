@@ -6,6 +6,7 @@
 import AppKit
 import EsclopCore
 import EsclopIPC
+import EsclopMCP
 import EsclopOptimisers
 import EsclopPipelines
 import Foundation
@@ -34,6 +35,13 @@ extension AppModel {
         // ponytail: `.path` expands %f, %e and %d, so a folder or name holding one of them lands
         // wrong; add an exact-file location case if someone hits it.
         var job = factory.job(for: original, origin: .app, location: .path(target.path))
+        job.request.staysHere = card.staysHere
+        // What it is made from may not be the file the card's result was made from.
+        job.request.knownVersion = switch card.result {
+        case let result? where result.backup == nil: result.madeFrom ?? .never
+        case .some: BackupStore(root: service.context.locations.backups).kept(at: original)
+        case nil: card.sourceVersion ?? .never
+        }
         // Asked for on a card on screen: the copy shows, whatever "Show floating results" says.
         job.request.showResultUI = true
         var choice = card.choice
@@ -139,7 +147,7 @@ extension AppModel {
         let target = result.output.deletingLastPathComponent().appendingPathComponent(trimmed).appendingPathExtension(result.output.pathExtension)
         guard !FileManager.default.fileExists(atPath: target.path) else { return false }
         do {
-            try FileManager.default.moveItem(at: result.output, to: target)
+            try FileManager.default.moveToFree(result.output, to: target)
         } catch {
             return false
         }
@@ -174,15 +182,12 @@ extension AppModel {
     static func saveCopy(of file: URL, to target: URL) throws {
         guard target.standardizedFileURL.resolvingSymlinksInPath() != file.standardizedFileURL.resolvingSymlinksInPath() else { return }
         let fm = FileManager.default
-        let staging = target.deletingLastPathComponent()
-            .appendingPathComponent(".\(target.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        // What the person agreed to replace in the panel.
+        let there = Occupant(target)
+        let staging = StagedFiles.name(beside: target)
         try fm.copyItem(at: file, to: staging)
         do {
-            if fm.fileExists(atPath: target.path) {
-                _ = try fm.replaceItemAt(target, withItemAt: staging)
-            } else {
-                try fm.moveItem(at: staging, to: target)
-            }
+            try there.replace(with: staging)
         } catch {
             try? fm.removeItem(at: staging)
             throw error
@@ -206,21 +211,27 @@ extension AppModel {
 
     /// A PDF's pages as optimised images in a new folder beside it, named as `esclop pdf pages`
     /// names it ("Dossier pages", else "Dossier pages 2"), on a card of its own that stands for
-    /// the folder. The folder holds only this export, so the card's Trash, and Stop or a failure
-    /// (which remove it), never touch anything else.
+    /// the folder. The folder is new, made for this export, and Stop or a failure removes the
+    /// pages and then the folder when nothing else is in it.
     func exportPages(_ card: ResultCard) {
         let pdf = card.shownFile
-        let folder = OutputLocation.unique(pdf.deletingLastPathComponent()
-            .appendingPathComponent(pdf.deletingPathExtension().lastPathComponent + " pages", isDirectory: true))
+        let folder: URL
+        do {
+            folder = try Self.newFolder(beside: pdf, named: pdf.deletingPathExtension().lastPathComponent + " pages")
+        } catch {
+            return failed(Strings.format("Could not save the pages of %@", pdf.lastPathComponent), error)
+        }
         let pagesCard = ResultCard(jobID: UUID(), source: pdf, origin: .app, bytesBefore: Self.size(of: pdf))
         pagesCard.displayName = folder.lastPathComponent
         add(pagesCard)
         let engine = EsclopEngine(settings: settings)
         let started = now()
         let task = Task { [weak self, weak pagesCard] in
+            var made: [MadeFile] = []
             do {
-                let pages = try await engine.extractPDFPages(pdf, format: nil, to: folder)
+                made = try await engine.extractPDFPages(pdf, format: nil, to: folder)
                 try Task.checkCancellation()
+                let pages = made.map(\.url)
                 guard let self, let pagesCard else { return }
                 noteWritten(pages + [folder])
                 pagesCard.pages = pages.count
@@ -234,13 +245,30 @@ extension AppModel {
                     ? Strings.format("Saved 1 page in %@", folder.lastPathComponent)
                     : Strings.format("Saved %d pages in %@", pages.count, folder.lastPathComponent))
             } catch {
-                try? FileManager.default.removeItem(at: folder)
+                // Only what the export made. Someone may have put a file in the folder meanwhile: then
+                // the folder stays too, as `rmdir` takes only an empty one.
+                for page in made { page.withdraw() }
+                rmdir(folder.path)
                 guard let self else { return }
                 if let pagesCard { dismiss(pagesCard) }
                 if !Task.isCancelled { failed(Strings.format("Could not save the pages of %@", pdf.lastPathComponent), error) }
             }
         }
         pagesCard.cancelWork = { task.cancel() }
+    }
+
+    /// A folder that was not there before: one that exists, or appears meanwhile, is never taken.
+    static func newFolder(beside file: URL, named name: String) throws -> URL {
+        for _ in 0 ..< 100 {
+            let folder = OutputLocation.unique(file.deletingLastPathComponent().appendingPathComponent(name, isDirectory: true))
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                return folder
+            } catch CocoaError.fileWriteFileExists {
+                continue
+            }
+        }
+        throw CocoaError(.fileWriteFileExists)
     }
 
     /// An audio file's cover art, saved beside it and optimised as a result of its own. It comes
@@ -319,8 +347,21 @@ extension AppModel {
         QuickLookPresenter.shared.show(card.shownFile)
     }
 
+    /// An upload app gets a copy, as from a workflow: it reads the file when it likes, and by then
+    /// the original may be back.
     public func open(_ card: ResultCard, with app: URL) {
-        NSWorkspace.shared.open([card.shownFile], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        let file = card.shownFile, openWithApp = openWithApp
+        guard AppPipelineHost.isUploadApp(app) else { return openWithApp(file, app) }
+        let asked = FileVersion(file)
+        Task {
+            let made = await UploadCopy.make(of: file, version: asked, in: UploadCopy.handedOver)
+            do {
+                try openWithApp(made.get().checked(), app)
+            } catch {
+                if case let .success(copy) = made { copy.remove() }
+                failed(Strings.format("%@ was not uploaded", file.lastPathComponent), EsclopError.wrap(error))
+            }
+        }
     }
 
     /// Apps that open the file, the default first.
@@ -365,16 +406,22 @@ extension AppModel {
     /// "Run a Pipeline…" does: floating results, or one batch window from `batchWindowFrom` files.
     /// A pipeline that cannot be read fails on each file's card, saying why.
     public func runPipeline(_ name: String, on files: [URL]) {
-        let pipeline = try? service.context.pipelines.resolve(name)
-        optimise(files, origin: .app, copy: nil, adjust: { $0.operation = .pipeline(name) }, pipeline: { _ in pipeline })
+        let held = HeldPipeline(name, in: service.context.pipelines), pipeline = try? held.pipeline.get()
+        optimise(files, origin: .app, copy: nil, held: [name: held], adjust: { $0.operation = .pipeline(name) }, pipeline: { _ in pipeline })
     }
 
     public func runPipeline(_ name: String, on card: ResultCard) {
         var job = factory.job(for: card.shownFile, origin: .app)
         job.operation = .pipeline(name)
+        job.request.staysHere = card.staysHere
+        job.request.knownVersion = (card.result == nil ? card.sourceVersion : card.result?.placed) ?? .never
         // Asked for on a card on screen: its result shows, whatever "Show floating results" says.
         job.request.showResultUI = true
-        Task { await run(job) }
+        // The file the card shows now, not one put back before the job starts.
+        let file = card.shownFile
+        let held = pipelineHeld(for: job)
+        job.request.askedVersions = [file.path: .asked(file)]
+        Task { [job] in await run(job, held: held) }
     }
 }
 

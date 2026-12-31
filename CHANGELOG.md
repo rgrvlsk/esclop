@@ -7,19 +7,51 @@ into the body of its GitHub release.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.2.4] - 2026-12-31
+
 ### Changed
 
-- Picking a format or quality whose size the options popover already shows applies it at once, instead of encoding the picture or PDF a second time.
+- Batches of many small files finish several times sooner with the batch window open or closed, and the app stays responsive while they run.
+- Picking a format or quality whose size the options popover has worked out since it was opened applies it at once, instead of encoding the picture or PDF a second time. The most recent sizes are kept, up to 16 files and 200 MB.
+- A new PNG screenshot in a watched folder is optimised almost at once, instead of after about two seconds. If so many images follow it within a second that they are left alone, the notice says that the first had already started.
+- Cropping or downscaling an animated WebP takes a fraction of the time.
+- Cropping or downscaling a photo is several times faster, most of all for portrait photos from a phone.
+- Fitting a photo under a size limit as JPEG or WebP is several times faster. The limit is still checked on the finished file. JPEGs over 4 megapixels can come out slightly larger than before (flat artwork up to about a tenth), always under the limit.
+- Most scanned PDFs are compressed faster, some in about half the time, because more pages are worked on at once. The results are the same.
 
 ### Fixed
 
 - Cropping or resizing a picture while converting it to PDF works: the PDF used to show the whole picture.
-- A cropped picture that keeps its metadata no longer carries a small preview of the uncropped picture. The camera, date, place, copyright and colour profile stay; the camera maker's private notes, which can hold a preview too, are left out. Files cropped with an earlier version can still have it: crop them again from the original, or remove their metadata.
+- A cropped picture that keeps its metadata no longer carries a small preview of the uncropped picture. The camera, date, place, title, keywords, copyright and colour profile stay. Everything else that could hold one is left out: texts with long encoded data in them, the camera maker's private notes, edit history, depth maps, metadata of unknown kinds, and all XMP and comments of a GIF. Files cropped with an earlier version can still have it: crop them again from the original, or remove their metadata.
+- A result restored while its upload waits for its turn is no longer uploaded as the original, with the place and camera the result had left out. A copy is made as soon as the upload is asked for, also by the command line, an agent, a workflow or for Dropshare, and that copy is what goes up. Undo cancels uploads already queued or running from a result card, a batch row or an automatic result upload. A workflow’s own upload step and a file being handed to another app can still finish. If restoring fails before the job has reported its result, its automatic upload can still start. If the file changes before the copy is made, the upload fails and says so. The same goes for a workflow that opens the file with Dropshare, and for results that are uploaded on their own: what goes up comes from the file as it was dropped, copied or asked for. The files of a dropped folder count from when L'Esclop reads the folder. Another run from a card, a batch or a file L’Esclop put on the clipboard, Optimise Clipboard Harder included, is uploaded on its own only while L’Esclop can tell that the file is still the one it knows. If L’Esclop cannot identify the file when asked, it can still optimise it locally. A file that changes while the job waits may be left alone instead.
+- A workflow that a filter stops, or that leaves the same file unchanged in its place, no longer has its file uploaded on its own.
 - Files no longer wait for uploads to finish before they are optimised. A workflow's upload step still takes one of the places for optimising.
 - Many files written to a subfolder of a watched folder, as an install, a build or an unzip does, no longer make L'Esclop stop responding.
 - Originals opens several times faster when L'Esclop keeps thousands of originals, and its list keeps up while a batch runs.
 - Optimising a folder no longer takes its TypeScript files (`.ts`, `.mts`) for videos, or `go.mod` for audio: each one failed with an error. Watched folders leave them alone too. Real `.ts` and `.mts` videos are still picked up, and a file named by hand is always tried.
 - A watched folder that is renamed or unmounted while L'Esclop starts watching it, and then comes back, is watched again at once instead of staying "missing".
+- A file that is edited or replaced while L'Esclop works on it is no longer overwritten with the result of its older version. The new version stays. In a watched folder, L'Esclop tries once more after the file settles if it still meets the folder's rules and the first attempt reported a change without producing a result or taking a workflow action. This also holds for workflow steps that write back to the original from a copy, and for cropping PDF pages. A workflow's script or Shortcut is the exception: what the original holds when it ends counts as its work, and a later step may replace it after keeping it in Originals. On a disk that is not APFS, a save at the very instant the result is put in place can still be lost. An edit that keeps the file itself, its size and its exact modification time goes unnoticed on any disk, and on a network volume so does another file with the same size and exact modification time.
+- A workflow saved again under its name while a job of it waits no longer changes what that job does.
+- An agent that may not overwrite files can no longer replace one through a workflow's step that names it as its destination. The file that was there was kept in Originals.
+- Trying an agent's file again follows the agent permissions as they are now, not as they were when the job started. A workflow that was started on the original itself is refused once overwriting is off.
+- An agent needs the upload permission to change upload settings or to save or attach an uploading workflow with a clipboard, folder, drop zone, preset zone or Finder trigger. Agent jobs no longer start automatic result uploads themselves. A workflow’s global shortcut can still run an upload, and a watched folder can still pick up and upload a working or intermediate copy.
+- A workflow stops when a file it made, such as a copy, is changed or replaced before its next step, or before a later step writes there again, and leaves that file as it is.
+- Stopping Pages as Images, or a failure in it, removes only the pages it made, never a file someone put in the folder meanwhile.
+- A file that is changed again or restored from its card or batch row while it uploads no longer shows the link of the earlier version: that upload stops.
+- Cropping a PDF's pages onto another existing PDF keeps that file in Originals first.
+- A cropped, downscaled or converted animation keeps the length of its last frame, as GIF and as WebP.
+- Removing the metadata of a HEIC Motion Photo takes its video out too, as it does for a JPEG: the video kept its own place and date.
+- Removing metadata reaches what other programs store in a PNG, WebP or JPEG (a PNG's texts, such as a place or an image generator's prompt, comments between the scans of a progressive JPEG, and data of unknown kinds, also inside the frames of an animated WebP), and also when the file is already as small as it gets.
+- Removing metadata from some progressive JPEGs no longer cuts the picture short.
+- Restoring an original of a file optimised from this version on no longer replaces a version saved within two seconds of the result with exactly its size: that version goes to the Trash, as any other edit does. So does one saved while a workflow runs.
+- A workflow that works on a copy and writes the result over the original keeps the link to its backup, so the original can be restored from the result, also when the step names it with other capital letters.
+- Fitting a picture under a limit it cannot reach fails and leaves the file alone. A result over the limit could be reported as a success and replace it.
+- A HEIC or AVIF picture cropped or downscaled to TIFF is no longer padded to the size of the original.
+- Many smart crops at once, as many as the Mac has cores or more, no longer stop L'Esclop for good.
+- Long colour scans, about 130 A4 pages or more at 300 dpi, are no longer refused for needing too much memory after most of the work is done.
+- PDFs built to exhaust memory or keep L'Esclop busy, with images of extreme shape or streams that expand without end, are held to the same limits as any other.
 
 ## [0.2.3] - 2026-12-20
 

@@ -186,6 +186,130 @@ func options(_ tmp: TempDir, scripts: Bool = false) -> PipelineRunOptions {
     #expect(report.files[0].finalFile?.path == "\(sorted)/2026/photo-0042.png")
 }
 
+/// A copy back onto the input's name replaces the version the run read, not one saved since.
+@Test func aCopyBackNeverReplacesANewerInput() async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png")
+    let steps: [PipelineStep] = [.optimise(location: .temporary), .copy(to: png.path)]
+    var options = options(tmp)
+    options.allowDelete = true
+    options.backups = BackupStore(root: tmp.url.appendingPathComponent("backups"))
+    let newer = Data(repeating: 0x62, count: 700)
+    var engine = FakeEngine(recorder: Recorder())
+    engine.meanwhile = { try newer.write(to: png) }
+    let report = await PipelineRunner(engine: engine).run(steps: steps, on: [png], options: options)
+    #expect(report.files[0].cause == .changedMeanwhile)
+    #expect(try Data(contentsOf: png) == newer)
+    #expect(options.backups?.entries().isEmpty == true)
+    // Left alone, the same pipeline replaces it and keeps the original.
+    let calm = await PipelineRunner(engine: FakeEngine(recorder: Recorder())).run(steps: steps, on: [png], options: options)
+    #expect(calm.files[0].status == .completed, "\(calm.files[0].log)")
+    #expect(try Data(contentsOf: png).count == 350)
+    #expect(try calm.files[0].originalBackup.map { try Data(contentsOf: $0) } == newer)
+}
+
+/// A script may write the input, and so may someone else while it runs: the run goes on, and the
+/// version it then replaces is kept.
+@Test func whatAppearedDuringAScriptIsBackedUp() async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png")
+    let newer = Data(repeating: 0x62, count: 700)
+    try newer.write(to: tmp.url.appendingPathComponent("newer"))
+    var options = options(tmp, scripts: true)
+    options.backups = BackupStore(root: tmp.url.appendingPathComponent("backups"))
+    let steps: [PipelineStep] = [
+        .optimise(location: .temporary), .runScript(path: nil, code: "mv '\(tmp.url.path)/newer' '\(png.path)'"), .copy(to: png.path),
+    ]
+    let report = await PipelineRunner(engine: FakeEngine(recorder: Recorder())).run(steps: steps, on: [png], options: options)
+    #expect(report.files[0].status == .completed, "\(report.files[0].log)")
+    #expect(try Data(contentsOf: png).count == 500)
+    #expect(try options.backups?.entries().map { try Data(contentsOf: $0.backup) } == [newer])
+    #expect(options.backups?.entries().first?.placed == FileVersion(png), "Restore replaces this version and no other")
+}
+
+/// A script step takes what the input holds as the run's own, so that the run goes on. Restore must
+/// not: an edit made just before the script, allowed or not, is still someone's.
+@Test(arguments: [true, false]) func restoreKnowsOnlyWhatTheRunPlaced(scripts: Bool) async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png")
+    let edit = Data(repeating: 0x62, count: 700)
+    var options = options(tmp, scripts: scripts)
+    options.allowDelete = true
+    let backups = BackupStore(root: tmp.url.appendingPathComponent("backups"))
+    options.backups = backups
+    var engine = FakeEngine(recorder: Recorder())
+    engine.meanwhile = { if try Data(contentsOf: png).count == 500 { try edit.write(to: png, options: .atomic) } }
+    let steps: [PipelineStep] = [
+        .optimise(location: .temporary), .copy(to: png.path), .downscale(factor: 0.5, location: .temporary), .runScript(path: nil, code: "true"),
+    ]
+    let report = await PipelineRunner(engine: engine).run(steps: steps, on: [png], options: options)
+    #expect(report.files[0].status == (scripts ? .completed : .failed), "\(report.files[0].log)")
+    #expect(try Data(contentsOf: png) == edit)
+    let entry = try #require(report.files[0].originalBackup.flatMap { backups.entry(forBackup: $0) })
+    #expect(entry.placed != nil && entry.placed != FileVersion(png), "Restore sends the edit to the Trash instead of replacing it")
+}
+
+/// The original put back between two steps, over the input or over a file made elsewhere, is not what
+/// the next step works on: the run fails, and that file stays where it is.
+@Test(arguments: ["copy(to: \"next.png\")", "move(to: \"next.png\")", "rename(to: \"next.png\")", "downscale(factor: 0.5)", "runScript(code: \"true\")", "fork(location: temporary)", "delete(currentFile)"], [true, false])
+func eachStepWorksOnWhatTheLastOneLeft(next: String, inPlace: Bool) async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png"), export = tmp.url.appendingPathComponent("export.png")
+    let theirs = Data(repeating: 0x62, count: 700), file = inPlace ? png : export
+    var engine = FakeEngine(recorder: Recorder())
+    engine.afterwards = { try theirs.write(to: file, options: .atomic) }
+    let steps = try PipelineParser.parseSteps((inPlace ? "" : "copy(to: \"export.png\") -> ") + "optimise -> " + next)
+    let report = await PipelineRunner(engine: engine).run(steps: steps, on: [png], options: options(tmp, scripts: true))
+    #expect(report.files[0].cause == (inPlace ? .changedMeanwhile : .otherFileChanged), "\(report.files[0].log)")
+    #expect(try Data(contentsOf: file) == theirs)
+    #expect(!FileManager.default.fileExists(atPath: tmp.url.appendingPathComponent("next.png").path))
+    #expect(report.files[0].finalVersion != FileVersion(file))
+}
+
+/// A step that writes again where the run wrote before replaces only what the run left there.
+@Test(arguments: ["copy(to: \"export.png\")", "fork(location: \"export.png\")", "copy(to: \"export.png\") -> optimise"], ["copy(to: \"export.png\")", "delete(path: \"export.png\")"])
+func aFileTheRunMadeIsReplacedOnlyAsItLeftIt(first: String, last: String) async throws {
+    for edited in [true, false] {
+        let tmp = try TempDir()
+        let png = try tmp.file("cat.png"), export = tmp.url.appendingPathComponent("export.png")
+        let theirs = Data(repeating: 0x62, count: 700)
+        let steps = try PipelineParser.parseSteps("\(first) -> copy(to: \"temp.png\") -> \(last)")
+        let report = await runner(Recorder()).run(steps: steps, on: [png], options: options(tmp)) { progress in
+            if edited, progress.stepIndex == steps.count - 1, progress.stepFraction == 0 { try? theirs.write(to: export, options: .atomic) }
+        }
+        #expect(report.files[0].cause == (edited ? .otherFileChanged : nil), "\(report.files[0].log)")
+        if edited { #expect(try Data(contentsOf: export) == theirs) }
+    }
+}
+
+/// A link to the original in the place of a file the run made is the original put back too.
+@Test(arguments: [true, false])
+func aLinkToTheInputIsNotTheRunsFile(hard: Bool) async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png"), export = tmp.url.appendingPathComponent("export.png")
+    var engine = FakeEngine(recorder: Recorder())
+    engine.afterwards = {
+        try FileManager.default.removeItem(at: export)
+        if hard { try FileManager.default.linkItem(at: png, to: export) } else { try FileManager.default.createSymbolicLink(at: export, withDestinationURL: png) }
+    }
+    let steps = try PipelineParser.parseSteps("copy(to: \"export.png\") -> optimise -> copy(to: \"next.png\")")
+    let report = await PipelineRunner(engine: engine).run(steps: steps, on: [png], options: options(tmp))
+    #expect(report.files[0].cause == .otherFileChanged, "\(report.files[0].log)")
+    #expect(!FileManager.default.fileExists(atPath: tmp.url.appendingPathComponent("next.png").path))
+}
+
+/// What the run's own steps write to the input is no change of someone else's.
+@Test func aPipelineMayReplaceWhatItWrote() async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png")
+    var options = options(tmp)
+    options.allowDelete = true
+    let steps: [PipelineStep] = [.optimise(location: .inPlace), .downscale(factor: 0.5, location: .temporary), .copy(to: png.path)]
+    let report = await PipelineRunner(engine: FakeEngine(recorder: Recorder())).run(steps: steps, on: [png], options: options)
+    #expect(report.files[0].status == .completed, "\(report.files[0].log)")
+    #expect(try Data(contentsOf: png).count == 250)
+}
+
 @Test func counterGoesUpPerFile() async throws {
     let tmp = try TempDir()
     let a = try tmp.file("a.png"), b = try tmp.file("b.png")

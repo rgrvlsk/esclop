@@ -140,7 +140,8 @@ holds the rest, in folders by feature:
   floating results: one `BatchRow` per file, filled by the same `AppModel.run` and work gate.
   Rows are added when the batch opens, so the window lists every file at once; a paused batch
   holds files before the gate and sends back a file that reached it meanwhile. `Batch` holds
-  the aggregate figures, `BatchPresentation` the copy, `BatchView` and `BatchWindowController`
+  the aggregate figures, `BatchPresentation` the copy, `BatchFigures` what the header
+  shows of it (read at most ten times a second while files run), `BatchView` and `BatchWindowController`
   the window, which comes forward without taking focus.
 - `Options`: the options popover (DESIGN.md › Options popover). `OptionsModel` holds one
   popover's state; `OptimiseChoice` is a choice as a value that writes the fields of an
@@ -188,7 +189,11 @@ holds the rest, in folders by feature:
   before anything reads the disk, and leaves every other path to `WatchPlan`. `FileSettle` waits until a file's size and modification date
   stop changing. `WatchedFolders` ties them to the model: files of one kind arriving within a
   second form a `Burst`, a burst above the kind's count is left alone with a notice, the rest
-  settle, are decided again and go to `AppModel.optimise` or `AppModel.runPipeline`. The model
+  settle, are decided again and go to `AppModel.optimise` or `AppModel.runPipeline`. A fresh
+  screenshot (its name, its folder, renamed into place, dated in the last minute, a whole PNG)
+  that comes alone starts at once and still counts in its burst; if the burst turns out too large,
+  the notice says that the first had started and only the others were left alone. A file that changed while its job
+  ran (`EsclopError.changedMeanwhile`) shows nothing and gets one more pass, once it is still. The model
   remembers what it wrote for three seconds (`wasJustWritten`), and the optimised mark covers the
   rest, so a result is never picked up again. `AppServices` refreshes the watcher when the
   lists, the pause, the pipelines folder or the mounted disks change. `FolderOverview` combines

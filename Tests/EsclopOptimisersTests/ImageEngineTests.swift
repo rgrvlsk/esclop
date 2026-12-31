@@ -196,6 +196,24 @@ import UniformTypeIdentifiers
         #expect(Inspect.size(long.output)! == (200, 150))
     }
 
+    /// Vision waits for Swift's own threads: asked from all of them at once, it never ended.
+    @Test func manySmartCropsAtOnceEnd() async throws {
+        let world = try await TestWorld()
+        defer { Task { await world.finish() } }
+        let jpeg = world.file("wide.jpg")
+        try Fixture.jpeg(jpeg, width: 400, height: 300)
+        try await withThrowingTaskGroup(of: (Int, Int)?.self) { group in
+            for _ in 0 ..< ProcessInfo.processInfo.activeProcessorCount * 3 {
+                group.addTask {
+                    let request = world.request(jpeg, location: .temporary)
+                    let result = try await world.engine.crop(jpeg, to: CropSize(width: 100, height: 100, smart: true), request: request, progress: { _ in })
+                    return Inspect.size(result.output)
+                }
+            }
+            for try await size in group { #expect(size! == (100, 100)) }
+        }
+    }
+
     /// A damaged image says so plainly, and a file of another kind is still unsupported.
     @Test func aDamagedImageIsUnreadable() async throws {
         let world = try await TestWorld()
@@ -249,9 +267,32 @@ import UniformTypeIdentifiers
         #expect(result.steps.last?.hasPrefix("Fit under") == true)
 
         // Already under: nothing to do, the file stays as it is.
-        let roomy = try await world.engine.fit(jpeg, underBytes: Inspect.bytes(jpeg) * 2, request: world.request(jpeg), progress: { _ in })
+        var keep = world.request(jpeg)
+        keep.stripMetadata = false
+        let roomy = try await world.engine.fit(jpeg, underBytes: Inspect.bytes(jpeg) * 2, request: keep, progress: { _ in })
         #expect(roomy.output == jpeg)
         #expect(roomy.bytesAfter == roomy.bytesBefore)
+
+        // Elsewhere, a copy lands where asked, also over a file that is there.
+        let content = try Data(contentsOf: jpeg)
+        for name in ["new.jpg", "taken.jpg"] {
+            let named = world.file(name)
+            if name == "taken.jpg" { try Data("older".utf8).write(to: named) }
+            var request = world.request(jpeg, location: .path(named.path))
+            request.stripMetadata = false
+            let copied = try await world.engine.fit(jpeg, underBytes: content.count * 2, request: request, progress: { _ in })
+            #expect(copied.output.lastPathComponent == name)
+            #expect(try Data(contentsOf: named) == content, "\(name)")
+        }
+        #expect(try world.backups.entries().contains { try Data(contentsOf: $0.backup) == Data("older".utf8) })
+
+        // Not under the name of another format.
+        var misnamed = world.request(jpeg, location: .path(world.file("wrong.png").path))
+        misnamed.stripMetadata = false
+        await #expect(throws: EsclopError.self) {
+            try await world.engine.fit(jpeg, underBytes: content.count * 2, request: misnamed, progress: { _ in })
+        }
+        #expect(!FileManager.default.fileExists(atPath: world.file("wrong.png").path))
 
         // Impossible targets fail without touching the file.
         let before = Inspect.bytes(jpeg)
@@ -259,6 +300,27 @@ import UniformTypeIdentifiers
             try await world.engine.fit(jpeg, underBytes: 200, request: world.request(jpeg), progress: { _ in })
         }
         #expect(Inspect.bytes(jpeg) == before)
+    }
+
+    /// The engine answers with its smallest try when nothing fits: that was reported as a success,
+    /// and took the file's place.
+    @Test(.enabled(if: Harness.hasRealEngine)) func aFitThatCannotBeMadeFails() async throws {
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        let photo = world.file("photo.jpg")
+        try Fixture.jpeg(photo, width: 800, height: 600)
+        let before = try Data(contentsOf: photo)
+        for format in [nil, .png, .webp, .avif] as [OutputFormat?] {
+            var request = world.request(photo)
+            request.format = format
+            let error = await #expect(throws: EsclopError.self, "\(String(describing: format))") {
+                try await world.engine.fit(photo, underBytes: 99, request: request, progress: { _ in })
+            }
+            guard case let .cannotFit(limit, smallest?) = error else { Issue.record("\(String(describing: error))"); continue }
+            #expect(limit == 99 && smallest > 99)
+            #expect(try Data(contentsOf: photo) == before)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: world.folder.path).filter { $0.hasPrefix("photo") } == ["photo.jpg"])
+        }
     }
 
     @Test func stripMetadataRemovesGPS() async throws {
@@ -542,7 +604,7 @@ import UniformTypeIdentifiers
         #expect(world.backups.entries().count == 1)
         let again = world.file("agent.png")
         try Fixture.png(again)
-        await #expect(throws: EsclopError.notPermitted(ResultWriter.agentOverwriteMessage)) {
+        await #expect(throws: EsclopError.notPermitted(EsclopError.agentOverwriteMessage)) {
             try await world.engine.optimise(again, request: world.request(again, origin: .mcp, location: .path("%d/%f.%e")), progress: { _ in })
         }
     }
@@ -650,7 +712,8 @@ import UniformTypeIdentifiers
         try Fixture.jpeg(jpeg, width: 640, height: 480)
         for (page, type) in [(png, UTType.png), (jpeg, .jpeg)] {
             let before = Inspect.bytes(page)
-            await world.engine.optimiseNewImage(page)
+            let made = await world.engine.optimiseNewImage(MadeFile(url: page, version: FileVersion(page)))
+            #expect(made.version == FileVersion(page))
             #expect(Inspect.bytes(page) < before, "\(page.lastPathComponent)")
             #expect(Inspect.type(page) == type)
         }

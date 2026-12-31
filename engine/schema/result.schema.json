@@ -143,6 +143,32 @@
         }
       ]
     },
+    "PrivateData": {
+      "description": "What a picture has beside what shows it.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "none"
+          ]
+        },
+        {
+          "description": "Metadata, or data of no known use.",
+          "type": "string",
+          "const": "removable"
+        },
+        {
+          "description": "Also a video or more pictures (a Motion Photo), which a strip takes with it.",
+          "type": "string",
+          "const": "attached"
+        },
+        {
+          "description": "The file's structure cannot be followed to its end.",
+          "type": "string",
+          "const": "unreadable"
+        }
+      ]
+    },
     "ProbeInfo": {
       "description": "What `probe` found out about the input.",
       "type": "object",
@@ -219,6 +245,17 @@
           "format": "uint8",
           "maximum": 255,
           "minimum": 0
+        },
+        "private_data": {
+          "description": "JPEG, PNG and WebP: what `metadata.strip` removes that says more than how to show the picture.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrivateData"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "progressive": {
           "description": "JPEG: progressive scans.",

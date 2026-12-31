@@ -19,6 +19,7 @@ pub mod quality;
 pub mod schema;
 pub mod server;
 pub mod synth;
+pub mod xmp;
 
 use ctx::Ctx;
 use error::{EngineError, ErrorCode, Result};

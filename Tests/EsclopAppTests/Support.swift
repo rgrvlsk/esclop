@@ -65,6 +65,15 @@ final class FitRefusal: @unchecked Sendable {
     }
 }
 
+/// Edits someone makes to a file while the test engine works on it, one per job. The engine then
+/// leaves the file alone, as `EsclopEngine` does (ChangedSourceTests).
+final class Meanwhile: @unchecked Sendable {
+    private let lock = NSLock()
+    private var edits: [@Sendable (URL) async -> Void] = []
+    func edit(_ change: @escaping @Sendable (URL) async -> Void) { lock.withLock { edits.append(change) } }
+    func next() -> (@Sendable (URL) async -> Void)? { lock.withLock { edits.isEmpty ? nil : edits.removeFirst() } }
+}
+
 struct ShrinkingEngine: OptimisationEngine {
     var factor = 0.4
     var backups: URL
@@ -76,11 +85,18 @@ struct ShrinkingEngine: OptimisationEngine {
     /// Where `.temporary` results go; `.sameFolder` ones go beside the source, the rest in place.
     var temporaryRoot: URL?
     var fitRefusal: FitRefusal?
+    var meanwhile: Meanwhile?
+    /// What someone does to a file right after its result is in place, before the app hears of it.
+    var afterwards: Meanwhile?
 
     func optimise(_ source: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult {
         log?.add(request)
         progress(OptimisationProgress(requestID: request.id, source: source, fraction: 0.5))
         if delay > .zero { try await Task.sleep(for: delay) }
+        if let edit = meanwhile?.next() {
+            await edit(source)
+            throw EsclopError.changedMeanwhile
+        }
         if let failing {
             if failing.contains(source.lastPathComponent) { throw failure ?? .toolMissing("ffmpeg") }
         } else if let failure {
@@ -92,25 +108,35 @@ struct ShrinkingEngine: OptimisationEngine {
             let output = request.location.destination(for: source, extension: source.pathExtension, temporaryRoot: temporaryRoot)
             try Paths.ensure(output.deletingLastPathComponent())
             try Data(repeating: 0x42, count: Int(Double(before) * factor)).write(to: output)
-            return OptimisationResult(
+            var result = OptimisationResult(
                 id: request.id, source: source, output: output, kind: MediaKind.of(source) ?? .image,
                 bytesBefore: before, bytesAfter: AppModel.size(of: output), startedAt: started, finishedAt: Date()
             )
+            result.placed = FileVersion(output)
+            return result
         }
         if request.location == .sameFolder {
             let output = try OutputPlanner.destination(for: source, location: .sameFolder, suffix: "optimised")
             try Data(repeating: 0x42, count: Int(Double(before) * factor)).write(to: output)
-            return OptimisationResult(
+            var result = OptimisationResult(
                 id: request.id, source: source, output: output, kind: MediaKind.of(source) ?? .image,
                 bytesBefore: before, bytesAfter: AppModel.size(of: output), startedAt: started, finishedAt: Date()
             )
+            result.placed = FileVersion(output)
+            return result
         }
-        let backup = try OutputPlanner.backup(source, into: backups)
+        let store = BackupStore(root: backups)
+        let entry = try store.backUp(source), backup = entry.backup
         try Data(repeating: 0x42, count: Int(Double(before) * factor)).write(to: source)
-        return OptimisationResult(
+        try store.setOutput(source, for: entry)
+        var result = OptimisationResult(
             id: request.id, source: source, output: source, backup: backup, kind: MediaKind.of(source) ?? .image,
             bytesBefore: before, bytesAfter: AppModel.size(of: source), startedAt: started, finishedAt: Date()
         )
+        result.placed = FileVersion(source)
+        request.pipelineInput?.wrote(result.placed, at: source)
+        await afterwards?.next()?(source)
+        return result
     }
 
     func convert(_ source: URL, to format: OutputFormat, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult { try await optimise(source, request: request, progress: progress) }
@@ -140,6 +166,8 @@ struct Harness {
     let requests = RequestLog()
     let announcements = Revealed()
     let fitRefusal = FitRefusal()
+    let meanwhile = Meanwhile()
+    let afterwards = Meanwhile()
 
     final class Revealed: @unchecked Sendable {
         var urls: [URL] = []
@@ -153,7 +181,7 @@ struct Harness {
             engine: ShrinkingEngine(
                 backups: locations.backups, failure: failure, failing: failing, delay: delay, log: requests,
                 temporaryRoot: temp.url.appendingPathComponent("esclop-temporary", isDirectory: true),
-                fitRefusal: fitRefusal
+                fitRefusal: fitRefusal, meanwhile: meanwhile, afterwards: afterwards
             ),
             engineName: "test", settings: RegistrySettingsProvider(store: settings.store),
             pipelines: PipelineStore(directory: locations.pipelines, useTrash: false),

@@ -31,6 +31,13 @@ public final class KeptOutputs: @unchecked Sendable {
             request.locationFromSettings = nil
             request.showResultUI = false
             request.protectedOriginals = nil
+            // Which version it must be is the job's to check; its content is in the key.
+            request.sourceVersion = nil
+            request.askedVersions = nil
+            request.workingCopies = nil
+            request.staysHere = nil
+            request.knownVersion = nil
+            request.askedPipeline = nil
             // The origin counts only through these two.
             request.origin = .app
             request.stripMetadata = plan.strip
@@ -58,6 +65,7 @@ public final class KeptOutputs: @unchecked Sendable {
         let key: Key
         let produced: Produced
         let bytes: Int
+        let version: FileVersion
     }
 
     /// Past either limit the oldest go.
@@ -67,6 +75,7 @@ public final class KeptOutputs: @unchecked Sendable {
     private let root: URL
     private let lock = NSLock()
     private var entries: [Entry] = []
+    private var closed = 0
 
     public init(root: URL = Paths.temporary.appendingPathComponent("kept", isDirectory: true), maximumBytes: Int = 200_000_000) {
         self.root = root
@@ -75,8 +84,12 @@ public final class KeptOutputs: @unchecked Sendable {
 
     var isEmpty: Bool { lock.withLock { entries.isEmpty } }
 
-    /// Keeps a copy of `produced` (a clone on APFS, so it takes no time or space of its own).
-    func keep(_ produced: Produced, for key: Key) {
+    /// How many times the popover has closed: an estimate reads it as it starts.
+    var closings: Int { lock.withLock { closed } }
+
+    /// Keeps a copy of `produced` (a clone on APFS, so it takes no time or space of its own),
+    /// unless the popover closed since `closings` was read: nothing would delete it then.
+    func keep(_ produced: Produced, for key: Key, closings: Int) {
         let bytes = fileSize(produced.url)
         guard bytes > 0, bytes <= maximumBytes else { return }
         let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -89,9 +102,14 @@ public final class KeptOutputs: @unchecked Sendable {
             try? FileManager.default.removeItem(at: folder)
             return
         }
+        let version = FileVersion.asked(kept.url)
         lock.withLock {
+            guard closed == closings else {
+                try? FileManager.default.removeItem(at: folder)
+                return
+            }
             drop { $0.key == key }
-            entries.append(Entry(key: key, produced: kept, bytes: bytes))
+            entries.append(Entry(key: key, produced: kept, bytes: bytes, version: version))
             while entries.count > Self.maximumFiles || entries.reduce(0, { $0 + $1.bytes }) > maximumBytes {
                 let oldest = entries.removeFirst()
                 try? FileManager.default.removeItem(at: oldest.produced.url.deletingLastPathComponent())
@@ -100,11 +118,22 @@ public final class KeptOutputs: @unchecked Sendable {
     }
 
     /// The kept file for `key`, copied into `work`; it stays kept for a choice made again.
+    /// Only as it was made: it takes the original's place, so another file there is dropped.
     func copy(for key: Key, into work: WorkFolder) -> Produced? {
         lock.withLock {
-            guard var produced = entries.last(where: { $0.key == key })?.produced else { return nil }
+            guard let entry = entries.last(where: { $0.key == key }) else { return nil }
+            var produced = entry.produced
             let target = work.file(produced.url.lastPathComponent)
-            guard (try? FileManager.default.copyItem(at: produced.url, to: target)) != nil else { return nil }
+            do {
+                try entry.version.checkStillThere(produced.url)
+                try FileManager.default.copyItem(at: produced.url, to: target)
+                // Afterwards too, so that it holds for the whole of the copy.
+                try entry.version.checkStillThere(produced.url)
+            } catch {
+                try? FileManager.default.removeItem(at: target)
+                drop { $0.key == key }
+                return nil
+            }
             produced.url = target
             return produced
         }
@@ -112,7 +141,10 @@ public final class KeptOutputs: @unchecked Sendable {
 
     /// The popover closed.
     public func removeAll() {
-        lock.withLock { drop { _ in true } }
+        lock.withLock {
+            closed += 1
+            drop { _ in true }
+        }
     }
 
     private func drop(_ matches: (Entry) -> Bool) {

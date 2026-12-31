@@ -65,8 +65,9 @@ The library is fuzzed with cargo-fuzz (see below).
 ## Memory
 
 A rewrite holds what it decodes (parsed objects, font programs) within the memory budget, 256 MB
-by default, besides the file itself; images are decoded a few at a time on top. Inputs over 1 GB
-are left as they are. While a file is parsed it is copied once, so for files over roughly 256 MB
+by default, besides the file itself; images are decoded a few at a time on top, each reserving
+the most its path allocates from a pool of 256 MB. Files that decode to more than 16 GB in total (or
+64 times their size) and inputs over 1 GB are left as they are. While a file is parsed it is copied once, so for files over roughly 256 MB
 the peak is about twice the file's size.
 
 ## Interface

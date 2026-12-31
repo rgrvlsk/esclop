@@ -10,7 +10,14 @@ import Foundation
 // ponytail: blanks the items in place instead of dropping them. Dropping them would shift every
 // offset after the `meta` box (`iloc`, and a `moov`'s chunk offsets) to save a few hundred bytes.
 enum HEIFMetadata {
-    /// `file` with its Exif and XMP items blanked; the same bytes when it has none. nil for a
+    /// Whether a Motion Photo's video comes with the picture, in a box of its own.
+    static func hasVideo(_ file: Data) -> Bool {
+        let bytes = [UInt8](file)
+        return boxes(bytes, from: 0, to: bytes.count)?.contains { $0.type == "mpvd" } == true
+    }
+
+    /// `file` with its Exif and XMP items blanked and without a Motion Photo's video, which has a
+    /// place and a date of its own; the same bytes when it has none. nil for a
     /// structure this does not read: the caller then re-encodes.
     /// - Parameters:
     ///   - orientation: the Exif orientation to keep (1-8), if the source had one.
@@ -69,6 +76,15 @@ enum HEIFMetadata {
                 written += extent.length
             }
         }
+        for video in top.reversed() where video.type == "mpvd" {
+            if video.end == bytes.count {
+                bytes.removeSubrange(video.start...)
+            } else {
+                // An empty box as long: what follows keeps its offsets.
+                bytes.replaceSubrange(video.start + 4 ..< video.start + 8, with: Array("free".utf8))
+                bytes.replaceSubrange(video.body ..< video.end, with: repeatElement(0, count: video.end - video.body))
+            }
+        }
         return Data(bytes)
     }
 
@@ -76,6 +92,7 @@ enum HEIFMetadata {
 
     struct Box {
         var type: String
+        var start: Int
         /// Where the box's content starts, after its size and type.
         var body: Int
         var end: Int
@@ -95,7 +112,7 @@ enum HEIFMetadata {
                 size = to - start
             }
             guard size >= reader.at - start, size <= to - start else { return nil }
-            found.append(Box(type: type, body: reader.at, end: start + size))
+            found.append(Box(type: type, start: start, body: reader.at, end: start + size))
             reader.at = start + size
         }
         return found

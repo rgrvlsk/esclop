@@ -208,6 +208,33 @@ public struct OptimisationRequest: Codable, Identifiable, Sendable {
     public var locationFromSettings: Bool?
     /// Originals protected across every step and retry of an Option-drop.
     package var protectedOriginals: ProtectedOriginals?
+    /// The input of the pipeline this request is a step of.
+    package var pipelineInput: PipelineInput?
+    /// The only version of the source this request is for, when whoever asks has seen one: no result
+    /// of another is placed anywhere. nil: the version there when the work begins.
+    package var sourceVersion: FileVersion?
+    /// The same for each of `sources`, by path, as they were when the person or agent asked: a job
+    /// can wait for its turn, or for the app to start.
+    package var askedVersions: [String: FileVersion]?
+    /// Which of `sources`, by path, are copies made for an agent's workflow, not the person's files.
+    package var workingCopies: [String]?
+    /// Its results are never uploaded on their own: nobody can tell that the source is still the
+    /// file the person means.
+    package var staysHere: Bool?
+    /// The source as an earlier result, a card or the clipboard knows it. Another file there by the
+    /// time the job starts is worked on, but the result stays here (`staysHere`).
+    package var knownVersion: FileVersion?
+    /// The job's pipeline as it was when asked for, encoded, for the app to run and check instead of
+    /// what its name stands for by then. Only on the way to the app.
+    package var askedPipeline: Data?
+
+    /// The request for one of its sources, held to the version it was asked for.
+    package func asked(for source: URL) -> OptimisationRequest {
+        guard let version = askedVersions?[source.path] else { return self }
+        var one = self
+        one.sourceVersion = version
+        return one
+    }
     /// Also try a PNG without transparency as JPEG and keep the JPEG when it is much smaller.
     /// nil follows the "adaptive image format" setting.
     public var adaptiveImageFormat: Bool?
@@ -268,6 +295,23 @@ public struct OptimisationResult: Codable, Identifiable, Sendable {
     /// The request that made it: every file of a multi-file job shares it, while `id` is this
     /// result's own. Nil in lines written before 0.2, where `id` was the request's.
     public var requestID: UUID?
+    /// A pipeline left nothing to upload on its own: a filter stopped the file before the last step,
+    /// whatever ran before it, or the file it ended with is gone. nil for any other result.
+    public var leftNothing: Bool?
+    /// The version put at `output`: the one an upload of this result sends, and the only one
+    /// Restore replaces. In the log, not on the wire.
+    package var placed: FileVersion?
+    /// The version of `source` another run starts from, when there is no backup: the one it was made
+    /// from, or the one left there when `output` is the same file. In the log (`ResultsLog`), not on the wire; nil in lines written before 0.2.4.
+    package var madeFrom: FileVersion?
+    /// Its request's `staysHere`: another run of this result is not uploaded on its own either. In
+    /// the log, not on the wire.
+    package var staysHere: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, source, output, backup, kind, bytesBefore, bytesAfter, width, height, duration, startedAt, finishedAt
+        case steps, link, origin, requestID, leftNothing
+    }
 
     public init(
         id: UUID = UUID(), source: URL, output: URL, backup: URL? = nil, kind: MediaKind,
@@ -306,7 +350,8 @@ public enum EsclopError: Error, Codable, Equatable, Sendable, CustomStringConver
     case toolFailed(tool: String, exitCode: Int32, stderr: String)
     case alreadySmaller
     /// Unchanged, as `alreadySmaller`, and its metadata stays: with strip on, removing it would
-    /// have made the file larger (a picture ImageIO must re-encode). Its code is `alreadySmaller`.
+    /// have made the file larger (a picture ImageIO must re-encode) or taken more than metadata (a
+    /// Motion Photo's video), or the file cannot be followed to its end. Its code is `alreadySmaller`.
     case metadataKept
     case cancelled
     case notPermitted(String)
@@ -342,6 +387,14 @@ public enum EsclopError: Error, Codable, Equatable, Sendable, CustomStringConver
     /// the file.
     public static let noReadPermission = "L’Esclop has no permission to read this file."
 
+    /// Someone changed or replaced the file after it was read for the job: the result is dropped,
+    /// never put over the newer version. One sentence for people, translated by the app.
+    public static let changedMeanwhile = EsclopError.other("The file changed while L’Esclop was working on it, so the new version was left as it is.")
+
+    /// The same for a file of a workflow other than its input, such as a copy it made: running the
+    /// workflow again would write over what someone did there.
+    public static let otherFileChanged = EsclopError.other("Another file changed while the workflow was using it, so it was left as it is.")
+
     /// "This file isn’t a video L'Esclop can read. It may be damaged."
     public static func unreadableMessage(_ kind: MediaKind) -> String {
         switch kind {
@@ -359,7 +412,7 @@ public enum EsclopError: Error, Codable, Equatable, Sendable, CustomStringConver
         case let .toolMissing(t): return "Missing tool: \(t)"
         case let .toolFailed(tool, code, stderr): return "\(tool) failed (\(code)): \(stderr)"
         case .alreadySmaller: return "The file is already as small as it gets"
-        case .metadataKept: return "Metadata kept (removing it would make the file larger)"
+        case .metadataKept: return "Metadata kept (removing it would enlarge or damage the file)"
         case .cancelled: return "Cancelled"
         case let .notPermitted(why): return "Not permitted: \(why)"
         case let .invalidPipeline(why): return "Invalid pipeline: \(why)"
@@ -407,4 +460,9 @@ public protocol OptimisationEngine: Sendable {
     func fit(_ source: URL, underBytes: Int, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult
     func stripMetadata(_ source: URL, request: OptimisationRequest) async throws -> OptimisationResult
     func supports(_ url: URL) -> Bool
+}
+
+package extension EsclopError {
+    static let agentOverwriteMessage =
+        "agents may not overwrite originals. Choose another output location, or allow it in Settings → Agents (esclop://settings/agents/allowOverwriteOriginals)"
 }

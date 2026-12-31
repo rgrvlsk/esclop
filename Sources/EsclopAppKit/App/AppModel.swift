@@ -24,6 +24,8 @@ public final class AppModel {
     /// three-second protection), so a result written in place is never optimised again.
     @ObservationIgnored var recentlyWritten: [String: Date] = [:]
     static let writeProtection: TimeInterval = 3
+    /// Makes the copy an upload sends; a slow one in tests.
+    @ObservationIgnored var copyForUpload: @Sendable (URL, FileVersion?) async -> Result<UploadCopy, EsclopError> = { await UploadCopy.make(of: $0, version: $1) }
     /// Every pasteboard read and write for results, and what the clipboard holds.
     @ObservationIgnored let clipboard: ClipboardKeeper
     /// Fetches a copied web address (`WebDownload.fetch`); a fake in tests.
@@ -79,10 +81,15 @@ public final class AppModel {
     @ObservationIgnored var restoredIDs = Set<UUID>()
     /// Results whose original is being put back now (`putBack`).
     @ObservationIgnored var restoringIDs = Set<UUID>()
+    /// Results someone asked to undo, from the click until all of them are back.
+    @ObservationIgnored var undoIDs = Set<UUID>()
+    /// Results recorded while their original was being put back: Recent may have dropped them by the
+    /// time it is.
+    @ObservationIgnored private var endedMeanwhile: [OptimisationResult] = []
     /// Reads Recent from the log at launch; Clear stops it, so cleared names never come back.
     @ObservationIgnored private var loadingRecent: Task<Void, Never>?
     /// An ⌥-drop's copies a pipeline runs on, by path, with the original each stands for.
-    @ObservationIgnored var dropCopies: [String: URL] = [:]
+    @ObservationIgnored var dropCopies: [String: (original: URL, version: FileVersion?, madeFrom: FileVersion?)] = [:]
     @ObservationIgnored var onCardsChange: (() -> Void)?
     /// Replaces the auto-hide delays from the settings (tests).
     @ObservationIgnored public var hideDelayOverride: Duration?
@@ -265,6 +272,12 @@ public final class AppModel {
     @ObservationIgnored var onPauseChange: (() -> Void)?
     /// Opens the compare window on a result.
     @ObservationIgnored public var onCompare: ((OptimisationResult) -> Void)?
+    /// The uploads of results, by turn, with the results' `restoreKeys`.
+    @ObservationIgnored var uploadsUnderWay: [UUID: (keys: Set<UUID>, task: Task<Void, Never>)] = [:]
+    /// Opens a file with an app.
+    @ObservationIgnored var openWithApp: (URL, URL) -> Void = { file, app in
+        NSWorkspace.shared.open([file], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+    }
     /// Gives the floating panel's keys back to the app in front (`returnKeys(from:)`).
     @ObservationIgnored var onReturnKeys: (() -> Void)?
     /// Opens the pipeline editor, on a pipeline when one is named.
@@ -287,14 +300,27 @@ public final class AppModel {
     /// window when it brings `batchWindowFrom` files or more. `events` reports each file as it
     /// finishes (the IPC reply stream). Cancelling the calling task stops every file. `copy` is
     /// the clipboard copy the files came from: its app for a pipeline's `if(copiedBy:)`, its change
-    /// count for the links the job makes later.
+    /// count for the links the job makes later. `watched`: a watched folder runs it, and runs it
+    /// again by itself when the file changed meanwhile, so that failure shows nothing.
     @discardableResult
     public func run(
         _ job: OptimisationJob, displayName: String? = nil, context: CardContext? = nil, reusing existing: ResultCard? = nil,
-        batch: Batch? = nil, copy: ClipboardCopy? = nil,
+        batch: Batch? = nil, copy: ClipboardCopy? = nil, watched: Bool = false,
         events: @escaping @Sendable (JobEvent) -> Void = { _ in },
         onResult: ((OptimisationResult) -> Void)? = nil
     ) async -> JobReport {
+        await run(job, displayName: displayName, context: context, reusing: existing, batch: batch, copy: copy, held: nil, watched: watched, events: events, onResult: onResult)
+    }
+
+    /// `held`: the job's pipeline as it was when someone asked for the job; nil: as it is now.
+    @discardableResult
+    func run(
+        _ job: OptimisationJob, displayName: String? = nil, context: CardContext? = nil, reusing existing: ResultCard? = nil,
+        batch: Batch? = nil, copy: ClipboardCopy? = nil, held: HeldPipeline?, watched: Bool = false,
+        events: @escaping @Sendable (JobEvent) -> Void = { _ in },
+        onResult: ((OptimisationResult) -> Void)? = nil
+    ) async -> JobReport {
+        let held = held ?? pipelineHeld(for: job)
         let batch = batch ?? (existing == nil && job.request.showResultUI && job.request.sources.count >= batchThreshold
             ? openBatch(origin: job.request.origin) : nil)
         // A fork shows as a result of its own beside a single floating result, not in a batch.
@@ -302,15 +328,22 @@ public final class AppModel {
         let desktop = AppDesktop(model: self, original: single.map { ($0, Self.size(of: $0)) })
         // The clipboard as the job starts: a link it makes later goes on it only if nothing was
         // copied after (an automatic upload's, a pipeline's upload step's).
-        let linksSince = linkBaseline(for: job, copy: copy)
-        let executor = executor(
-            for: job.request.origin, desktop: job.request.origin == .mcp ? nil : desktop, sourceApp: copy?.app
-        ) { [weak self] link in await self?.pipelineLink(link, since: await linksSince?.value, batch: batch) }
+        let linksSince = linkBaseline(for: job, held: held, copy: copy)
+        // Made anew for a batch row that runs again: the agent permissions may be others by then.
+        let origin = job.request.origin
+        let executorNow = { [weak self, weak batch] (held: HeldPipeline?, linksSince: Task<Int, Never>?) -> JobExecutor? in
+            var executor = self?.executor(for: origin, desktop: origin == .mcp ? nil : desktop, sourceApp: copy?.app) { [weak self, weak batch] link in
+                await self?.pipelineLink(link, since: await linksSince?.value, batch: batch)
+            }
+            executor?.hold(held)
+            return executor
+        }
+        guard let executor = executorNow(held, linksSince) else { return JobReport(route: "app") }
         var tasks: [(URL, Task<Result<OptimisationResult, PipelineStepFailure>, Never>)] = []
         for source in job.request.sources {
             if let batch {
                 let row = batch.row(for: source, bytes: Self.size(of: source))
-                tasks.append((source, startRow(row, in: batch, job: job, executor: executor, linksSince: linksSince, events: events, onResult: onResult)))
+                tasks.append((source, startRow(row, in: batch, job: job, held: held, executor: executor, executorNow: executorNow, linksSince: linksSince, watched: watched, events: events, onResult: onResult)))
                 continue
             }
             let card: ResultCard?
@@ -321,16 +354,29 @@ public final class AppModel {
                 card = job.request.showResultUI ? addCard(for: source, job: job, displayName: displayName, context: context) : nil
             }
             let cardless = card == nil ? UUID() : nil
-            let task = Task { await self.process(source, job: job, executor: executor, card: card, cardless: cardless, linksSince: linksSince, events: events, onResult: onResult) }
+            let asked = versionAsked(of: source, job: job)
+            let task = Task { [executor] in await self.process(source, asked: asked, job: job, held: held, executor: executor, card: card, cardless: cardless, linksSince: linksSince, watched: watched, events: events, onResult: onResult) }
             card?.cancelWork = { task.cancel() }
             if let cardless { cardlessWork.append(WorkingFile(id: cardless, name: displayName ?? source.lastPathComponent) { task.cancel() }) }
             card?.retry = { [weak self, weak card] in
                 guard let self else { return }
-                if let card { self.dismiss(card) }
                 var again = job
                 again.request.id = UUID()
                 again.request.sources = [source]
-                Task { await self.run(again, displayName: displayName, context: context, copy: copy, onResult: onResult) }
+                let held = self.pipelineHeld(for: again)
+                again.request.askedVersions = [source.path: .asked(source)]
+                do {
+                    var executor = self.executor(for: again.request.origin)
+                    executor.hold(held)
+                    try self.checkPermissions(for: again, executor: executor, isRetry: true)
+                } catch {
+                    guard let card else { return }
+                    card.phase = .failed(CardPresentation.message(for: error))
+                    self.announce(card.presentation.accessibilityLabel)
+                    return
+                }
+                if let card { self.dismiss(card) }
+                Task { [again] in await self.run(again, displayName: displayName, context: context, copy: copy, held: held, onResult: onResult) }
             }
             tasks.append((source, task))
         }
@@ -352,6 +398,25 @@ public final class AppModel {
         }
     }
 
+    /// The job's pipeline as it is now; nil when it runs none.
+    func pipelineHeld(for job: OptimisationJob) -> HeldPipeline? {
+        if case let .pipeline(name) = job.operation { HeldPipeline(name, in: service.context.pipelines) } else { nil }
+    }
+
+    /// Whether the job sends its files away: an upload, a workflow with a step that does, or one
+    /// whose results are uploaded on their own.
+    func sendsFiles(_ job: OptimisationJob, held: HeldPipeline?) -> Bool {
+        if case .upload = job.operation { return true }
+        return held?.sendsFiles == true || uploadsAutomatically(job, held: held)
+    }
+
+    /// The version of `source` the job is for, taken before its task waits for its turn: the one
+    /// whoever asked saw, or the one there now. It binds only a job that sends files as it starts
+    /// (`process`), since automatic uploads can be turned on in between.
+    private func versionAsked(of source: URL, job: OptimisationJob) -> FileVersion {
+        job.request.askedVersions?[source.path] ?? .asked(source)
+    }
+
     // MARK: Batches
 
     /// Files from this many on go to the batch window.
@@ -368,28 +433,51 @@ public final class AppModel {
 
     /// Runs one file of a batch; its row can stop it and run it again.
     private func startRow(
-        _ row: BatchRow, in batch: Batch, job: OptimisationJob, executor: JobExecutor, linksSince: Task<Int, Never>?,
-        events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
+        _ row: BatchRow, in batch: Batch, job: OptimisationJob, held: HeldPipeline?, executor: JobExecutor, executorNow: @escaping (HeldPipeline?, Task<Int, Never>?) -> JobExecutor?,
+        linksSince: Task<Int, Never>?, watched: Bool = false, events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) -> Task<Result<OptimisationResult, PipelineStepFailure>, Never> {
         let source = row.source
         var single = job
         single.request.sources = [source]
+        let asked = versionAsked(of: source, job: job)
         let task = Task {
-            await self.process(source, job: single, executor: executor, card: nil, row: row, batch: batch, linksSince: linksSince, events: events, onResult: onResult)
+            await self.process(source, asked: asked, job: single, held: held, executor: executor, card: nil, row: row, batch: batch, linksSince: linksSince, watched: watched, events: events, onResult: onResult)
         }
         row.cancel = { task.cancel() }
+        holdRetry(of: row, in: batch, job: single, executorNow: executorNow, linksSince: linksSince, onResult: onResult)
+        return task
+    }
+
+    /// What Try Again and a selection's new choice run on a row: `job` with their change, which the
+    /// row holds from then on, also when the permissions refuse it.
+    private func holdRetry(
+        of row: BatchRow, in batch: Batch, job: OptimisationJob, executorNow: @escaping (HeldPipeline?, Task<Int, Never>?) -> JobExecutor?,
+        linksSince: Task<Int, Never>?, onResult: ((OptimisationResult) -> Void)?
+    ) {
+        let source = row.source
         row.runAgain = { [weak self, weak row, weak batch] change in
             guard let self, let row, let batch, row.isFinished else { return }
+            var again = job
+            again.request.id = UUID()
+            again.request.askedVersions = [source.path: .asked(source)]
+            change(&again)
+            let held = self.pipelineHeld(for: again)
+            // A job that made no links before may make some now.
+            let linksSince = linksSince ?? self.linkBaseline(for: again, held: held, copy: nil)
+            guard let executor = executorNow(held, linksSince) else { return }
             row.state = .waiting
-            row.upload = nil
+            self.forgetUpload(of: row)
             row.restoreError = nil
             row.editInTrash = false
-            var again = single
-            again.request.id = UUID()
-            change(&again)
-            _ = self.startRow(row, in: batch, job: again, executor: executor, linksSince: linksSince, events: { _ in }, onResult: onResult)
+            do {
+                try self.checkPermissions(for: again, executor: executor, isRetry: true)
+            } catch {
+                row.state = .failed(CardPresentation.message(for: error))
+                self.holdRetry(of: row, in: batch, job: again, executorNow: executorNow, linksSince: linksSince, onResult: onResult)
+                return
+            }
+            _ = self.startRow(row, in: batch, job: again, held: held, executor: executor, executorNow: executorNow, linksSince: linksSince, events: { _ in }, onResult: onResult)
         }
-        return task
     }
 
     /// Puts one batch file's original back, without a floating result. When that fails the row
@@ -400,8 +488,10 @@ public final class AppModel {
         row.restoreError = nil
         do {
             // `putBack` marks the latest batch's rows; this one may be from a batch Clear forgot.
-            row.editInTrash = try await putBack(result)
-            row.state = .restored(result)
+            let back = try await putBack(result)
+            (row.editInTrash, row.sourceVersion) = (back.editInTrash, back.version)
+            row.state = .restored(Self.restored(result, staysHere: back.staysHere))
+            forgetUpload(of: row)
         } catch is RestoreUnderWay {
             return
         } catch {
@@ -414,11 +504,34 @@ public final class AppModel {
         // ponytail: polls like `waitWhilePaused`; rows end within an engine's cancel time. Cancels
         // each pass: files dropped meanwhile join this batch, and rows added ahead of their job
         // get their cancel only when it starts.
+        stopUploads(of: batch.restorable.compactMap(\.result).reduce(into: []) { $0.formUnion(Self.restoreKeys(of: $1)) })
         while batch.isRunning {
             batch.cancelAll()
             try? await Task.sleep(for: .milliseconds(50))
         }
-        for row in batch.restorable { await restore(row) }
+        let results = batch.restorable.compactMap(\.result)
+        await undoing(results) { for row in batch.restorable { await restore(row) } }
+    }
+
+    /// Someone asked to undo `results`: their uploads stop now, not when each original is back,
+    /// and none starts on its own meanwhile.
+    private func undoing(_ results: [OptimisationResult], _ work: () async -> Void) async {
+        let keys = results.reduce(into: Set<UUID>()) { $0.formUnion(Self.restoreKeys(of: $1)) }
+        undoIDs.formUnion(keys)
+        defer {
+            undoIDs.subtract(keys)
+            endedMeanwhile.removeAll { !isBeingUndone($0) }
+        }
+        stopUploads(of: keys)
+        await work()
+    }
+
+    private func isBeingUndone(_ result: OptimisationResult) -> Bool {
+        !Self.restoreKeys(of: result).isDisjoint(with: restoringIDs.union(undoIDs))
+    }
+
+    private func stopUploads(of keys: Set<UUID>) {
+        for upload in uploadsUnderWay.values where !keys.isDisjoint(with: upload.keys) { upload.task.cancel() }
     }
 
     /// The one restore every window uses: by the result itself, never by its path (an older
@@ -429,28 +542,46 @@ public final class AppModel {
     /// process put it back (`esclop restore`, an agent), is only marked restored
     /// (`BackupStore.holdsOriginal`). True when a version edited after optimising went to the
     /// Trash on the way. The current batch's rows with the result show it restored, whichever
-    /// window restored it.
+    /// window restored it. `version`: the original as it was put back; `staysHere`: another file may have
+    /// been in the backup's place, so what is made of it is not uploaded on its own.
     @discardableResult
-    private func putBack(_ result: OptimisationResult) async throws -> Bool {
+    private func putBack(_ result: OptimisationResult) async throws -> (editInTrash: Bool, version: FileVersion?, staysHere: Bool) {
         let keys = Self.restoreKeys(of: result)
         guard restoringIDs.isDisjoint(with: keys) else { throw RestoreUnderWay() }
         restoringIDs.formUnion(keys)
-        defer { restoringIDs.subtract(keys) }
+        defer {
+            restoringIDs.subtract(keys)
+            endedMeanwhile.removeAll { !isBeingUndone($0) }
+        }
+        // Now, not when the original is back: a large one takes its time.
+        stopUploads(of: keys)
         let (service, restoreBackup) = (service, restoreBackup)
-        let outcome = try await Task.detached { () -> RestoreOutcome? in
-            BackupStore.holdsOriginal(of: result) ? nil : try await restoreBackup(service, result)
+        let backups = BackupStore(root: service.context.locations.backups)
+        let (outcome, version, staysHere) = try await Task.detached { () -> (RestoreOutcome?, FileVersion?, Bool) in
+            // Before and after, so that it holds for the whole of the comparison.
+            let there = FileVersion(result.source), isKept = backups.isKept(result.backup)
+            if BackupStore.holdsOriginal(of: result) { return (nil, there, !(isKept && backups.isKept(result.backup))) }
+            let outcome = try await restoreBackup(service, result)
+            return (outcome, outcome.version, !outcome.isKept)
         }.value
         restoredIDs.formUnion(keys)
-        forget(result)
-        if outcome != nil {
-            noteWritten([result.source, result.output])
-        } else {
-            // Put back outside this app: out of the saving and Recent, as the service's restore does.
-            service.results.append([], withdrawing: [result], wait: false)
-        }
+        // Also as a job that ended meanwhile recorded it: Originals knew the result by its backup alone.
+        let others = (recent + endedMeanwhile).filter { $0.id != result.id && !keys.isDisjoint(with: Self.restoreKeys(of: $0)) }
+        ([result] + others).forEach(forget)
+        if outcome != nil { noteWritten([result.source, result.output]) }
+        // Put back outside this app: out of the saving and Recent, as the service's restore does.
+        let standing = outcome == nil ? [result] + others : others
+        if !standing.isEmpty { service.results.append([], withdrawing: standing, wait: false) }
         let editInTrash = Self.editWentToTrash(trashed: outcome?.movedToTrash?.count ?? 0, restoring: result)
-        markRestored(result, editInTrash: editInTrash)
-        return editInTrash
+        markRestored(result, editInTrash: editInTrash, version: version, staysHere: staysHere)
+        return (editInTrash, version, staysHere)
+    }
+
+    /// `result` as a card or row whose original is back keeps it, for the runs that start there.
+    nonisolated private static func restored(_ result: OptimisationResult, staysHere: Bool) -> OptimisationResult {
+        var result = result
+        if staysHere { result.staysHere = true }
+        return result
     }
 
     /// The original of `result` is back (`putBack`).
@@ -465,13 +596,41 @@ public final class AppModel {
         return Set([result.id] + (backup.map { [$0] } ?? []))
     }
 
-    private func markRestored(_ result: OptimisationResult, editInTrash: Bool) {
+    private func markRestored(_ result: OptimisationResult, editInTrash: Bool, version: FileVersion?, staysHere: Bool) {
         let keys = Self.restoreKeys(of: result)
         for row in batch?.rows ?? [] {
             guard let done = row.result, !keys.isDisjoint(with: Self.restoreKeys(of: done)) else { continue }
             row.editInTrash = editInTrash
-            row.state = .restored(done)
+            row.sourceVersion = version
+            row.state = .restored(Self.restored(done, staysHere: staysHere))
+            forgetUpload(of: row)
         }
+        // An upload of the result, or its link, is not of the original that is back; also one shown
+        // nowhere, or on a card that has gone.
+        stopUploads(of: keys)
+        for card in cards {
+            guard let done = card.result, !keys.isDisjoint(with: Self.restoreKeys(of: done)) else { continue }
+            forgetUpload(of: card)
+            showRestored(Self.restored(done, staysHere: staysHere), on: card, editInTrash: editInTrash, version: version)
+            afterChange(card)
+        }
+    }
+
+    private func showRestored(_ result: OptimisationResult, on card: ResultCard, editInTrash: Bool, version: FileVersion?) {
+        card.phase = .restored(result)
+        // Also on a card dismissed meanwhile: its re-run goes on.
+        if result.staysHere == true { card.staysHere = true }
+        card.loupe = nil
+        card.editInTrash = editInTrash
+        card.sourceVersion = version
+        // The original is back as it was: no crop or scale left to make again, and a copy
+        // saved from the result is not it (Show in Finder shows the original).
+        card.crop = nil
+        card.downscale = 1
+        card.fit = nil
+        card.adjusted = false
+        card.savedCopy = nil
+        loadThumbnail(card, url: result.source)
     }
 
     /// Why a result with no backup has no original to put back.
@@ -516,19 +675,43 @@ public final class AppModel {
             allowDelete: policy.allowed(.allowOverwriteOriginals), temporaryDirectory: Paths.temporary, host: host,
             sourceApp: sourceApp, backups: BackupStore(root: context.locations.backups)
         )
-        return JobExecutor(engine: context.engine, pipelineRunner: runner, uploader: uploader, backups: context.locations.backups)
+        var executor = JobExecutor(engine: context.engine, pipelineRunner: runner, uploader: uploader, backups: context.locations.backups)
+        executor.mayOverwrite = policy.allowed(.allowOverwriteOriginals)
+        return executor
+    }
+
+    /// What an agent's job may do as the permissions stand now; anyone else's may do anything.
+    func checkPermissions(for job: OptimisationJob, executor: JobExecutor, isRetry: Bool = false) throws {
+        var usesScripts = false, uploads = false
+        if case let .pipeline(pipeline) = job.operation, let runner = executor.pipelineRunner {
+            usesScripts = try runner.usesScripts(pipeline)
+            uploads = try runner.usesUploads(pipeline)
+        }
+        let policy = AgentPolicy(origin: job.request.origin, permissions: service.context.settings)
+        try policy.check(job, pipelineUsesScripts: usesScripts, pipelineUploads: uploads)
+        if isRetry { try policy.checkRunsOnCopies(job) }
     }
 
     private func process(
-        _ source: URL, job: OptimisationJob, executor: JobExecutor, card: ResultCard?, cardless: UUID? = nil, row: BatchRow? = nil, batch: Batch? = nil,
-        linksSince: Task<Int, Never>? = nil, events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
+        _ source: URL, asked seen: FileVersion, job: OptimisationJob, held: HeldPipeline?, executor: JobExecutor, card: ResultCard?, cardless: UUID? = nil, row: BatchRow? = nil, batch: Batch? = nil,
+        linksSince: Task<Int, Never>? = nil, watched: Bool = false, events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) async -> Result<OptimisationResult, PipelineStepFailure> {
         let gate = if case .upload = job.operation { uploadGate } else { gate }
+        // As the job starts: turned on later, nobody asked for this version to go up.
+        let uploadsResult = uploadsAutomatically(job, held: held)
+        // What sends the file away is for the version whoever asked saw; anything else takes the one there.
+        // An agent's workflow keeps to the version it came with, too: that is the copy made for it, and
+        // without the overwrite permission it may not touch what someone saved there since.
+        let isAgentsCopy = held != nil && job.request.origin == .mcp && job.request.askedVersions?[source.path] != nil
+        let asked = isAgentsCopy || sendsFiles(job, held: held) ? seen : nil
         activeFiles += 1
         defer {
             activeFiles -= 1
             if let cardless { cardlessWork.removeAll { $0.id == cardless } }
         }
+        // An upload sends the file as it was when asked for, not what its path holds when its turn comes.
+        var sent: Result<UploadCopy, EsclopError>?
+        if case .upload = job.operation { sent = await UploadCopy.make(of: source, version: asked) }
         // A batch's links go on the clipboard against the clipboard as its first job started.
         if let batch, let linksSince, batch.linksSince == nil { batch.linksSince = await linksSince.value }
         if let batch {
@@ -549,20 +732,40 @@ public final class AppModel {
         var partial: OptimisationResult?
         // Taken for every outcome: a stale entry must never settle a later file at that path.
         let dropOriginal = dropCopies.removeValue(forKey: source.standardizedFileURL.path)
+        let read = FileVersion(source)
+        var job = job
+        // The version asked for, or the copy as it was made for this drop: someone may have saved
+        // under its name since.
+        job.request.sourceVersion = dropOriginal?.version ?? asked
+        if let known = job.request.knownVersion {
+            if read == known {
+                job.request.sourceVersion = job.request.sourceVersion ?? read
+            } else {
+                job.request.staysHere = true
+                card?.staysHere = true
+            }
+        }
+        var madeNothing = false
         if Task.isCancelled {
             outcome = .failure(.cancelled)
         } else {
             let cardID = card?.id ?? cardless
             do {
-                var result = try await executor.process(source, job: job) { [weak self, weak row] progress in
+                var result = try await executor.process(source, job: job, sending: sent?.get().checked()) { [weak self, weak row] progress in
                     Task { @MainActor in
                         if let cardID { self?.progress(progress.fraction, cardID: cardID) }
                         if let row, case let .working(current) = row.state, progress.fraction > current { row.state = .working(progress.fraction) }
                     }
                 }
                 result.origin = job.request.origin
+                result.staysHere = job.request.staysHere
+                // A pipeline whose file is gone or was stopped by a filter (an earlier step may have copied it, its
+                // place and all), or whose steps left it as it was, under any name of it.
+                if case .pipeline = job.operation {
+                    madeNothing = result.leftNothing == true || (FileIdentity(result.output).map { $0 == FileIdentity(source) } == true && FileVersion(source) == read)
+                }
                 if let dropOriginal {
-                    result = Self.dropCopySettled(result, workingCopy: source, of: dropOriginal)
+                    result = Self.dropCopySettled(result, workingCopy: source, version: dropOriginal.version, of: dropOriginal.original, madeFrom: dropOriginal.madeFrom)
                     row?.source = result.source
                 }
                 outcome = .success(result)
@@ -570,10 +773,12 @@ public final class AppModel {
                 // Earlier steps changed the file: keep that in Recent, where its backup restores.
                 partial = failed.partial
                 partial?.origin = job.request.origin
+                partial?.staysHere = job.request.staysHere
                 if let partial {
                     events(.result(partial))
                     noteWritten([partial.output, partial.source] + [partial.backup].compactMap { $0 })
-                    record(partial)
+                    // Unless Originals has put it back already.
+                    if !isRestored(partial) { record(partial) }
                 }
                 failedStep = failed.step
                 outcome = .failure(Task.isCancelled ? .cancelled : failed.error)
@@ -581,12 +786,26 @@ public final class AppModel {
                 outcome = .failure(Task.isCancelled ? .cancelled : .wrap(error))
             }
         }
+        if case let .success(copy) = sent { copy.remove() }
+        // Before anything waits: a watched folder must not take what was just written for a new file.
+        if case let .success(result) = outcome { noteWritten([result.output, result.source] + [result.backup].compactMap { $0 }) }
         await gate.release()
+        // The clipboard before anyone sees the result. The setting turned on during the job: as it is now.
+        var uploadSince: Int?
+        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsResult, uploadsAutomatically(job, held: held) {
+            uploadSince = await linksSince?.value
+            if uploadSince == nil { uploadSince = await clipboard.run { $0.changeCount() } }
+        }
 
         switch outcome {
+        case let .success(result) where isRestored(result):
+            // Put back from Originals before it was shown here: it stays undone, and nothing goes up.
+            events(.result(result))
+            card?.phase = .restored(result)
+            if let card { loadThumbnail(card, url: result.source) }
+            row?.state = .restored(result)
         case let .success(result):
             events(.result(result))
-            noteWritten([result.output, result.source] + [result.backup].compactMap { $0 })
             record(result)
             card?.phase = .done(result)
             if let card {
@@ -598,14 +817,23 @@ public final class AppModel {
             if row == nil { announce(CardPresentation.announcement(for: result)) }
             if let link = result.link {
                 await copyToClipboard(links: [link])
-            } else if uploadsAutomatically(job) {
-                // Every result, also a batch row's or one shown nowhere (a quiet pipeline). The
-                // setting turned on during the job: the clipboard as it is now.
-                var since = await linksSince?.value
-                if since == nil { since = await clipboard.run { $0.changeCount() } }
-                if let card { upload(card, since: since) } else { upload(result.output, to: nil, on: row, batch: batch, since: since) }
+            } else if let uploadSince, !Task.isCancelled, !isBeingUndone(result) {
+                // Every result, also a batch row's or one shown nowhere (a quiet pipeline), and none
+                // of a job that was stopped or a result being undone. Nothing waits between here and the result's record, so
+                // that Undo and Stop find the upload.
+                if let card {
+                    upload(card, to: nil, since: uploadSince)
+                } else {
+                    upload(result.output, version: result.placed, of: result, to: nil, on: row, batch: batch, since: uploadSince)
+                }
             }
             onResult?(result)
+        case let .failure(error) where watched && error == .changedMeanwhile && partial == nil && FileVersion(source) != (asked ?? read):
+            // The folder's next look at the file shows it, not this one.
+            card?.cancelWork = nil
+            if let card { dismiss(card) }
+            row?.state = .cancelled
+            if let row { batch?.remove(row) }
         case let .failure(error):
             events(.failure(FileFailure(source: source, error: error, step: failedStep)))
             if error.isUnchanged {
@@ -613,9 +841,12 @@ public final class AppModel {
                 let kept = error == .metadataKept
                 card?.phase = .unchanged(bytes: bytes, metadataKept: kept)
                 row?.state = .unchanged
+                let version = job.request.staysHere == true ? .never : job.request.sourceVersion ?? read
+                card?.sourceVersion = version
+                row?.sourceVersion = version
                 // VoiceOver hears that nothing changed, as it hears a saving.
                 if row == nil {
-                    announce(kept ? Strings.text("Unchanged · metadata kept (removing it would make the file larger)") : Strings.format("Already optimised · %@", Figures.bytes(bytes)))
+                    announce(kept ? Strings.text("Unchanged · metadata kept (removing it would enlarge or damage the file)") : Strings.format("Already optimised · %@", Figures.bytes(bytes)))
                 }
             } else {
                 if error == .notPermitted(EsclopError.noReadPermission) { card?.readAccess = ReadAccess.needed(for: source) }
@@ -632,7 +863,7 @@ public final class AppModel {
                 }
             }
         }
-        if let card {
+        if let card, cards.contains(where: { $0.id == card.id }) {
             settle(card)
             lookForCover(card)
         }
@@ -663,23 +894,31 @@ public final class AppModel {
     /// Remembers files L'Esclop just wrote, for the watched folders.
     func noteWritten(_ urls: [URL]) {
         let time = now()
-        for url in urls { recentlyWritten[url.standardizedFileURL.resolvingSymlinksInPath().path] = time }
+        for url in urls { recentlyWritten[Self.writtenPath(url)] = time }
         recentlyWritten = recentlyWritten.filter { time.timeIntervalSince($0.value) < Self.writeProtection * 10 }
     }
 
+    /// Someone changed the file since: it is a new one for the watched folders.
+    func forgetWritten(_ url: URL) {
+        recentlyWritten[Self.writtenPath(url)] = nil
+    }
+
+    nonisolated private static func writtenPath(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
+
     /// L'Esclop wrote this file in the last three seconds.
     public func wasJustWritten(_ url: URL) -> Bool {
-        guard let at = recentlyWritten[url.standardizedFileURL.resolvingSymlinksInPath().path] else { return false }
+        guard let at = recentlyWritten[Self.writtenPath(url)] else { return false }
         return now().timeIntervalSince(at) < Self.writeProtection
     }
 
     /// A new file in a folder a pipeline watches: the pipeline runs on it. `batch` gives the
     /// batch a burst of new files shares, asked for only when the result shows.
-    public func runPipeline(_ name: String, onWatched file: URL, batch: () -> Batch? = { nil }) async {
+    @discardableResult
+    public func runPipeline(_ name: String, onWatched file: URL, batch: () -> Batch? = { nil }) async -> JobReport {
         var job = factory.job(for: file, origin: .watchedFolder)
         job.operation = .pipeline(name)
         if let pipeline = try? service.context.pipelines.resolve(name) { Self.use(pipeline, in: &job) }
-        await run(job, batch: job.request.showResultUI ? batch() : nil)
+        return await run(job, batch: job.request.showResultUI ? batch() : nil, watched: true)
     }
 
     /// A pipeline that runs on its own: its operation, and no floating result when it says so.
@@ -725,6 +964,7 @@ public final class AppModel {
     func record(_ result: OptimisationResult) {
         recent.removeAll { $0.id == result.id }
         recent.insert(result, at: 0)
+        if isBeingUndone(result) { endedMeanwhile.append(result) }
         if recent.count > Self.recentLimit { recent.removeLast(recent.count - Self.recentLimit) }
         // The CLI and MCP server read the same log (`esclop_recent_results`, restore). Written
         // off the main actor, in order with every other read and write of the log.
@@ -746,6 +986,7 @@ public final class AppModel {
             aggressive: job.request.quality.tier == .aggressive, bytesBefore: Self.size(of: source)
         )
         card.displayName = displayName
+        card.staysHere = job.request.staysHere
         if let context {
             card.fileOrigin = context.origin
             card.inputType = context.inputType
@@ -763,6 +1004,7 @@ public final class AppModel {
     /// A card runs again in place: back to working with its new choice.
     private func restart(_ card: ResultCard, context: CardContext?) {
         card.phase = .working(fraction: 0)
+        forgetUpload(of: card)
         // A copy saved from the last result is not this one: Save is offered again.
         card.savedCopy = nil
         if let context {
@@ -1075,6 +1317,12 @@ public final class AppModel {
         let choice = choice ?? card.choice
         let rule = card.appliedRule?.choice == choice ? card.appliedRule : nil
         let context = CardContext(origin: card.fileOrigin ?? .unknown, inputType: card.inputType, choice: choice, rule: rule)
+        // The original as it is at the click, for what sends it away.
+        let original = switch card.phase {
+        case let .done(result), let .restored(result): result.source
+        default: card.source
+        }
+        var asked = FileVersion.asked(original)
         Task {
             var source = card.source
             // A result kept beside its original: the re-run's result replaces it.
@@ -1095,9 +1343,10 @@ public final class AppModel {
                     // encoding the optimised file again would not start from the original.
                     card.restoring = false
                     return
-                } else if card.editInTrash {
+                } else {
+                    asked = card.sourceVersion ?? .never
                     // The restored card that says so lasts only until the run starts.
-                    notice(Strings.text("Your edited version is in the Trash"), Strings.text("It changed after optimising. The new result starts from the original."))
+                    if card.editInTrash { notice(Strings.text("Your edited version is in the Trash"), Strings.text("It changed after optimising. The new result starts from the original.")) }
                 }
             case let .restored(result):
                 source = result.source
@@ -1113,6 +1362,9 @@ public final class AppModel {
             var job = factory.job(for: source, origin: origin, location: wasClipboardImage ? .inPlace : nil)
             // Its card is on screen, whatever "Show floating results" says; Retry shows it too.
             job.request.showResultUI = true
+            job.request.staysHere = card.staysHere
+            // Another file by now, or nobody can tell: the new result is not uploaded on its own.
+            job.request.knownVersion = (replaced == nil ? card.sourceVersion : replaced?.madeFrom) ?? .never
             if besideOriginal, job.request.location == .inPlace {
                 job.request.location = .sameFolder
                 job.request.locationFromSettings = false
@@ -1123,6 +1375,7 @@ public final class AppModel {
             let plain = job.operation
             if let fit = kept.fit { job.operation = .fit(underBytes: fit) }
             adjust?(&job)
+            job.request.askedVersions = [source.path: asked]
             // What this run applies the next one applies again; the Size tab's tile follows it.
             card.crop = job.request.crop
             card.downscale = job.request.downscale ?? 1
@@ -1183,22 +1436,28 @@ public final class AppModel {
             notice(Strings.format("Could not restore %@", result.source.lastPathComponent), Self.noBackupMessage(for: result))
             return false
         }
-        let shown = cards.first { $0.result?.id == result.id }
+        let keys = Self.restoreKeys(of: result)
+        func showing() -> ResultCard? {
+            cards.first { card in
+                switch card.phase {
+                case let .done(shown), let .restored(shown): !keys.isDisjoint(with: Self.restoreKeys(of: shown))
+                default: false
+                }
+            }
+        }
+        let shown = showing()
         do {
-            let editInTrash = try await putBack(result)
-            let card = shown ?? ResultCard(jobID: result.requestID ?? result.id, source: result.source, origin: result.origin ?? .app, bytesBefore: result.bytesBefore, phase: .restored(result))
-            if shown == nil { add(card) }
-            card.phase = .restored(result)
-            card.loupe = nil
-            card.editInTrash = editInTrash
-            // The original is back as it was: no crop or scale left to make again, and a copy
-            // saved from the result is not it (Show in Finder shows the original).
-            card.crop = nil
-            card.downscale = 1
-            card.fit = nil
-            card.adjusted = false
-            card.savedCopy = nil
-            loadThumbnail(card, url: result.source)
+            let back = try await putBack(result)
+            // Also the card of a job that ended meanwhile.
+            let known = shown ?? showing()
+            let card = known ?? ResultCard(jobID: result.requestID ?? result.id, source: result.source, origin: result.origin ?? .app, bytesBefore: result.bytesBefore, phase: .done(result))
+            let restored = Self.restored(result, staysHere: back.staysHere)
+            if known == nil {
+                card.staysHere = restored.staysHere
+                add(card)
+            }
+            // `putBack` did this for the cards on screen, not for a new one or one that has gone since.
+            if case .done = card.phase { showRestored(restored, on: card, editInTrash: back.editInTrash, version: back.version) }
             settle(card)
             // The optimised copy was on the clipboard: the original replaces it there too.
             await putBackOnClipboard([(result.output, result.source)])
@@ -1221,15 +1480,17 @@ public final class AppModel {
             return await restore(result) ? 1 : 0
         }
         var back: [OptimisationResult] = [], failed: [String] = [], why: String?, edits = 0
-        for result in results {
-            do {
-                if try await putBack(result) { edits += 1 }
-                back.append(result)
-            } catch is RestoreUnderWay {
-                continue
-            } catch {
-                failed.append(result.source.lastPathComponent)
-                why = why ?? CardPresentation.message(for: error)
+        await undoing(results) {
+            for result in results {
+                do {
+                    if try await putBack(result).editInTrash { edits += 1 }
+                    back.append(result)
+                } catch is RestoreUnderWay {
+                    continue
+                } catch {
+                    failed.append(result.source.lastPathComponent)
+                    why = why ?? CardPresentation.message(for: error)
+                }
             }
         }
         // Every one was under way from another window, which says how it went.
@@ -1275,6 +1536,7 @@ public final class AppModel {
         let origin = result.origin ?? (copiedImage ? .clipboard : .app)
         let card = ResultCard(jobID: result.requestID ?? result.id, source: result.source, origin: origin, bytesBefore: result.bytesBefore, phase: .done(result))
         if copiedImage { card.displayName = Strings.text("Copied image") }
+        card.staysHere = result.staysHere
         add(card)
         loadThumbnail(card, url: result.output)
         if let backup = result.backup { loadThumbnail(card, url: backup, original: true) }

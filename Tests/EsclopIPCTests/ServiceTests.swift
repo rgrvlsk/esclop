@@ -140,6 +140,96 @@ final class EventLog: @unchecked Sendable {
         }
         #expect(try Data(contentsOf: pdf) == before)
         #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.path).filter { $0 != "backups" } == ["contract.pdf"])
+        #expect(BackupStore(root: temp.url.appendingPathComponent("backups")).entries().isEmpty, "nothing was replaced")
+    }
+
+    /// Another hard link of the PDF is another file: it is kept under its own name.
+    @Test func croppingOntoAHardLinkKeepsThatLink() async throws {
+        let temp = TempDir()
+        let pdf = temp.pdf("doc.pdf", pages: [CGSize(width: 600, height: 600)])
+        let linked = temp.url.appendingPathComponent("linked.pdf")
+        try FileManager.default.linkItem(at: pdf, to: linked)
+        let bytes = try Data(contentsOf: linked), links = temp.url.appendingPathComponent("links")
+        let report = await JobExecutor(engine: FakeEngine(), backups: links)
+            .run(OptimisationJob(request: OptimisationRequest(sources: [pdf], origin: .cli, location: .path(linked.path)), operation: .cropPDF(PDFCropSpec(aspectRatio: 0.75))))
+        #expect(report.results.count == 1 && report.results.first?.backup == nil)
+        #expect(try Data(contentsOf: linked) != bytes && Data(contentsOf: pdf) == bytes)
+        let kept = BackupStore(root: links).entries()
+        #expect(kept.map(\.original) == [linked.standardizedFileURL])
+        #expect(try kept.first.map { try Data(contentsOf: $0.backup) } == bytes)
+    }
+
+    /// The page tools write over the source themselves: never over a version they did not read.
+    @Test func aPDFThatChangedMeanwhileIsNotReplaced() throws {
+        let temp = TempDir()
+        let pdf = temp.pdf("doc.pdf", pages: [CGSize(width: 600, height: 600)])
+        let read = FileVersion(pdf)
+        let document = try #require(PDFDocument(url: pdf))
+        let newer = try Data(contentsOf: temp.pdf("newer.pdf", pages: [CGSize(width: 800, height: 400), CGSize(width: 800, height: 400)]))
+        try newer.write(to: pdf, options: .atomic)
+        #expect(throws: EsclopError.changedMeanwhile) {
+            try PDFPageTools().write(document, to: Occupant(pdf, known: read), replacing: pdf, read: read)
+        }
+        #expect(try Data(contentsOf: pdf) == newer)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.path).sorted() == ["doc.pdf", "newer.pdf"])
+    }
+
+    /// Undo gives back the version that was cropped: one saved after the backup is not cropped.
+    @Test func aPDFReplacedAfterItsBackupIsNotCropped() async throws {
+        let temp = TempDir()
+        let pdf = temp.pdf("doc.pdf", pages: [CGSize(width: 600, height: 600)])
+        let newer = try Data(contentsOf: temp.pdf("newer.pdf", pages: [CGSize(width: 800, height: 400)]))
+        let backups = BackupStore(root: temp.url.appendingPathComponent("backups"))
+        let executor = JobExecutor(engine: FakeEngine(), backups: backups.root)
+        // Beside it, and not the version asked for.
+        var beside = OptimisationRequest(sources: [pdf], origin: .cli, location: .sameFolder)
+        beside.sourceVersion = .never
+        await #expect(throws: EsclopError.changedMeanwhile) {
+            _ = try await executor.pdfOperation(pdf, request: beside, suffix: "cropped", step: "crop") { try executor.pdf.crop(pdf, spec: PDFCropSpec(aspectRatio: 0.75), to: $0, read: $1) }
+        }
+        #expect(!FileManager.default.fileExists(atPath: temp.url.appendingPathComponent("doc-cropped.pdf").path))
+
+        let request = OptimisationRequest(sources: [pdf], origin: .cli, location: .inPlace)
+        await #expect(throws: EsclopError.changedMeanwhile) {
+            _ = try await executor.pdfOperation(pdf, request: request, suffix: "cropped", step: "crop") { output, read in
+                #expect(backups.entries().count == 1, "the backup is made")
+                try newer.write(to: pdf, options: .atomic)
+                return try executor.pdf.crop(pdf, spec: PDFCropSpec(aspectRatio: 0.75), to: output, read: read)
+            }
+        }
+        #expect(try Data(contentsOf: pdf) == newer)
+        #expect(backups.entries().isEmpty)
+    }
+
+    /// Restore may replace the PDF put in place, not one saved over it before the job ended.
+    @Test func aPDFSavedRightAfterItsCropIsNoneOfOurs() async throws {
+        let temp = TempDir()
+        let pdf = temp.pdf("doc.pdf", pages: [CGSize(width: 600, height: 600)])
+        let newer = try Data(contentsOf: temp.pdf("newer.pdf", pages: [CGSize(width: 800, height: 400)]))
+        let backups = BackupStore(root: temp.url.appendingPathComponent("backups"))
+        let executor = JobExecutor(engine: FakeEngine(), backups: backups.root)
+        let request = OptimisationRequest(sources: [pdf], origin: .cli, location: .inPlace)
+        _ = try await executor.pdfOperation(pdf, request: request, suffix: "cropped", step: "crop") { output, read in
+            let written = try executor.pdf.crop(pdf, spec: PDFCropSpec(aspectRatio: 0.75), to: output, read: read)
+            try newer.write(to: pdf, options: .atomic)
+            return written
+        }
+        let entry = try #require(backups.entries().first)
+        #expect(entry.placed != nil && entry.placed != FileVersion(pdf))
+    }
+
+    /// A template that names another file replaces it, and keeps what was there.
+    @Test func aPDFCropOverAnotherFileKeepsThatFile() async throws {
+        let temp = TempDir()
+        let pdf = temp.pdf("doc.pdf", pages: [CGSize(width: 600, height: 600)])
+        let other = temp.pdf("other.pdf", pages: [CGSize(width: 800, height: 400)])
+        let bytes = try Data(contentsOf: other)
+        let backups = BackupStore(root: temp.url.appendingPathComponent("backups"))
+        let request = OptimisationRequest(sources: [pdf], origin: .cli, location: .path(other.path))
+        let report = await JobExecutor(engine: FakeEngine(), backups: backups.root)
+            .run(OptimisationJob(request: request, operation: .cropPDF(PDFCropSpec(aspectRatio: 0.75))))
+        #expect(report.results.count == 1 && report.results.first?.backup == nil, "the source is as it was")
+        #expect(try backups.entries().map { try Data(contentsOf: $0.backup) } == [bytes])
     }
 
     @Test func notAPDF() async {
@@ -214,6 +304,25 @@ final class EventLog: @unchecked Sendable {
         }
     }
 
+    /// The upload settings need the upload permission too.
+    @Test func changingSettingsIsNoWayToUpload() throws {
+        let settings = RegistrySettingsProvider()
+        func policy(_ on: String...) -> AgentPolicy {
+            AgentPolicy(origin: .mcp, permissions: InMemorySettingsProvider(values: Dictionary(uniqueKeysWithValues: on.map { ($0, JSONValue.bool(true)) })))
+        }
+        for key in ["uploadTargets", "uploadTarget", "uploadAutomatically"] {
+            let descriptor = try settings.descriptor(forKey: key)
+            #expect(throws: EsclopError.self) { try policy("allowSettingsChanges").checkSettingsChange(descriptor) }
+            #expect(throws: EsclopError.self) { try policy("allowUploads").checkSettingsChange(descriptor) }
+            #expect(throws: Never.self) { try policy("allowSettingsChanges", "allowUploads").checkSettingsChange(descriptor) }
+        }
+        // A workflow that uploads when a trigger runs it is an automatic upload as well.
+        #expect(throws: EsclopError.self) { try policy("allowSettingsChanges").checkPipelineWrite(replacing: false, usesScripts: false, sendsByItself: true) }
+        #expect(throws: Never.self) { try policy("allowUploads").checkPipelineWrite(replacing: false, usesScripts: false, sendsByItself: true) }
+        let plain = try settings.descriptor(forKey: "batchWindowFrom")
+        #expect(throws: Never.self) { try policy("allowSettingsChanges").checkSettingsChange(plain) }
+    }
+
     @Test func refusalsNameTheSwitch() {
         let policy = AgentPolicy(origin: .mcp, permissions: InMemorySettingsProvider())
         do {
@@ -236,6 +345,7 @@ final class EventLog: @unchecked Sendable {
         #expect(try ByteSize.parse("1.5MiB") == 1_572_864)
         #expect(try ByteSize.parse("300000") == 300_000)
         #expect(try ByteSize.parse("2m") == 2_000_000)
+        #expect(throws: EsclopError.self) { try ByteSize.parse("99999999999999999999GB") }
         #expect(throws: EsclopError.self) { try ByteSize.parse("big") }
         #expect(throws: EsclopError.self) { try ByteSize.parse("2 parsecs") }
         #expect(ByteSize.format(512) == "512 B")

@@ -31,7 +31,7 @@ public final class AppServices {
     /// A disk with watched folders mounted or went away.
     private var volumeObservers: [NSObjectProtocol] = []
     private var isStarted = false
-    private var heldFiles: [URL] = []
+    private var held = OpenedEarly()
     /// The hourly sweep of old backups and temporary files (`BackupPruner.prune`).
     private var sweep: Task<Void, Never>?
     let watcher: ClipboardWatcher
@@ -96,6 +96,8 @@ public final class AppServices {
             // On the clipboard queue, where the keeper's state lives.
             onCopy: { [keeper = model.clipboard] copy in keeper.noteCopy(copy) },
             onAction: { [weak model] action in
+                // Here: the main actor may be busy.
+                let action = action.withVersions()
                 Task { @MainActor in model?.handleClipboard(action) }
             }
         )
@@ -175,6 +177,7 @@ public final class AppServices {
             folders.refresh()
         }
         PipelineEditorModel.removeLeftovers()
+        UploadCopy.removeLeftovers()
         let backups = BackupStore(root: model.service.context.locations.backups)
         let settings = model.settings
         sweep = Task.detached(priority: .utility) {
@@ -243,17 +246,24 @@ public final class AppServices {
     /// The end of `start`: files opened before it go now, later ones at once.
     func releaseHeldFiles() {
         isStarted = true
-        if !heldFiles.isEmpty { open(heldFiles) }
-        heldFiles = []
+        for each in held.drops { model.optimiseDropped(each.files, harder: false, keepOriginals: false, triggered: each.pipelines) }
+        held = OpenedEarly()
     }
 
     /// Handles `esclop://` links (`esclop://settings/...` opens the Settings window there) and
     /// files: Open With and a drop on the app's icon (Info.plist's document types) optimise
     /// them as a drop on the drop zone does.
     public func open(_ urls: [URL]) {
-        let files = urls.filter(\.isFileURL)
+        let files = ChosenFiles(urls.filter(\.isFileURL))
         // Open With on a closed app sends the files before launch finishes: they wait for `start`.
-        if !files.isEmpty { if isStarted { model.optimiseDropped(files, harder: false) } else { heldFiles += files } }
+        if !files.isEmpty {
+            let pipelines = model.pipelines(for: .dropZone)
+            if isStarted {
+                model.optimiseDropped(files, harder: false, keepOriginals: false, triggered: pipelines)
+            } else {
+                held.add(files, pipelines: pipelines)
+            }
+        }
         for url in urls where !url.isFileURL && !settingsWindow.open(url) && !pipelinesWindow.open(url) && !compareWindow.open(url) && !dropZone.open(url) {
 
             log.info("Ignored a link L'Esclop does not handle: \(url.absoluteString, privacy: .private)")

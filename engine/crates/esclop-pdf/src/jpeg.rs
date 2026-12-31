@@ -57,10 +57,15 @@ pub struct EncodeOptions<'a> {
     /// Progressive with the standard scan script instead of mozjpeg's scan search: within a few
     /// percent of the final size at a fraction of the memory (used by `fit`'s probes).
     pub fast_scans: bool,
+    /// Trellis quantisation: smaller files, most of the encoding time.
+    pub trellis: bool,
     /// No chroma subsampling (4:4:4): colour edges between saturated areas stay sharp.
     pub chroma_full: bool,
     /// APPn/COM markers written after the JFIF header: (marker code, payload).
     pub markers: &'a [(u8, Vec<u8>)],
+    /// Stop once the JPEG reaches this many bytes, and give `None`: the output then never takes
+    /// more memory than this.
+    pub limit: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -71,8 +76,15 @@ pub struct TranscodeOptions<'a> {
 }
 
 pub trait JpegCodec: Send + Sync {
-    /// Encodes 8-bit RGB or gray pixels.
-    fn encode(&self, pixels: &[u8], width: u32, height: u32, layout: Layout, opts: &EncodeOptions) -> Result<Vec<u8>>;
+    /// Encodes 8-bit RGB or gray pixels; `None` when the JPEG would not be under the limit.
+    fn encode(
+        &self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        layout: Layout,
+        opts: &EncodeOptions,
+    ) -> Result<Option<Vec<u8>>>;
     /// Recompresses without touching the DCT coefficients.
     fn transcode(&self, jpeg: &[u8], opts: &TranscodeOptions) -> Result<Vec<u8>>;
     /// Estimates the quality a file was saved at, on this codec's 0..=100 scale.
@@ -138,7 +150,7 @@ impl Mozjpeg {
         height: u32,
         layout: Layout,
         opts: &EncodeOptions,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Option<Vec<u8>>> {
         let comps = layout.components();
         if width == 0 || height == 0 || pixels.len() < (width as usize) * (height as usize) * comps {
             return Err(Failure::internal("jpeg encode: pixel buffer does not match the size"));
@@ -146,13 +158,25 @@ impl Mozjpeg {
         if width > 65500 || height > 65500 {
             return Err(Failure::unsupported("JPEG is limited to 65500 pixels per side"));
         }
-        guarded(|| unsafe { encode_unchecked(pixels, width, height, layout, opts) })
+        let encode = || guarded(|| unsafe { encode_unchecked(pixels, width, height, layout, opts) });
+        match catch_unwind(AssertUnwindSafe(encode)) {
+            Ok(jpg) => jpg.map(|j| Some(j).filter(|j| j.len() < opts.limit)),
+            Err(p) if p.is::<AtLimit>() => Ok(None),
+            Err(p) => std::panic::resume_unwind(p),
+        }
     }
 }
 
 impl JpegCodec for Mozjpeg {
     /// `opts.quality` is on the libjpeg scale.
-    fn encode(&self, pixels: &[u8], width: u32, height: u32, layout: Layout, opts: &EncodeOptions) -> Result<Vec<u8>> {
+    fn encode(
+        &self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        layout: Layout,
+        opts: &EncodeOptions,
+    ) -> Result<Option<Vec<u8>>> {
         let native = EncodeOptions { quality: Self::native_quality(opts.quality), ..opts.clone() };
         self.encode_native(pixels, width, height, layout, &native)
     }
@@ -188,6 +212,7 @@ impl JpegCodec for Mozjpeg {
 fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(r) => r,
+        Err(payload) if payload.is::<AtLimit>() => std::panic::resume_unwind(payload),
         Err(payload) => {
             let msg = payload
                 .downcast_ref::<String>()
@@ -228,6 +253,14 @@ fn error_mgr() -> Box<jpeg_error_mgr> {
     }
 }
 
+/// What `at_limit` unwinds with.
+struct AtLimit;
+
+/// Called when the output buffer is full: with a limit, the end.
+extern "C-unwind" fn at_limit(_: &mut jpeg_compress_struct) -> boolean {
+    std::panic::resume_unwind(Box::new(AtLimit));
+}
+
 /// Owns a compress struct and its malloc'd memory destination; cleans up on drop, which also
 /// runs while unwinding out of a libjpeg error.
 struct Compressor {
@@ -246,6 +279,24 @@ impl Compressor {
             let mut out = Box::new((ptr::null_mut::<u8>(), 0 as c_ulong));
             jpeg_mem_dest(&mut cinfo, &mut out.0, &mut out.1);
             Self { cinfo, _err: err, out }
+        }
+    }
+
+    /// Writes into one buffer of `limit` bytes instead of one that doubles, and ends at `at_limit`
+    /// when that is full. A limit past the largest JPEG is none.
+    unsafe fn limit(&mut self, limit: usize) {
+        if limit == 0 || limit > u32::MAX as usize {
+            return;
+        }
+        unsafe {
+            let buffer = libc::malloc(limit).cast::<u8>();
+            if buffer.is_null() {
+                return;
+            }
+            libc::free(self.out.0.cast());
+            *self.out = (buffer, limit as c_ulong);
+            jpeg_mem_dest(&mut self.cinfo, &mut self.out.0, &mut self.out.1);
+            (*self.cinfo.dest).empty_output_buffer = Some(at_limit);
         }
     }
 
@@ -311,6 +362,7 @@ unsafe fn encode_unchecked(
 ) -> Result<Vec<u8>> {
     unsafe {
         let mut c = Compressor::new();
+        c.limit(opts.limit);
         let comps = layout.components();
         c.cinfo.image_width = width;
         c.cinfo.image_height = height;
@@ -336,6 +388,11 @@ unsafe fn encode_unchecked(
             }
         }
         c.set_scans(opts.progressive, !opts.fast_scans);
+        if !opts.trellis {
+            jpeg_c_set_bool_param(&mut c.cinfo, J_BOOLEAN_PARAM::JBOOLEAN_TRELLIS_QUANT, 0);
+            jpeg_c_set_bool_param(&mut c.cinfo, J_BOOLEAN_PARAM::JBOOLEAN_TRELLIS_QUANT_DC, 0);
+            c.cinfo.optimize_coding = opts.progressive as boolean;
+        }
         jpeg_start_compress(&mut c.cinfo, 1);
         c.write_markers(opts.markers);
         let stride = width as usize * comps;
@@ -457,6 +514,25 @@ const ZIGZAG: [usize; 64] = [
     47, 55, 62, 63,
 ];
 
+/// How many scans a JPEG has, told by its markers: a comment or a profile can hold a scan's bytes.
+pub fn scans(b: &[u8]) -> usize {
+    let (mut pos, mut count) = (2, 0);
+    while let Some(next) = b.get(pos..).and_then(|rest| rest.iter().position(|b| *b == 0xFF)) {
+        pos += next;
+        match b.get(pos + 1) {
+            None | Some(0xD9) => break,
+            // Fill, a stuffed zero in coded data, and the markers without a length.
+            Some(0xFF) => pos += 1,
+            Some(0x00 | 0x01 | 0xD0..=0xD8) => pos += 2,
+            Some(&marker) => {
+                count += usize::from(marker == SOS);
+                pos += 2 + read_u16(b, pos + 2, false).map_or(0, usize::from);
+            }
+        }
+    }
+    count
+}
+
 /// A JPEG's header segments, up to its first scan.
 #[derive(Debug)]
 pub struct JpegParts<'a> {
@@ -515,6 +591,29 @@ impl<'a> JpegParts<'a> {
         Some((u32::from(w), u32::from(h)))
     }
 
+    /// The number of components in the start-of-frame segment.
+    pub fn components(&self) -> Option<usize> {
+        self.sof()?.data.get(5).map(|n| usize::from(*n))
+    }
+
+    /// Bytes the image's DCT coefficients take: two for each sample of each component, at the
+    /// component's own sampling, in whole MCUs.
+    pub fn coefficient_bytes(&self) -> Option<usize> {
+        let (w, h) = self.dimensions()?;
+        let factors: Vec<(usize, usize)> = self
+            .sof()?
+            .data
+            .get(6..)?
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|c| (usize::from(c[1] >> 4).max(1), usize::from(c[1] & 15).max(1)))
+            .collect();
+        let (hm, vm) = (factors.iter().map(|f| f.0).max()?, factors.iter().map(|f| f.1).max()?);
+        let (mw, mh) = ((w as usize).div_ceil(8 * hm), (h as usize).div_ceil(8 * vm));
+        Some(factors.iter().map(|(fh, fv)| mw * fh * mh * fv * 128).sum())
+    }
+
     /// Luminance quantisation table (table 0) in natural order.
     pub fn luma_qtable(&self) -> Option<[u16; 64]> {
         for s in self.segments.iter().filter(|s| s.marker == 0xDB) {
@@ -560,16 +659,67 @@ mod tests {
                         quality: q,
                         progressive: true,
                         fast_scans: false,
+                        trellis: true,
                         chroma_full: false,
                         markers: &[],
+                        limit: usize::MAX,
                     },
                 )
+                .unwrap()
                 .unwrap();
             let parts = JpegParts::parse(&out).unwrap();
             assert!(parts.progressive());
             let est = codec().estimate_quality(&parts.luma_qtable().unwrap());
             // never above (no re-encode loop), never far below (no needless lossless-only)
             assert!(est <= q && est + 3 >= q, "estimate {est} for q{q}");
+        }
+    }
+
+    #[test]
+    fn coefficients_follow_the_sampling() {
+        let encode = |layout, px: &[u8], chroma_full| {
+            let opts = EncodeOptions {
+                quality: 80,
+                progressive: false,
+                fast_scans: true,
+                trellis: true,
+                chroma_full,
+                markers: &[],
+                limit: usize::MAX,
+            };
+            codec().encode(px, 100, 50, layout, &opts).unwrap().unwrap()
+        };
+        let bytes = |jpg: &[u8]| JpegParts::parse(jpg).unwrap().coefficient_bytes();
+        let px = gradient(100, 50);
+        // 4:2:0: 7 x 4 MCUs of six blocks; 4:4:4 and gray: 13 x 7 of three and of one.
+        assert_eq!(bytes(&encode(Layout::Rgb, &px, false)), Some(7 * 4 * 6 * 128));
+        assert_eq!(bytes(&encode(Layout::Rgb, &px, true)), Some(13 * 7 * 3 * 128));
+        assert_eq!(bytes(&encode(Layout::Gray, &px[..5000], false)), Some(13 * 7 * 128));
+    }
+
+    #[test]
+    fn a_limit_only_decides_whether_there_is_a_jpeg() {
+        let px = gradient(300, 200);
+        for progressive in [false, true] {
+            let encode = |limit| {
+                let opts = EncodeOptions {
+                    quality: 90,
+                    progressive,
+                    fast_scans: true,
+                    trellis: true,
+                    chroma_full: true,
+                    markers: &[],
+                    limit,
+                };
+                codec().encode(&px, 300, 200, Layout::Rgb, &opts).unwrap()
+            };
+            let free = encode(usize::MAX).unwrap();
+            for over in [1, 2, 3, 100, 5000] {
+                assert_eq!(encode(free.len() + over).as_ref(), Some(&free));
+            }
+            for limit in [0, 1, 20, 700, free.len() - 2, free.len() - 1, free.len()] {
+                assert_eq!(encode(limit), None, "{limit} of {}", free.len());
+            }
         }
     }
 
@@ -605,8 +755,17 @@ mod tests {
                 80,
                 60,
                 Layout::Rgb,
-                &EncodeOptions { quality: 90, progressive: false, fast_scans: false, chroma_full: false, markers: &[] },
+                &EncodeOptions {
+                    quality: 90,
+                    progressive: false,
+                    fast_scans: false,
+                    trellis: true,
+                    chroma_full: false,
+                    markers: &[],
+                    limit: usize::MAX,
+                },
             )
+            .unwrap()
             .unwrap();
         let t = codec().transcode(&base, &TranscodeOptions { progressive: true, markers: &[] }).unwrap();
         let a = image::load_from_memory(&base).unwrap().to_rgb8();

@@ -135,6 +135,11 @@ import Testing
         #expect(throws: Never.self) { try service.writePipeline(name: "agent", source: "---\ntriggers: mcp\n---\noptimise", replace: false) }
 
         let allowed = makeService(temp, origin: .mcp, allow: [.allowSettingsChanges])
+        // One that uploads needs that permission too, to run by itself.
+        try allowed.context.pipelines.save(text: "upload(to: \"R2\")", name: "sends", overwrite: true)
+        #expect(throws: EsclopError.self) { try allowed.attach(.dropZone, to: "sends") }
+        #expect(throws: EsclopError.self) { try allowed.writePipeline(name: "sends-too", source: "---\ntriggers: dropZone\n---\nupload(to: \"R2\")", replace: false) }
+        #expect(throws: Never.self) { try allowed.attach(.mcp, to: "sends") }
         let attached = try allowed.attach(.folder(temp.url.path), to: "p")
         #expect(attached.triggers == [.folder(temp.url.path)])
         #expect(throws: EsclopError.self) { try service.deletePipeline("p") }
@@ -288,12 +293,13 @@ struct BackingUpEngine: OptimisationEngine {
     let backups: URL
 
     func optimise(_ source: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult {
-        let data = try Data(contentsOf: source)
-        let backup = backups.appendingPathComponent(UUID().uuidString).appendingPathComponent(source.lastPathComponent)
-        try FileManager.default.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: backup)
+        let data = try Data(contentsOf: source), store = BackupStore(root: backups)
+        let entry = try store.backUp(source)
         try data.prefix(data.count / 2).write(to: source)
-        return OptimisationResult(source: source, output: source, backup: backup, kind: .image, bytesBefore: data.count, bytesAfter: data.count / 2, startedAt: Date(), finishedAt: Date())
+        let placed = FileVersion(source)
+        try store.setOutput(source, for: entry, placed: placed)
+        request.pipelineInput?.wrote(placed, at: source)
+        return OptimisationResult(source: source, output: source, backup: entry.backup, kind: .image, bytesBefore: data.count, bytesAfter: data.count / 2, startedAt: Date(), finishedAt: Date())
     }
 
     func convert(_ source: URL, to format: OutputFormat, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult { try await optimise(source, request: request, progress: progress) }

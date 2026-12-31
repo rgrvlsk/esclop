@@ -28,6 +28,12 @@ public struct BackupEntry: Codable, Hashable, Sendable, Identifiable {
     public var requestID: UUID?
     public var createdAt: Date
     public var bytes: Int
+    /// What the result was as it took the original's place: a restore replaces only that, and puts
+    /// anything else aside. nil in backups made before 0.2.4.
+    package var placed: FileVersion?
+    /// The backup itself as it was made: what tells it from another file put in its place. nil in
+    /// backups made before 0.2.4. Restore does not ask for it.
+    package var kept: FileVersion?
 
     public init(id: UUID, original: URL, backup: URL, output: URL?, requestID: UUID?, createdAt: Date, bytes: Int) {
         self.id = id
@@ -56,6 +62,10 @@ public struct RestoreReport: Equatable, Sendable {
     public var leftInPlace: URL?
     /// The original was back already (another process put it back): nothing was touched.
     public var alreadyRestored = false
+    /// The original as it was put back.
+    package var version: FileVersion?
+    /// It came from the backup as it was made, not from a file put in its place since.
+    package var isKept = false
 }
 
 public struct BackupStore: Sendable {
@@ -87,10 +97,11 @@ public struct BackupStore: Sendable {
             throw EsclopError.other("Could not back up \(original.lastPathComponent): \(error.localizedDescription)")
         }
         let bytes = (try? copy.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        let entry = BackupEntry(
+        var entry = BackupEntry(
             id: id, original: original.standardizedFileURL, backup: copy, output: output?.standardizedFileURL,
             requestID: requestID, createdAt: Date(), bytes: bytes
         )
+        entry.kept = FileVersion(copy)
         try write(entry)
         Log.backups.info("Backed up \(original.lastPathComponent, privacy: .private) as \(id.uuidString, privacy: .public)")
         return entry
@@ -99,8 +110,15 @@ public struct BackupStore: Sendable {
     /// Records what replaced the original once the result is in place.
     @discardableResult
     public func setOutput(_ output: URL, for entry: BackupEntry) throws -> BackupEntry {
+        try setOutput(output, for: entry, placed: FileVersion(output))
+    }
+
+    /// The same with the version put there, which may no longer be the one at `output`.
+    @discardableResult
+    package func setOutput(_ output: URL, for entry: BackupEntry, placed: FileVersion?) throws -> BackupEntry {
         var updated = entry
         updated.output = output.standardizedFileURL
+        updated.placed = placed
         try write(updated)
         return updated
     }
@@ -131,6 +149,12 @@ public struct BackupStore: Sendable {
         read(folder: url.deletingLastPathComponent())
     }
 
+    /// The backup at `url` as it was made; `.never` when nobody recorded it. Compared with the file
+    /// there, it says whether that still is the original.
+    package func kept(at url: URL) -> FileVersion { entry(forBackup: url)?.kept ?? .never }
+
+    package func isKept(_ backup: URL?) -> Bool { backup.map { FileVersion($0) == kept(at: $0) } ?? false }
+
     /// The most recent backup of the file at `original`.
     public func latest(for original: URL) -> BackupEntry? {
         let path = original.standardizedFileURL.path
@@ -160,28 +184,42 @@ public struct BackupStore: Sendable {
         let original = result.source
         // Put back already, by whichever process (the CLI, an agent, another window): again would
         // send the original itself to the Trash as an edit.
-        if Self.holdsOriginal(of: result) { return RestoreReport(alreadyRestored: true) }
-        try Paths.ensure(original.deletingLastPathComponent())
         var report = RestoreReport()
+        report.version = FileVersion(original)
+        let isKept = isKept(backup)
+        if Self.holdsOriginal(of: result) {
+            report.alreadyRestored = true
+            report.isKept = isKept && self.isKept(backup)
+            return report
+        }
+        try Paths.ensure(original.deletingLastPathComponent())
         // A name of its own in the same folder (same volume): never another restore's, never a
         // file that happens to be there.
-        let staging = original.deletingLastPathComponent()
-            .appendingPathComponent(".\(original.lastPathComponent).esclop-restore-\(UUID().uuidString.prefix(8))")
+        let staging = StagedFiles.name(beside: original)
         try fm.copyItem(at: backup, to: staging)
+        // Before and after, so that it holds for the whole of the copy.
+        report.isKept = isKept && self.isKept(backup)
+        report.version = FileVersion(staging)
         do {
-            if fm.fileExists(atPath: original.path) {
-                if Self.holdsOutput(of: result) {
-                    _ = try fm.replaceItemAt(original, withItemAt: staging)
+            // Seen before it is judged: an edit saved right after is not replaced.
+            let there = Occupant(original)
+            if there.version != nil {
+                let entry = entry(forBackup: backup)
+                // Backups made before 0.2.4 name an output and no version. One that names neither was
+                // never finished, so nobody knows whose file this is: it goes to the Trash.
+                let isOurs = (entry?.placed ?? result.placed).map { $0 == there.version } ?? (entry?.output != nil && Self.holdsOutput(of: result))
+                if isOurs {
+                    try there.replace(with: staging)
                 } else {
                     do {
                         report.trashed.append(try trash(original))
                     } catch {
                         throw EsclopError.other(Self.untrashableEdit)
                     }
-                    try fm.moveItem(at: staging, to: original)
+                    try fm.moveToFree(staging, to: original)
                 }
             } else {
-                try fm.moveItem(at: staging, to: original)
+                try fm.moveToFree(staging, to: original)
             }
         } catch {
             try? fm.removeItem(at: staging)
@@ -202,8 +240,9 @@ public struct BackupStore: Sendable {
     /// One sentence for people, translated by the app (no file name: the card names it).
     public static let untrashableEdit = "The file changed after it was optimised and could not go to the Trash, so it was left as it is."
 
-    /// Whether the file at the source path is still the output `result` wrote: same file, same
-    /// size, and not modified after the result finished.
+    /// For a backup that does not know the version put in place (before 0.2.4): whether the file at
+    /// the source path is still the output `result` wrote: same file, same size, and not modified
+    /// after the result finished.
     // ponytail: size and date, no hash; an edit that keeps the exact size and backdates the file
     // passes. Store a hash in the result if that ever matters.
     static func holdsOutput(of result: OptimisationResult) -> Bool {

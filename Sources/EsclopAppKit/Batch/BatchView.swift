@@ -13,7 +13,9 @@ import SwiftUI
 public struct BatchView: View {
     let batch: Batch
     let app: AppModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// For the header and the Originals bar. This body must not read a row's state: it would run
+    /// again, with every row built so far, on each progress event.
+    @State private(set) var figures: BatchFigures
     /// The rows chosen with a click, ⌘-click, shift-click, ⌘A or the arrows: the context menu acts
     /// on them all, and they drag out together.
     @State private var selection = Set<BatchRow.ID>()
@@ -23,12 +25,12 @@ public struct BatchView: View {
     @State private var pointed: BatchRow.ID?
     /// The rows ⌫ asks about before it puts their originals back, as Restore All asks.
     @State private var restoring: [BatchRow]?
-    @State private var removing: [URL]?
     @FocusState private var focused: Bool
 
     public init(batch: Batch, app: AppModel) {
         self.batch = batch
         self.app = app
+        _figures = State(initialValue: BatchFigures(batch))
     }
 
     /// Opens with rows selected, for the renders.
@@ -38,9 +40,8 @@ public struct BatchView: View {
     }
 
     public var body: some View {
-        let info = BatchPresentation(batch: batch)
         VStack(spacing: 0) {
-            BatchHeader(batch: batch, app: app, info: info)
+            BatchHeader(batch: batch, app: app, figures: figures)
             Divider()
             // A native list: the selection, ⌘A and the arrows work as in Finder.
             List(selection: $selection) {
@@ -83,55 +84,18 @@ public struct BatchView: View {
                 Button(Strings.text("Cancel"), role: .cancel) {}
             }
             .onChange(of: batch.rows.map(\.id)) { _, ids in selection.formIntersection(ids) }
-            if !batch.isRunning {
-                let backups = batch.restorable.compactMap { $0.result?.backup }
-                if !backups.isEmpty {
-                    Divider()
-                    HStack {
-                        Text(Strings.text("Originals"))
-                        Spacer()
-                        Button(Strings.text("Show in Finder")) { app.reveal(backups) }
-                        Button(Strings.text("Remove…"), role: .destructive) { removing = backups }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .confirmationDialog(
-                        removing?.count == 1 ? Strings.text("Remove this original?") : Strings.format("Remove %d originals?", removing?.count ?? 0),
-                        isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                        titleVisibility: .visible, presenting: removing
-                    ) { urls in
-                        Button(Strings.text("Remove"), role: .destructive) { Task { await app.removeBatchOriginals(urls, from: batch) } }
-                    } message: { _ in
-                        Text(Strings.text("These files can no longer be restored. This cannot be undone."))
-                    }
-                }
-            }
+            BatchOriginalsBar(batch: batch, app: app, figures: figures)
             if !selected.isEmpty {
                 Divider()
-                selectionBar
+                BatchSelectionBar(rows: selected, batch: batch, restore: restore)
             }
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 360, idealHeight: 520)
         .background(Color(nsColor: .windowBackgroundColor))
-        .animation(reduceMotion ? nil : Motion.bar, value: info.barEnd)
         .designTint()
     }
 
     private var selected: [BatchRow] { batch.rows.filter { selection.contains($0.id) } }
-
-    /// The selection's main actions under the rows, as in Originals; the rest are in its menu.
-    private var selectionBar: some View {
-        let rows = selected
-        let restorable = rows.filter(\.canRestore), failed = rows.filter(\.canRetry), finished = rows.filter(\.isFinished)
-        return HStack {
-            Spacer()
-            Button(Strings.text("Restore")) { restore(rows) }.disabled(restorable.isEmpty)
-            Button(Strings.text("Try again")) { failed.forEach { $0.retry() } }.disabled(failed.isEmpty)
-            Button(Strings.text("Remove from the List")) { finished.forEach(batch.remove) }.disabled(finished.isEmpty)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
 
     /// ⌫ on one row restores it at once; on more, it asks first.
     static func asksBeforeRestoring(_ restorable: [BatchRow]) -> Bool { restorable.count > 1 }
@@ -152,13 +116,65 @@ public struct BatchView: View {
     }
 }
 
+/// The backups of a finished batch: show them, or delete them for good.
+struct BatchOriginalsBar: View {
+    let batch: Batch
+    let app: AppModel
+    let figures: BatchFigures
+    @State private var removing: [URL]?
+
+    var body: some View {
+        let backups = figures.shown.backups
+        if !backups.isEmpty {
+            Divider()
+            HStack {
+                Text(Strings.text("Originals"))
+                Spacer()
+                Button(Strings.text("Show in Finder")) { app.reveal(backups) }
+                Button(Strings.text("Remove…"), role: .destructive) { removing = backups }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .confirmationDialog(
+                removing?.count == 1 ? Strings.text("Remove this original?") : Strings.format("Remove %d originals?", removing?.count ?? 0),
+                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                titleVisibility: .visible, presenting: removing
+            ) { urls in
+                Button(Strings.text("Remove"), role: .destructive) { Task { await app.removeBatchOriginals(urls, from: batch) } }
+            } message: { _ in
+                Text(Strings.text("These files can no longer be restored. This cannot be undone."))
+            }
+        }
+    }
+}
+
+/// The selection's main actions under the rows, as in Originals; the rest are in its menu.
+struct BatchSelectionBar: View {
+    let rows: [BatchRow]
+    let batch: Batch
+    let restore: ([BatchRow]) -> Void
+
+    var body: some View {
+        HStack {
+            Spacer()
+            Button(Strings.text("Restore")) { restore(rows) }.disabled(!rows.contains(where: \.canRestore))
+            Button(Strings.text("Try again")) { rows.filter(\.canRetry).forEach { $0.retry() } }.disabled(!rows.contains(where: \.canRetry))
+            Button(Strings.text("Remove from the List")) { rows.filter(\.isFinished).forEach(batch.remove) }.disabled(!rows.contains(where: \.isFinished))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+}
+
 struct BatchHeader: View {
     let batch: Batch
     let app: AppModel
-    let info: BatchPresentation
+    let figures: BatchFigures
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirmingRestore = false
 
     var body: some View {
+        let shown = figures.shown, info = shown.info
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -174,13 +190,18 @@ struct BatchHeader: View {
                         .foregroundStyle(Ink.saving)
                         .monospacedDigit()
                         .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : Motion.bar, value: percent)
                 }
             }
             DeflateBar(end: info.barIsNeutral ? 0 : info.barEnd, progress: info.progress, tint: info.progress == nil ? Ink.saving : Ink.progress, filled: info.progress == nil && !info.barIsNeutral)
+                .animation(reduceMotion ? nil : Motion.bar, value: info.barEnd)
             Text(info.counts).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
             HStack(spacing: 8) {
-                if batch.isRunning {
+                if shown.isRunning {
                     Button {
+                        // The last file may have ended since the figures were read: a finished
+                        // batch left paused would hold a row run again.
+                        guard batch.isRunning else { return }
                         batch.paused ? batch.resume() : batch.pause()
                     } label: {
                         Label(batch.paused ? Strings.text("Resume") : Strings.text("Pause"), systemImage: batch.paused ? "play.fill" : "pause.fill")
@@ -195,14 +216,14 @@ struct BatchHeader: View {
                 } label: {
                     Label(Strings.text("Restore All"), systemImage: "arrow.uturn.backward")
                 }
-                .disabled(!batch.rows.contains(where: \.canRestore))
+                .disabled(!shown.canRestore)
                 .alert(Strings.text("Restore all originals?"), isPresented: $confirmingRestore) {
                     Button(Strings.text("Restore All"), role: .destructive) { Task { await app.restoreAll(batch) } }
                     Button(Strings.text("Cancel"), role: .cancel) {}
                 } message: {
-                    if batch.isRunning { Text(Strings.text("Files still to go are stopped first.")) }
+                    if shown.isRunning { Text(Strings.text("Files still to go are stopped first.")) }
                 }
-                if batch.failed > 0 {
+                if shown.hasFailed {
                     Button {
                         app.retryFailed(batch)
                     } label: {
@@ -215,13 +236,16 @@ struct BatchHeader: View {
                 } label: {
                     Label(Strings.text("Show in Finder"), systemImage: "folder")
                 }
-                .disabled(batch.finished == 0)
+                .disabled(!shown.hasFinished)
             }
             .buttonStyle(.bordered)
             .controlSize(.regular)
         }
         .padding(16)
         .accessibilityElement(children: .contain)
+        // Pause, and files that join or leave, show at once.
+        .onChange(of: batch.paused) { figures.refresh() }
+        .onChange(of: batch.rows.count) { figures.refresh() }
     }
 }
 
@@ -463,7 +487,8 @@ struct RowButton: View {
 @MainActor
 final class BatchWindowController {
     private let model: AppModel
-    private var window: NSWindow?
+    private(set) var window: NSWindow?
+    private var closing: (any NSObjectProtocol)?
 
     init(model: AppModel) {
         self.model = model
@@ -491,6 +516,11 @@ final class BatchWindowController {
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("dev.esclop.batch")
         window.collectionBehavior = [.moveToActiveSpace]
+        // A closed window's view would keep following the batch: it goes with it. The menu's Last
+        // batch tile makes a new one (`show`).
+        closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: nil) { [weak window] _ in
+            MainActor.assumeIsolated { window?.contentView = nil }
+        }
         return window
     }
 }

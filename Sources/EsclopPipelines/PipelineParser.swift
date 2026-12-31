@@ -680,8 +680,8 @@ struct Parser {
             if let min, n < min { return fail(mustBe("`%@` must be %@; `%@` is too small.")) }
             if let max, n > max { return fail(mustBe("`%@` must be %@; `%@` is too large.")) }
         case let .number(min, max, exclusive):
-            guard let n = Double(v) else {
-                if v.hasSuffix("%"), let pct = Double(v.dropLast()) {
+            guard let n = number(v) else {
+                if v.hasSuffix("%"), let pct = number(v.dropLast()) {
                     return fail(T("`%@` takes a fraction, not a percentage. Write `%@`.", param.name, PipelineSerializer.number(pct / 100)), replacement: PipelineSerializer.number(pct / 100))
                 }
                 return fail(mustBe("`%@` must be %@, not `%@`."))
@@ -737,7 +737,7 @@ struct Parser {
     func makeStep(spec: StepSpec, raw: RawStep, values: [String: RawArgument]) -> PipelineStep? {
         func s(_ k: String) -> String? { values[k]?.value }
         func i(_ k: String) -> Int? { s(k).flatMap { Int($0) } }
-        func d(_ k: String) -> Double? { s(k).flatMap { Double($0) } }
+        func d(_ k: String) -> Double? { s(k).flatMap { number($0) } }
         func b(_ k: String) -> Bool? { s(k).flatMap(Self.bool) }
         func bytes(_ k: String) -> Int? { s(k).flatMap(ByteSize.parse) }
         func choice<T: RawRepresentable & CaseIterable>(_ k: String, _: T.Type) -> T? where T.RawValue == String {
@@ -880,8 +880,8 @@ public enum ByteSize {
         let s = text.trimmingCharacters(in: .whitespaces).lowercased()
         if let n = Int(s) { return n >= 0 ? n : nil }
         for (suffix, multiplier) in units where s.hasSuffix(suffix) {
-            if let n = Double(s.dropLast(suffix.count).trimmingCharacters(in: .whitespaces)), n >= 0 {
-                return Int((n * multiplier).rounded())
+            if let n = number(s.dropLast(suffix.count).trimmingCharacters(in: .whitespaces)), n >= 0 {
+                return Int(exactly: (n * multiplier).rounded())
             }
         }
         return nil
@@ -895,7 +895,7 @@ public enum ByteSize {
             let n = Double(bytes) / unit
             guard n >= 1 else { continue }
             let rounded = decimals ? (n * 100).rounded() / 100 : n.rounded()
-            if Int((rounded * unit).rounded()) == bytes {
+            if Int(exactly: (rounded * unit).rounded()) == bytes {
                 return PipelineSerializer.number(rounded, keepPoint: false) + suffix
             }
         }
@@ -908,10 +908,12 @@ public enum Durations {
     public static func parse(_ text: String) -> TimeInterval? {
         let s = text.trimmingCharacters(in: .whitespaces).lowercased()
         if s == "never" || s == "0" { return 0 }
+        /// `format` writes whole numbers: one that `Int` cannot hold is no duration either.
+        func bounded(_ duration: Double) -> TimeInterval? { Int(exactly: duration.rounded()) == nil ? nil : duration }
         for (suffix, seconds) in [("d", 86400.0), ("h", 3600.0), ("m", 60.0), ("s", 1.0)] where s.hasSuffix(suffix) {
-            if let n = Double(s.dropLast(suffix.count)), n >= 0 { return n * seconds }
+            if let n = number(s.dropLast(suffix.count)), n >= 0 { return bounded(n * seconds) }
         }
-        if let n = Double(s), n >= 0 { return n }
+        if let n = number(s), n >= 0 { return bounded(n) }
         return nil
     }
 
@@ -932,8 +934,8 @@ public struct AspectRatio: Hashable, Sendable {
     public init?(_ text: String) {
         let sides = text.split(separator: ":")
         guard sides.count == 2,
-              let w = Double(sides[0].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")),
-              let h = Double(sides[1].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")),
+              let w = number(sides[0].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")),
+              let h = number(sides[1].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")),
               w > 0, h > 0
         else { return nil }
         width = w
@@ -950,4 +952,9 @@ public enum Resolution {
         guard let first = parts.first, let n = Int(first.trimmingCharacters(in: .whitespaces)), n >= 0 else { return nil }
         return n
     }
+}
+
+/// A number people can mean: "nan" and "inf" are none, though `Double` reads them.
+private func number(_ text: some StringProtocol) -> Double? {
+    Double(text).flatMap { $0.isFinite ? $0 : nil }
 }

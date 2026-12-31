@@ -85,7 +85,12 @@ app that wants one `EngineClient`).
 working directory first). A template naming an extension of another format than the result's
   (`page.jpg` for a PDF) is refused. A template that resolves to the source itself counts as in
   place (backup, agent permission). Any other existing file about to be overwritten, whatever the
-  location, is backed up first; if that backup fails, nothing is written. Results are staged next
+  location, is backed up first; if that backup fails, nothing is written. The source's inode,
+  size and modification date are read before the engine is, and compared right before the swap: if
+  the file changed in between, the result and the backup are dropped and the job throws
+  `EsclopError.changedMeanwhile`. Any other destination is compared with the version that was
+  backed up, and a pipeline's input with the version the run read or last wrote
+  (`PipelineInput`), also when the step works on another file. Results are staged next
   to the destination so the final swap never crosses volumes.
 - **Agents.** A request with `origin == .mcp` that would overwrite its source (`.inPlace`, or a
   template resolving to it) throws `notPermitted` unless `allowOverwriteOriginals` is on. The other agent switches (`allowDeleteBackups`,

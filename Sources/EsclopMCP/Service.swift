@@ -75,6 +75,12 @@ public struct RestoreOutcome: Codable, Sendable {
     public var movedToTrash: [String]?
     /// True when the original was back already (put back by another process): nothing changed.
     public var alreadyRestored: Bool?
+    /// The original as it was put back; for the app alone, never written out.
+    package var version: FileVersion?
+    /// `RestoreReport.isKept`, for the app alone too.
+    package var isKept = false
+
+    private enum CodingKeys: String, CodingKey { case restored, from, backupDeleted, leftInPlace, movedToTrash, alreadyRestored }
 }
 
 public struct LogExcerpt: Codable, Sendable {
@@ -96,7 +102,9 @@ public struct EsclopService: Sendable {
     public var policy: AgentPolicy { AgentPolicy(origin: context.origin, permissions: context.settings) }
     public var results: ResultsLog { ResultsLog(url: context.locations.recentResults) }
     public var executor: JobExecutor {
-        JobExecutor(engine: context.engine, pipelineRunner: pipelineRunner, backups: context.locations.backups)
+        var executor = JobExecutor(engine: context.engine, pipelineRunner: pipelineRunner, backups: context.locations.backups)
+        executor.mayOverwrite = policy.allowed(.allowOverwriteOriginals)
+        return executor
     }
 
     /// Stream B's runner over the saved pipelines, with this caller's permissions.
@@ -119,11 +127,24 @@ public struct EsclopService: Sendable {
         job.request.origin = context.origin
         var usesScripts = false
         var uploads = false
+        var sends = if case .upload = job.operation { true } else { false }
+        var executor = executor
         if case let .pipeline(pipeline) = job.operation {
-            usesScripts = try pipelineRunner.usesScripts(pipeline)
-            uploads = try pipelineRunner.usesUploads(pipeline)
+            var runner = pipelineRunner
+            runner.held = HeldPipeline(pipeline, in: context.pipelines)
+            executor.hold(runner.held)
+            usesScripts = try runner.usesScripts(pipeline)
+            uploads = try runner.usesUploads(pipeline)
+            sends = try runner.resolve(pipeline).sendsFiles
+            job.request.askedPipeline = try runner.held?.encoded()
         }
         try policy.check(job, pipelineUsesScripts: usesScripts, pipelineUploads: uploads)
+        // What goes away is each file as it is now, whatever its path holds when its turn comes.
+        var asked: [String: FileVersion] = [:]
+        var notCopied: [FileFailure] = []
+        if sends {
+            for source in job.request.sources { asked[source.path] = .asked(source) }
+        }
         if case .upload = job.operation, context.useApp, !context.app.isAppRunning {
             // Only the app holds the upload keys: start it rather than fail.
             try await context.app.launchApp()
@@ -131,8 +152,23 @@ public struct EsclopService: Sendable {
         if case .pipeline = job.operation, policy.applies, !policy.allowed(.allowOverwriteOriginals) {
             // Pipeline steps choose their own locations (optimise works in place). An agent that may
             // not overwrite originals runs the pipeline on copies written where it asked.
-            job.request.sources = try job.request.sources.map { try workingCopy(of: $0, location: job.request.location) }
+            var copies: [String] = []
+            job.request.sources = try job.request.sources.compactMap { source in
+                do {
+                    guard let copy = try workingCopy(of: source, location: job.request.location, asked: asked[source.path]) else { return source }
+                    asked[copy.url.path] = copy.version
+                    copies.append(copy.url.path)
+                    return copy.url
+                } catch let error as EsclopError where error == .changedMeanwhile || error == .fileNotFound(source.path) {
+                    // Not there, or no longer what was asked for: the others go on.
+                    notCopied.append(FileFailure(source: source, error: error))
+                    return nil
+                }
+            }
+            job.request.workingCopies = copies
+            if job.request.sources.isEmpty, !notCopied.isEmpty { return JobReport(failures: notCopied) }
         }
+        if !asked.isEmpty { job.request.askedVersions = asked }
 
         var report: JobReport
         if routesThroughApp {
@@ -154,18 +190,19 @@ public struct EsclopService: Sendable {
             report = await executor.run(job) { if case let .progress(p) = $0 { progress(p) } }
         }
         report.results = report.results.map { var result = $0; result.origin = result.origin ?? job.request.origin; return result }
-        results.append(report.results)
+        report.failures = notCopied + report.failures
+        // The app logs its own, with the versions of the files, which do not come back over the wire.
+        if report.route != "app" { results.append(report.results) }
         return report
     }
 
-    /// A copy of `source` for an agent's pipeline run, placed where `location` says.
-    func workingCopy(of source: URL, location: OutputLocation) throws -> URL {
-        guard FileManager.default.fileExists(atPath: source.path) else { return source }
+    /// A copy of `source` for an agent's pipeline run, placed where `location` says; nil when it
+    /// would be the source itself. `asked`: the only version to copy.
+    func workingCopy(of source: URL, location: OutputLocation, asked: FileVersion?) throws -> MadeFile? {
+        guard FileManager.default.fileExists(atPath: source.path) else { throw EsclopError.fileNotFound(source.path) }
         let target = try OutputPlanner.destination(for: source, location: location, suffix: "esclop")
-        guard target.standardizedFileURL != source.standardizedFileURL else { return source }
-        // Never replaces anything: copyItem fails when the target exists.
-        try FileManager.default.copyItem(at: source, to: target)
-        return target
+        guard target.standardizedFileURL != source.standardizedFileURL else { return nil }
+        return try MadeFile.copy(of: source, to: target, asked: asked)
     }
 
     /// Cancels jobs the app is running.
@@ -219,7 +256,7 @@ public struct EsclopService: Sendable {
         if exists, !replace {
             throw EsclopError.invalidArgument("A pipeline named \(name) already exists. Pass replace to overwrite it (the old one goes to the Trash).")
         }
-        try policy.checkPipelineWrite(replacing: exists, usesScripts: parsed.usesScripts)
+        try policy.checkPipelineWrite(replacing: exists, usesScripts: parsed.usesScripts, sendsByItself: parsed.sendsFiles && !parsed.automationTriggers.isEmpty)
         if policy.applies, !parsed.automationTriggers.isEmpty {
             try policy.checkAutomationChange()
         }
@@ -252,7 +289,7 @@ public struct EsclopService: Sendable {
             try context.pipelines.install(preset: name)
         }
         let pipeline = try loadPipeline(name)
-        if policy.applies, pipeline.usesScripts { try policy.checkPipelineWrite(replacing: false, usesScripts: true) }
+        try policy.checkPipelineWrite(replacing: false, usesScripts: pipeline.usesScripts, sendsByItself: pipeline.sendsFiles && trigger != .cli && trigger != .mcp)
         try context.pipelines.attach(trigger, to: pipeline.name)
         return try loadPipeline(pipeline.name)
     }
@@ -353,12 +390,15 @@ public struct EsclopService: Sendable {
         }
         // The original is back: the result no longer counts in the saving or lists in Recent.
         results.append([], withdrawing: [result])
-        return RestoreOutcome(
+        var outcome = RestoreOutcome(
             restored: result.source.path, from: backup.path, backupDeleted: deleteBackup,
             leftInPlace: report.leftInPlace?.path,
             movedToTrash: report.trashed.isEmpty ? nil : report.trashed.map(\.path),
             alreadyRestored: report.alreadyRestored ? true : nil
         )
+        outcome.version = report.version
+        outcome.isKept = report.isKept
+        return outcome
     }
 
     /// L'Esclop's unified-log messages from the last `window` (`10m`, `1h`, `2d`), plus the tail of

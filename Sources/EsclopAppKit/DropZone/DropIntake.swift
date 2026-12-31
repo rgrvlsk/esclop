@@ -30,7 +30,11 @@ extension NSFilePromiseReceiver: FilePromise {
 }
 
 struct DropIntake {
-    var files: [URL] = []
+    /// The dropped files and folders as they were at the drop.
+    // ponytail: a dropped folder's files count from when it is read, a moment later: reading it here
+    // would hold the drag.
+    let chosen: ChosenFiles
+    var files: [URL] { chosen.urls }
     var promises: [any FilePromise] = []
     /// Web addresses of media, only when the drag has no files or promises (a browser sends the
     /// address beside the image's promise; the promise is the exact file).
@@ -49,7 +53,7 @@ struct DropIntake {
     static let draggedTypes: [NSPasteboard.PasteboardType] = [.fileURL, .URL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
 
     init(files: [URL] = [], promises: [any FilePromise] = [], addresses: [URL] = [], addressesAreImages: Bool = false) {
-        self.files = files
+        chosen = ChosenFiles(files)
         self.promises = promises
         self.addresses = addresses
         self.addressesAreImages = addressesAreImages
@@ -57,7 +61,7 @@ struct DropIntake {
 
     init(pasteboard: NSPasteboard) {
         let urls = pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL] ?? []
-        files = urls.filter(\.isFileURL)
+        chosen = ChosenFiles(urls.filter(\.isFileURL))
         if files.isEmpty {
             promises = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver] ?? []
         }

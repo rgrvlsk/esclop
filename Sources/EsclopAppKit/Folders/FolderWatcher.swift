@@ -81,7 +81,9 @@ final class FolderWatcher: @unchecked Sendable {
         )
         var flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes
         if rootChanged != nil { flags |= kFSEventStreamCreateFlagWatchRoot }
-        return FSEventStreamCreate(nil, Self.callback, &context, paths as CFArray, since, 0.3, UInt32(flags))
+        // A screenshot is a temporary file and then a rename, so its event always waits this long.
+        // A watcher of every change reloads a list for each callback: fewer of those.
+        return FSEventStreamCreate(nil, Self.callback, &context, paths as CFArray, since, everyChange ? 0.3 : 0.05, UInt32(flags))
     }
 
     @MainActor
@@ -227,6 +229,35 @@ enum FileSettle {
         if renamed || isScreenshot { return true }
         guard let modified else { return false }
         return firstSeen.timeIntervalSince(modified) >= 1
+    }
+
+    /// A screenshot taken just now: named as one in its folder, renamed into place, and with a
+    /// date of the last minute (macOS shows its thumbnail for some seconds before it saves the
+    /// file). Old screenshots unpacked, copied or moved in keep their old date.
+    static func isFreshScreenshot(renamed: Bool, isScreenshot: Bool, modified: Date?, firstSeen: Date) -> Bool {
+        guard renamed, isScreenshot, let modified else { return false }
+        return (-1 ... 60).contains(firstSeen.timeIntervalSince(modified))
+    }
+
+    /// The short check of a fresh screenshot: unchanged for 80 ms, longer than FSEvents holds
+    /// back the files that came with it, and it opens and is a PNG down to its last chunk, so no
+    /// writer is half way. False proves nothing: the file then takes the ordinary wait.
+    static func isWholeScreenshot(_ url: URL) async -> Bool {
+        let first = snapshot(url)
+        try? await Task.sleep(for: .milliseconds(80))
+        guard let first, let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard bytes(pngEnd.count, before: first.size, of: handle) == pngEnd else { return false }
+        return snapshot(url) == first
+    }
+
+    /// A PNG's last chunk, IEND.
+    private static let pngEnd = Data([0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82])
+
+    /// The `count` bytes that end at `size`, and never more: the file may have grown since.
+    static func bytes(_ count: Int, before size: Int, of handle: FileHandle) -> Data? {
+        guard size > count, (try? handle.seek(toOffset: UInt64(size - count))) != nil else { return nil }
+        return try? handle.read(upToCount: count)
     }
 
     /// Steady once the file has been still for `steadyChecks` checks `interval` apart, its

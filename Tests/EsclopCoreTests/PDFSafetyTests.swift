@@ -56,7 +56,7 @@ func handMadePDF(at url: URL, catalog: String = "", annots: String = "", extra: 
         try Data("keep".utf8).write(to: folder.appendingPathComponent("doc-1.png"))
         let written = try StagedFiles.publish(["doc-1.png", "doc-2.png"], into: folder) { index, url in
             try Data("page \(index + 1)".utf8).write(to: url)
-        }
+        }.map(\.url)
         #expect(written.map(\.lastPathComponent) == ["doc-1 2.png", "doc-2.png"])
         #expect(try String(contentsOf: folder.appendingPathComponent("doc-1.png"), encoding: .utf8) == "keep")
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["doc-1 2.png", "doc-1.png", "doc-2.png"])

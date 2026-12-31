@@ -551,12 +551,12 @@
         }
       }
     },
-    "%@, unchanged, metadata kept: removing it would make the file larger": {
+    "%@, unchanged, metadata kept: removing it would enlarge or damage the file": {
       "localizations": {
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@, sense canvis, metadades conservades: treure-les faria el fitxer més gran"
+            "value": "%@, sense canvis, metadades conservades: treure-les engrandiria o malmetria el fitxer"
           }
         }
       }
@@ -1897,6 +1897,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "GIF animat"
+          }
+        }
+      }
+    },
+    "Another file changed while the workflow was using it, so it was left as it is.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un altre fitxer ha canviat mentre el flux el feia servir, així que s’ha deixat tal com està."
           }
         }
       }
@@ -5891,12 +5901,12 @@
         }
       }
     },
-    "Metadata kept: removing it would make the file larger.": {
+    "Metadata kept: removing it would enlarge or damage the file.": {
       "localizations": {
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "S’han conservat les metadades: treure-les faria el fitxer més gran."
+            "value": "S’han conservat les metadades: treure-les engrandiria o malmetria el fitxer."
           }
         }
       }
@@ -10831,6 +10841,16 @@
         }
       }
     },
+    "The file changed while L’Esclop was working on it, so the new version was left as it is.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El fitxer ha canviat mentre L’Esclop hi treballava, així que la versió nova s’ha deixat tal com està."
+          }
+        }
+      }
+    },
     "The file is already as small as it gets.": {
       "localizations": {
         "ca": {
@@ -11237,6 +11257,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Han aparegut alhora a %@, així que L’Esclop no hi ha tocat res."
+          }
+        }
+      }
+    },
+    "They appeared together in %@. L’Esclop had already started on the first and left the others alone.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Han aparegut alhora a %@. L’Esclop ja havia començat amb la primera i no ha tocat les altres."
           }
         }
       }
@@ -13111,12 +13141,12 @@
         }
       }
     },
-    "Removing it would make the file larger": {
+    "Removing it would enlarge or damage the file": {
       "localizations": {
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "Treure-les faria el fitxer més gran"
+            "value": "Treure-les engrandiria o malmetria el fitxer"
           }
         }
       }
@@ -14216,7 +14246,7 @@
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "Quan en una carpeta vigilada apareixen alhora més imatges que aquestes, com quan s’hi copia o s’hi descomprimeix una carpeta, no se n’optimitza cap."
+            "value": "Quan en una carpeta vigilada apareixen alhora més imatges que aquestes, com quan s’hi copia o s’hi descomprimeix una carpeta, es deixen tal com estan. Si la primera és una captura de pantalla nova, potser ja s’ha optimitzat."
           }
         }
       }
@@ -16121,12 +16151,12 @@
         }
       }
     },
-    "Unchanged · metadata kept (removing it would make the file larger)": {
+    "Unchanged · metadata kept (removing it would enlarge or damage the file)": {
       "localizations": {
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sense canvis · metadades conservades (treure-les faria el fitxer més gran)"
+            "value": "Sense canvis · metadades conservades (treure-les engrandiria o malmetria el fitxer)"
           }
         }
       }

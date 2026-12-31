@@ -256,6 +256,161 @@ import UniformTypeIdentifiers
         try await Self.checkStripsWhenUnchanged(gif, world: world)
     }
 
+    /// ImageIO shows none of these: a PNG's texts of any name, its date and private chunks, a WebP's
+    /// XMP and unknown chunks, a JPEG's segments of other programs.
+    @Test(.enabled(if: Harness.hasRealEngine)) func unchangedPicturesLoseWhatImageIODoesNotShow() async throws {
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        func be(_ value: Int, _ count: Int) -> Data { Data((0 ..< count).reversed().map { UInt8(value >> ($0 * 8) & 0xFF) }) }
+        let images = ImageEngine(env: world.engine.env)
+        let secret = Data("PlantedSecret".utf8)
+        let image = try Fixture.gradient(width: 200, height: 150, deep: false, alpha: false, noise: true)
+        func smallest(_ name: String, _ type: UTType, as format: OutputFormat) async throws -> (URL, Data) {
+            let file = world.file(name), first = world.file("first-\(name)")
+            try Fixture.write(image, to: first, type: type, properties: [:])
+            var request = world.request(first, location: .temporary)
+            request.stripMetadata = true
+            let made = try await world.engine.convert(first, to: format, request: request, progress: { _ in })
+            try FileManager.default.copyItem(at: made.output, to: file)
+            return try (file, Data(contentsOf: file))
+        }
+        var cases: [(String, URL, Data)] = []
+        let (png, plainPNG) = try await smallest("plain.png", .tiff, as: .png)
+        let chunks: [(String, String)] = [
+            ("tEXt", "Location\0PlantedSecret"), ("tEXt", "parameters\0PlantedSecret"), ("zTXt", "Location\0\0PlantedSecret"),
+            ("iTXt", "prompt\0\0\0\0\0PlantedSecret"), ("tIME", "\u{7}\u{6A}\u{1}\u{2}\u{3}\u{4}\u{5}"), ("prVt", "PlantedSecret"),
+        ]
+        for (name, body) in chunks {
+            let typed = Data((name + body).utf8)
+            var crc = UInt32.max
+            for byte in typed {
+                crc ^= UInt32(byte)
+                for _ in 0 ..< 8 { crc = crc & 1 == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1 }
+            }
+            var chunk = be(body.utf8.count, 4)
+            chunk += typed
+            chunk += be(Int(~crc), 4)
+            var data = plainPNG
+            data.insert(contentsOf: chunk, at: 33)
+            cases.append((name, png, data))
+        }
+        cases.append(("after the end", png, plainPNG + secret))
+        let (webp, plainWebP) = try await smallest("plain.webp", .png, as: .webp)
+        for name in ["XMP ", "PRIV"] {
+            var data = plainWebP
+            data += Data(name.utf8)
+            data += Data(be(secret.count, 4).reversed())
+            data += secret
+            data += Data(count: secret.count % 2)
+            data.replaceSubrange(4 ..< 8, with: Data(be(data.count - 8, 4).reversed()))
+            cases.append((name, webp, data))
+        }
+        let (jpeg, plainJPEG) = try await smallest("plain.jpg", .png, as: .jpeg)
+        for marker in [0xE0, 0xE1, 0xEB, 0xED, 0xEF] as [UInt8] {
+            var segment = Data([0xFF, marker])
+            segment += be(secret.count + 2, 2)
+            segment += secret
+            var data = plainJPEG
+            data.insert(contentsOf: segment, at: 2)
+            cases.append(("APP\(marker & 15)", jpeg, data))
+        }
+        // An EXIF block with one tag no reader knows.
+        var exif = Data("Exif\0\0MM\0*\0\0\0\u{8}\0\u{1}".utf8)
+        exif += Data([0xC7, 0xEF, 0, 2]) + be(secret.count, 4)
+        exif += be(26, 4) + be(0, 4)
+        exif += secret
+        var tagged = plainJPEG
+        tagged.insert(contentsOf: Data([0xFF, 0xE1]) + be(exif.count + 2, 2) + exif, at: 2)
+        cases.append(("unknown tag", jpeg, tagged))
+        // XMP of someone's own under ImageIO's prefix, and a packet hidden by an empty one after it.
+        func xmp(_ body: String) -> Data {
+            let packet = Data("http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x='adobe:ns:meta/'><r:RDF xmlns:r='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\(body)</r:RDF></x:xmpmeta>".utf8)
+            return Data([0xFF, 0xE1]) + be(packet.count + 2, 2) + packet
+        }
+        let own = xmp("<r:Description r:about='' xmlns:iio='http://example.com/' iio:hasXMP='PlantedSecret'/>")
+        for (name, segments) in [("a prefix of ImageIO's", own), ("an earlier packet", own + xmp(""))] {
+            var data = plainJPEG
+            data.insert(contentsOf: segments, at: 2)
+            cases.append((name, jpeg, data))
+        }
+        for (name, file, data) in cases {
+            try data.write(to: file)
+            #expect(try await images.privateData(file) == .removable, "\(name)")
+            var request = world.request(file)
+            request.stripMetadata = true
+            // Made by the same encoder, so it is as small as it gets.
+            _ = try await world.engine.optimise(file, request: request, progress: { _ in })
+            let left = try Data(contentsOf: file)
+            #expect(left != data && left.range(of: secret) == nil, "\(name)")
+            #expect(try await images.privateData(file) == .none, "\(name): the next time it is left alone")
+        }
+        for (file, plain) in [(png, plainPNG), (webp, plainWebP), (jpeg, plainJPEG)] {
+            try plain.write(to: file)
+            #expect(try await images.privateData(file) == .none, "\(file.lastPathComponent)")
+        }
+    }
+
+    /// Remove metadata takes out a Motion Photo's video, with the place and date it has of its own. An
+    /// optimise that finds nothing to save does not: it leaves the photo whole, and says so.
+    /// ponytail: a JPEG's video always counts as a saving, so an optimise takes it out, as it did
+    /// before; keep the video there if people miss it.
+    @Test(.enabled(if: Harness.hasRealEngine)) func anUnchangedMotionPhotoKeepsItsVideo() async throws {
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        let images = ImageEngine(env: world.engine.env)
+        let video = Data([0, 0, 0, 24]) + Data("ftypmp42\0\0\0\0isommp42".utf8) + Data("PlantedPlace".utf8)
+        let box = Data([0, 0, 0, UInt8(video.count + 8)]) + Data("mpvd".utf8) + video
+        let after = Data([0, 0, 0, 12]) + Data("freeKEEP".utf8)
+        let avif = try #require(UTType("public.avif"))
+        for (name, type, tail) in [("a.jpg", UTType.jpeg, video), ("b.heic", .heic, box), ("c.heic", .heic, box + after), ("d.avif", avif, box)] {
+            // macOS 15 may have no AVIF writer.
+            guard ImageIOCodec.canWrite(type) else { continue }
+            let photo = world.file(name)
+            try Personal.plant(photo, type: type, noise: true, width: 400, height: 300)
+            var request = world.request(photo)
+            request.stripMetadata = false
+            // Smaller than an ordinary optimise makes it.
+            request.quality = .aggressive
+            for _ in 0 ..< 3 { _ = try? await world.engine.optimise(photo, request: request, progress: { _ in }) }
+            request.quality = world.request(photo).quality
+            let data = try Data(contentsOf: photo) + tail
+            try data.write(to: photo)
+            #expect(try await images.privateData(photo) == .attached, "\(name)")
+            request.stripMetadata = true
+            if type != .jpeg {
+                await #expect(throws: EsclopError.metadataKept, "\(name)") { try await world.engine.optimise(photo, request: request, progress: { _ in }) }
+                #expect(try Data(contentsOf: photo) == data, "\(name)")
+            }
+
+            _ = try await world.engine.stripMetadata(photo, request: request)
+            let stripped = try Data(contentsOf: photo)
+            #expect(stripped.range(of: Data("PlantedPlace".utf8)) == nil && ImageIOCodec.personalMetadata(photo) == [], "\(name)")
+            #expect(stripped.suffix(after.count) == after || tail != box + after, "\(name): the rest stays where it was")
+            #expect(try ImageIOCodec.uprightImage(photo).width == 400, "\(name)")
+        }
+    }
+
+    /// What an HDR photo needs to be shown is not private: stripped once, it is left alone.
+    @Test(.enabled(if: Harness.hasRealEngine)) func aStrippedHDRPhotoIsLeftAlone() async throws {
+        guard #available(macOS 15, *) else { return }
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        let photo = world.file("hdr.jpeg")
+        try Fixture.hdrPhotoJPEG(photo)
+        var request = world.request(photo, location: .temporary)
+        request.stripMetadata = true
+        request.keepHDR = true
+        let small = try await world.engine.fit(photo, underBytes: Inspect.bytes(photo) * 7 / 10, request: request, progress: { _ in }).output
+        try #require(ImageInfo.probe(small)?.hasGainMap == true)
+        #expect(try await ImageEngine(env: world.engine.env).privateData(small) == .none)
+        #expect(ImageIOCodec.personalMetadata(small) == [])
+        let before = try Data(contentsOf: small)
+        var again = world.request(small)
+        again.stripMetadata = true
+        _ = try await world.engine.fit(small, underBytes: before.count * 2, request: again, progress: { _ in })
+        #expect(try Data(contentsOf: small) == before)
+    }
+
     /// HC-46 H4: the same for a video (an iPhone MOV keeps its location), a song whose strip is
     /// asked for, and a PDF, which keeps its title.
     @Test(.enabled(if: Harness.hasFFmpeg)) func unchangedVideoAndAudioStillStrip() async throws {
@@ -292,6 +447,24 @@ import UniformTypeIdentifiers
         var strip = world.request(tagged, location: .temporary)
         strip.stripMetadata = true
         #expect(try await Self.checkStripsUnchangedMedia(tagged, request: strip, world: world).steps == ["Removed metadata"])
+    }
+
+    /// A file already under the limit is handed back as it is, whatever it carries.
+    @Test(.enabled(if: Harness.hasRealEngine)) func aFitThatHasNothingToDoLeavesTheFile() async throws {
+        let world = try await TestWorld(realEngine: true)
+        defer { Task { await world.finish() } }
+        for (ext, type) in [("jpg", UTType.jpeg), ("png", .png), ("heic", .heic)] {
+            let file = world.file("small.\(ext)")
+            try Personal.plant(file, type: type, noise: true, width: 400, height: 300)
+            let before = try Data(contentsOf: file)
+            var request = world.request(file)
+            request.stripMetadata = true
+            let result = try await world.engine.fit(file, underBytes: before.count, request: request, progress: { _ in })
+            #expect(try result.output == file && Data(contentsOf: file) == before, "\(ext)")
+            request.location = .temporary
+            let copy = try await world.engine.fit(file, underBytes: before.count, request: request, progress: { _ in })
+            #expect(try copy.output != file && Data(contentsOf: copy.output) == before, "\(ext)")
+        }
     }
 
     /// HC-50 P4: a track's own tags go too (a handler named after its owner), as the read-back

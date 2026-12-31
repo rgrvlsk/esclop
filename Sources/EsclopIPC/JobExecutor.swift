@@ -46,6 +46,14 @@ extension PipelineRunning {
 /// credentials are in its Keychain, so the command line and the MCP server send uploads there.
 public protocol FileUploading: Sendable {
     func upload(_ file: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL
+    /// Sends `copy`, made of `file` earlier, under the name and place `file` gives it.
+    func upload(_ copy: URL, of file: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL
+}
+
+public extension FileUploading {
+    func upload(_ copy: URL, of _: URL, to target: String?, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        try await upload(copy, to: target, progress: progress)
+    }
 }
 
 public struct JobExecutor: Sendable {
@@ -55,6 +63,8 @@ public struct JobExecutor: Sendable {
     public var uploader: (any FileUploading)?
     public var pdf: PDFPageTools
     public var backups: URL
+    /// False for an agent without that permission: a file that is there is not replaced.
+    package var mayOverwrite = true
 
     public init(engine: any OptimisationEngine, pipelineRunner: (any PipelineRunning)? = nil, uploader: (any FileUploading)? = nil, backups: URL = Paths.backups) {
         self.engine = engine
@@ -74,7 +84,9 @@ public struct JobExecutor: Sendable {
                 continue
             }
             do {
-                let result = try await process(source, job: job) { events(.progress($0)) }
+                var one = job
+                one.request = job.request.asked(for: source)
+                let result = try await process(source, job: one) { events(.progress($0)) }
                 report.results.append(result)
                 events(.result(result))
             } catch let failed as PipelineStepFailure {
@@ -94,14 +106,32 @@ public struct JobExecutor: Sendable {
         return report
     }
 
+    /// `copy`: what an upload sends, made of `source` when it was asked for; without one it sends
+    /// `source` as it is now.
     public func process(
-        _ source: URL, job: OptimisationJob,
+        _ source: URL, job: OptimisationJob, sending copy: URL? = nil,
         progress: @escaping @Sendable (OptimisationProgress) -> Void
     ) async throws -> OptimisationResult {
-        guard FileManager.default.fileExists(atPath: source.path) else { throw EsclopError.fileNotFound(source.path) }
+        // A folder that took the file's name since is not the file: a workflow would move all of it.
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: (copy ?? source).path, isDirectory: &isDirectory), !isDirectory.boolValue else { throw EsclopError.fileNotFound(source.path) }
         // ponytail: every origin, so a link in a watched folder to a file without an extension
         // there shows this failure too; skip links in `WatchPlan.decide` if that card is seen.
         if PathInput.isLink(source) { throw EsclopError.leftAsIs(PathInput.unnamedLink) }
+        let request = job.request
+        // Not what was asked for: refused before any work.
+        if copy == nil { try request.sourceVersion?.checkStillThere(source) }
+        // Read before the work: a save during it makes this another version than the one there after.
+        let read = request.sourceVersion ?? FileVersion(source)
+        var result = try await perform(source, job: job, sending: copy, progress: progress)
+        if result.backup == nil { result.madeFrom = isSameName(result.output, source) ? result.placed ?? read : read }
+        return result
+    }
+
+    private func perform(
+        _ source: URL, job: OptimisationJob, sending copy: URL?,
+        progress: @escaping @Sendable (OptimisationProgress) -> Void
+    ) async throws -> OptimisationResult {
         let request = job.request
         switch job.operation {
         case .optimise:
@@ -124,18 +154,18 @@ public struct JobExecutor: Sendable {
             }
             return try await pipelineRunner.run(pipeline: pipeline, on: source, request: request, engine: engine, progress: progress)
         case let .cropPDF(spec):
-            return try await pdfOperation(source, request: request, suffix: "cropped", step: "crop-pdf \(spec.aspectRatio)") { output in
-                try pdf.crop(source, spec: spec, to: output)
+            return try await pdfOperation(source, request: request, suffix: "cropped", step: "crop-pdf \(spec.aspectRatio)") { output, read in
+                try pdf.crop(source, spec: spec, to: output, read: read)
             }
         case .uncropPDF:
-            return try await pdfOperation(source, request: request, suffix: "uncropped", step: "uncrop-pdf") { output in
-                try pdf.uncrop(source, to: output)
+            return try await pdfOperation(source, request: request, suffix: "uncropped", step: "uncrop-pdf") { output, read in
+                try pdf.uncrop(source, to: output, read: read)
             }
         case let .upload(target):
             guard let uploader else { throw EsclopError.appNotRunning }
             let started = Date()
-            let size = Self.size(of: source)
-            let link = try await uploader.upload(source, to: target) { fraction in
+            let size = Self.size(of: copy ?? source)
+            let link = try await uploader.upload(copy ?? source, of: source, to: target) { fraction in
                 progress(OptimisationProgress(requestID: request.id, source: source, fraction: fraction, message: "upload"))
             }
             return OptimisationResult(
@@ -146,26 +176,43 @@ public struct JobExecutor: Sendable {
         }
     }
 
-    private func pdfOperation(
+    /// `body` gets the version of the source that was backed up, and may replace only that one.
+    func pdfOperation(
         _ source: URL, request: OptimisationRequest, suffix: String, step: String,
-        _ body: (URL) throws -> Int
+        _ body: (Occupant, FileVersion?) throws -> PDFPageTools.Written
     ) async throws -> OptimisationResult {
         guard MediaKind.of(source) == .pdf else { throw EsclopError.unsupportedFile("\(source.path) is not a PDF") }
         let started = Date()
+        let read = request.sourceVersion ?? FileVersion(source)
         let before = Self.size(of: source)
         let output = try OutputPlanner.destination(for: source, location: request.location, suffix: suffix)
-        var backup: URL?
-        if output.standardizedFileURL == source.standardizedFileURL {
-            backup = try OutputPlanner.backup(source, into: backups)
+        // By name: another hard link of the source is another file to keep, though it holds the
+        // same version.
+        let isSource = isSameName(output, source)
+        let isSameFile = FileIdentity(output).map { $0 == FileIdentity(source) } == true
+        let there = Occupant(output, known: isSameFile ? read : nil)
+        if !mayOverwrite, there.version != nil { throw EsclopError.notPermitted(EsclopError.agentOverwriteMessage) }
+        // Another file that a template names is kept too, as the engines keep it.
+        var kept: URL?
+        if there.version != nil { kept = try OutputPlanner.backup(isSource ? source : output, into: backups) }
+        let backup = isSource ? kept : nil
+        let written: PDFPageTools.Written
+        do {
+            written = try body(there, read)
+        } catch {
+            // Nothing was replaced: no backup of it in Originals.
+            if let kept, let entry = BackupStore(root: backups).entry(forBackup: kept) { try? BackupStore(root: backups).delete(entry) }
+            throw error
         }
-        let pages = try body(output)
         // The manifest again, now the result is in place: Originals takes its time as the finish.
-        if let backup, let entry = BackupStore(root: backups).entry(forBackup: backup) { _ = try? BackupStore(root: backups).setOutput(output, for: entry) }
-        return OptimisationResult(
+        if let backup, let entry = BackupStore(root: backups).entry(forBackup: backup) { _ = try? BackupStore(root: backups).setOutput(output, for: entry, placed: written.placed) }
+        var result = OptimisationResult(
             source: source, output: output, backup: backup, kind: .pdf,
             bytesBefore: before, bytesAfter: Self.size(of: output),
-            startedAt: started, finishedAt: Date(), steps: ["\(step) (\(pages) pages)"], requestID: request.id
+            startedAt: started, finishedAt: Date(), steps: ["\(step) (\(written.pages) pages)"], requestID: request.id
         )
+        result.placed = written.placed
+        return result
     }
 
     static func size(of url: URL) -> Int {
@@ -193,8 +240,8 @@ public enum OutputPlanner {
     }
 
     /// Copies `source` into the backups folder with its manifest, so retention prunes it like
-    /// any other backup, and returns the copy.
+    /// any other backup, and returns the copy. What replaces it is recorded once it is in place.
     public static func backup(_ source: URL, into folder: URL) throws -> URL {
-        try BackupStore(root: folder).backUp(source, output: source).backup
+        try BackupStore(root: folder).backUp(source).backup
     }
 }

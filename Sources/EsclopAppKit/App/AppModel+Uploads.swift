@@ -9,6 +9,7 @@
 import AppKit
 import EsclopCore
 import EsclopIPC
+import EsclopMCP
 import EsclopOptimisers
 import Foundation
 
@@ -21,11 +22,13 @@ extension AppModel {
     /// was copied after that change count: the clipboard as the job started.
     public func upload(_ card: ResultCard, to target: String? = nil, since: Int? = nil) {
         guard card.draggableFile != nil, card.upload.map({ if case .uploading = $0 { false } else { true } }) ?? true else { return }
-        card.uploadTask?.cancel()
+        // By hand, the file as it is at the click; on its own, only the result.
+        let version = since == nil ? FileVersion(card.shownFile) : card.result?.placed
+        forgetUpload(of: card)
         card.uploadTarget = target
         // Stays on screen while it goes.
         card.machine.refreshed(at: now(), hideAfter: nil)
-        card.uploadTask = upload(card.shownFile, to: target, on: card, since: since) { [weak self, weak card] in
+        card.uploadTask = upload(card.shownFile, version: version, of: card.result, to: target, on: card, since: since) { [weak self, weak card] in
             guard let self, let card else { return }
             card.uploadTask = nil
             self.settle(card)
@@ -33,26 +36,41 @@ extension AppModel {
         afterChange(card)
     }
 
+    /// The file is about to be another one: an upload under way is of the old one, so it stops, and
+    /// neither its outcome nor a link the card already has shows beside the new one.
+    func forgetUpload(of view: any ShowsUpload) {
+        view.uploadTask?.cancel()
+        view.uploadTask = nil
+        view.uploadTurn = nil
+        view.upload = nil
+    }
+
     /// Uploads `file` at a turn of the upload gate, with its progress and outcome on `view` (a card,
     /// a batch row, or nothing for a result shown nowhere). The link goes on the clipboard; an
     /// automatic upload's (`since`) only if nothing was copied after that change count, and a
-    /// batch's links all at once when the batch and its uploads are over.
+    /// batch's links all at once when the batch and its uploads are over. What goes up is a copy
+    /// made at once of `version` of the file (the upload fails if another is there by then), never
+    /// what its path holds when the turn comes.
     @discardableResult
     func upload(
-        _ file: URL, to target: String?, on view: (any ShowsUpload)?, batch: Batch? = nil, since: Int? = nil,
+        _ file: URL, version: FileVersion?, of result: OptimisationResult?, to target: String?, on view: (any ShowsUpload)?, batch: Batch? = nil, since: Int? = nil,
         finished: @escaping @MainActor () -> Void = {}
     ) -> Task<Void, Never> {
-        let uploader = uploader, gate = uploadGate
+        let uploader = uploader, gate = uploadGate, copyForUpload = copyForUpload
+        let turn = UUID()
+        view?.uploadTurn = turn
         view?.upload = .uploading(fraction: 0)
         if let batch, let since, batch.linksSince == nil { batch.linksSince = since }
-        return Task { [weak self] in
+        let task = Task { [weak self] in
+            defer { self?.uploadsUnderWay[turn] = nil }
+            let sent = await copyForUpload(file, version)
             await gate.acquire()
             let outcome: Result<URL, EsclopError>
             do {
                 try Task.checkCancellation()
-                let link = try await uploader.upload(file, to: target) { fraction in
+                let link = try await uploader.upload(sent.get().checked(), of: sent.get().original, to: target) { fraction in
                     Task { @MainActor in
-                        guard let view, case let .uploading(current) = view.upload, fraction > current else { return }
+                        guard let view, view.uploadTurn == turn, case let .uploading(current) = view.upload, fraction > current else { return }
                         view.upload = .uploading(fraction: fraction)
                     }
                 }
@@ -60,8 +78,15 @@ extension AppModel {
             } catch {
                 outcome = .failure(Task.isCancelled ? .cancelled : .wrap(error))
             }
+            if case let .success(copy) = sent { copy.remove() }
             await gate.release()
             guard let self else { return }
+            // The view shows another file by now, or the upload of one.
+            @MainActor func isStale() -> Bool { view.map { $0.uploadTurn != turn } ?? false }
+            guard !isStale() else {
+                if let batch { self.copyLinks(of: batch) }
+                return
+            }
             switch outcome {
             case let .success(link):
                 if batch != nil {
@@ -70,6 +95,7 @@ extension AppModel {
                 } else {
                     // On the clipboard before the card says so; "link ready" when it stayed off.
                     let copied = await self.copyToClipboard(links: [link], since: since)
+                    guard !isStale() else { return }
                     view?.upload = .uploaded(link, copied: copied)
                     self.announce(copied
                         ? Strings.format("%@ uploaded, the link is on the clipboard", file.lastPathComponent)
@@ -91,6 +117,9 @@ extension AppModel {
             if let batch { self.copyLinks(of: batch) }
             finished()
         }
+        view?.uploadTask = task
+        if let result { uploadsUnderWay[turn] = (Self.restoreKeys(of: result), task) }
+        return task
     }
 
     /// Copy Link: the link on the clipboard as L'Esclop's own, whatever it holds (the person asked).
@@ -130,21 +159,21 @@ extension AppModel {
     /// The clipboard's change count as a job starts, for the links it may make later (automatic
     /// uploads, a pipeline's upload step): a copied file's is its copy's. nil when the job makes
     /// none. Read off the main actor; the task starts as the job does.
-    func linkBaseline(for job: OptimisationJob, copy: ClipboardCopy?) -> Task<Int, Never>? {
+    func linkBaseline(for job: OptimisationJob, held: HeldPipeline?, copy: ClipboardCopy?) -> Task<Int, Never>? {
         if let count = copy?.changeCount { return Task { count } }
-        let pipelineUploads: Bool = if case let .pipeline(name) = job.operation {
-            (try? service.context.pipelines.resolve(name))?.usesUploads ?? false
-        } else { false }
-        guard pipelineUploads || uploadsAutomatically(job) else { return nil }
+        guard held?.usesUploads == true || uploadsAutomatically(job, held: held) else { return nil }
         let clipboard = clipboard
         return Task { await clipboard.run { $0.changeCount() } }
     }
 
     /// Whether this job's results are uploaded on their own (`uploadAutomatically`).
-    func uploadsAutomatically(_ job: OptimisationJob) -> Bool {
+    func uploadsAutomatically(_ job: OptimisationJob, held: HeldPipeline?) -> Bool {
         if case .upload = job.operation { return false }
+        if job.request.staysHere == true { return false }
         // A pipeline with its own upload step has uploaded already.
-        if case let .pipeline(name) = job.operation, (try? service.context.pipelines.resolve(name))?.usesUploads ?? false { return false }
+        if held?.usesUploads == true { return false }
+        // Never an agent's, whatever the setting holds: those have a permission of their own.
+        guard Self.automaticUploadSources.contains(job.request.origin) else { return false }
         let sources = EsclopSettings.uploadAutomatically.value(in: settings)
         return sources.contains(job.request.origin.rawValue) && !uploadTargets.isEmpty
     }
@@ -153,7 +182,17 @@ extension AppModel {
     public static let automaticUploadSources: [RequestOrigin] = [.clipboard, .dropZone, .watchedFolder, .finder]
 }
 
+extension UploadCopy {
+    /// Off the main actor, with the error as uploads show it.
+    static func make(of file: URL, version: FileVersion?, in folder: URL = folder) async -> Result<UploadCopy, EsclopError> {
+        do { return .success(try copy(of: file, version: version, in: folder)) } catch { return .failure(.wrap(error)) }
+    }
+}
+
 /// Where an upload shows its progress and outcome: a floating result or a batch window row.
 @MainActor protocol ShowsUpload: AnyObject, Sendable {
     var upload: ResultCard.UploadState? { get set }
+    var uploadTask: Task<Void, Never>? { get set }
+    /// Which upload `upload` is about: an older one no longer changes it.
+    var uploadTurn: UUID? { get set }
 }

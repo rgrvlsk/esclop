@@ -207,6 +207,10 @@ pub struct EncodeParams {
     #[serde(skip)]
     #[schemars(skip)]
     pub jpeg_fast_scans: bool,
+    /// Internal: the same on every core (`JpegCodec::encode_strips`). Not part of the protocol.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub jpeg_strips: bool,
 }
 
 // MARK: per-op params
@@ -602,6 +606,22 @@ pub struct ProbeInfo {
     /// drops those when it rewrites the file; route such files to ImageIO to keep them.
     #[serde(default)]
     pub multi_picture: bool,
+    /// JPEG, PNG and WebP: what `metadata.strip` removes that says more than how to show the picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_data: Option<PrivateData>,
+}
+
+/// What a picture has beside what shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PrivateData {
+    None,
+    /// Metadata, or data of no known use.
+    Removable,
+    /// Also a video or more pictures (a Motion Photo), which a strip takes with it.
+    Attached,
+    /// The file's structure cannot be followed to its end.
+    Unreadable,
 }
 
 /// `result` of `hello`.

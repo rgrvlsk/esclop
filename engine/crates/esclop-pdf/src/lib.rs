@@ -54,6 +54,7 @@ mod images;
 mod inline;
 mod integrity;
 mod jpeg;
+mod jpx;
 mod mono;
 mod placement;
 mod rewrite;
@@ -61,6 +62,9 @@ mod rewrite;
 #[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
 pub mod fuzzing;
+// malloc's logging hook is macOS's.
+#[cfg(all(test, target_os = "macos"))]
+mod held;
 #[cfg(test)]
 mod regressions;
 

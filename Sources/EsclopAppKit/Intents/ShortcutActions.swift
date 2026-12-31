@@ -8,6 +8,7 @@
 
 import EsclopCore
 import EsclopIPC
+import EsclopMCP
 import Foundation
 
 @MainActor
@@ -79,15 +80,22 @@ public enum ShortcutActions {
     /// The files run together, as a drop of them does: from `batchWindowFrom` files one batch
     /// window shows them, else one floating result each.
     public static func run(_ operation: Operation, on files: [URL], options: Options = Options()) async throws -> [URL] {
+        // Before the wait for the app: a workflow that sends files away sends these versions.
+        let asked = files.map(FileVersion.asked)
         let model = try await ready()
         try check(operation, files, options: options)
-        let jobs = files.map { job(operation, for: $0, options: options, factory: model.factory) }
+        let held: HeldPipeline? = if case let .pipeline(name) = operation { HeldPipeline(name, in: model.service.context.pipelines) } else { nil }
+        let jobs = zip(files, asked).map { file, version in
+            var job = job(operation, for: file, options: options, factory: model.factory)
+            job.request.askedVersions = [file.path: version]
+            return job
+        }
         let batch = jobs.allSatisfy(\.request.showResultUI) && jobs.count >= model.batchThreshold ? model.openBatch(origin: .shortcuts) : nil
         // Every file shows in the window at once, waiting, before its job starts.
         for file in files { batch?.add(file, bytes: AppModel.size(of: file)) }
         let reports = await withTaskGroup(of: (Int, JobReport).self) { group in
             for (index, job) in jobs.enumerated() {
-                group.addTask { (index, await model.run(job, batch: batch)) }
+                group.addTask { (index, await model.run(job, batch: batch, held: held)) }
             }
             var reports = [JobReport?](repeating: nil, count: jobs.count)
             for await (index, report) in group { reports[index] = report }

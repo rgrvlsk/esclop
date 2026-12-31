@@ -197,16 +197,7 @@ pub fn encode_content(content: &Content, fmt: Format, p: &EncodeParams, carry: &
     match fmt {
         Format::Jpeg => {
             let quality = q.unwrap_or_else(|| quality::jpeg_max_quality(f));
-            let mut markers = Vec::new();
-            if let Some(x) = &carry.exif {
-                markers.push((meta::APP1, meta::exif_app1(x)));
-            }
-            if let Some(x) = &carry.xmp {
-                markers.push((meta::APP1, [meta::XMP_ID, x].concat()));
-            }
-            if let Some(icc) = &carry.icc {
-                markers.extend(meta::icc_app2(icc).into_iter().map(|d| (meta::APP2, d)));
-            }
+            let markers = jpeg_markers(carry);
             let opts = codec::jpeg::EncodeOptions {
                 quality,
                 progressive: p.progressive.unwrap_or(true),
@@ -214,14 +205,18 @@ pub fn encode_content(content: &Content, fmt: Format, p: &EncodeParams, carry: &
                 chroma_full: false,
                 markers: &markers,
             };
+            let encode = |pixels: &[u8], layout: Layout| {
+                if p.jpeg_strips {
+                    codec::jpeg::codec().encode_strips(pixels, w, h, layout, &opts, &|| ctx.check())
+                } else {
+                    codec::jpeg::codec().encode(pixels, w, h, layout, &opts)
+                }
+            };
             let still = content.first_frame();
             e.bytes = match &*still {
-                DynamicImage::ImageLuma8(g) => codec::jpeg::codec().encode(g.as_raw(), w, h, Layout::Gray, &opts)?,
-                DynamicImage::ImageRgb8(c) => codec::jpeg::codec().encode(c.as_raw(), w, h, Layout::Rgb, &opts)?,
-                other => {
-                    let rgb = pixels::flatten(other.clone()).into_rgb8();
-                    codec::jpeg::codec().encode(rgb.as_raw(), w, h, Layout::Rgb, &opts)?
-                }
+                DynamicImage::ImageLuma8(g) => encode(g.as_raw(), Layout::Gray)?,
+                DynamicImage::ImageRgb8(c) => encode(c.as_raw(), Layout::Rgb)?,
+                other => encode(pixels::flatten(other.clone()).into_rgb8().as_raw(), Layout::Rgb)?,
             };
             e.quality = Some(quality);
             e.lossy = true;
@@ -327,6 +322,21 @@ pub fn encode_content(content: &Content, fmt: Format, p: &EncodeParams, carry: &
         other => return Err(EngineError::unsupported(format!("the engine cannot encode {}", other.name()))),
     }
     Ok(e)
+}
+
+/// The JPEG markers that hold `carry`.
+fn jpeg_markers(carry: &Carry) -> Vec<(u8, Vec<u8>)> {
+    let mut markers = Vec::new();
+    if let Some(x) = &carry.exif {
+        markers.push((meta::APP1, meta::exif_app1(x)));
+    }
+    if let Some(x) = &carry.xmp {
+        markers.push((meta::APP1, [meta::XMP_ID, x].concat()));
+    }
+    if let Some(icc) = &carry.icc {
+        markers.extend(meta::icc_app2(icc).into_iter().map(|d| (meta::APP2, d)));
+    }
+    markers
 }
 
 fn with_icc(mut chunks: Vec<([u8; 4], Vec<u8>)>, carry: &Carry) -> Vec<([u8; 4], Vec<u8>)> {
