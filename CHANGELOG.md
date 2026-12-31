@@ -32,7 +32,7 @@ into the body of its GitHub release.
 - A workflow saved again under its name while a job of it waits no longer changes what that job does.
 - An agent that may not overwrite files can no longer replace one through a workflow's step that names it as its destination. The file that was there was kept in Originals.
 - Trying an agent's file again follows the agent permissions as they are now, not as they were when the job started. A workflow that was started on the original itself is refused once overwriting is off.
-- An agent needs the upload permission to change the upload settings or to save or attach a workflow that uploads when a trigger runs it, and results of agents' jobs are never uploaded on their own.
+- An agent needs the upload permission to change upload settings or to save or attach an uploading workflow with a clipboard, folder, drop zone, preset zone or Finder trigger. Agent jobs no longer start automatic result uploads themselves. A workflow’s global shortcut can still run an upload, and a watched folder can still pick up and upload a working or intermediate copy.
 - A workflow stops when a file it made, such as a copy, is changed or replaced before its next step, or before a later step writes there again, and leaves that file as it is.
 - Stopping Pages as Images, or a failure in it, removes only the pages it made, never a file someone put in the folder meanwhile.
 - A file that is changed again or restored from its card or batch row while it uploads no longer shows the link of the earlier version: that upload stops.
