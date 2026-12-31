@@ -605,7 +605,7 @@ public enum EsclopSettings {
         "uploadAutomatically", default: [], title: "Upload automatically",
         description: "Sources whose results are uploaded as soon as they are optimised, with the link put on the clipboard.",
         section: .uploads,
-        schema: ["x-details": "Any of: clipboard, dropZone, watchedFolder, finder."]
+        schema: ["items": ["type": "string", "enum": ["clipboard", "dropZone", "watchedFolder", "finder"]]]
     )
 
     // MARK: -

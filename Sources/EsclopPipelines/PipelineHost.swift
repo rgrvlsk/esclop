@@ -66,18 +66,14 @@ public struct CommandLinePipelineHost: PipelineHost {
             let version = options.fileVersion ?? .asked(file)
             let copy = isUploadApp(named: app) ? try UploadCopy.copy(of: file, version: version, in: UploadCopy.handedOver) : nil
             if copy == nil { try version.checkStillThere(file) }
-            let given: URL
             do {
-                given = try copy?.checked() ?? file
+                let given = try copy?.checked() ?? file
                 if Task.isCancelled { throw EsclopError.cancelled }
+                let out = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-a", app, given.path], environment: nil, input: nil)
+                guard out.status == 0 else { throw EsclopError.toolFailed(tool: "open", exitCode: out.status, stderr: out.stderr) }
             } catch {
                 copy?.remove()
                 throw error
-            }
-            let out = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-a", app, given.path], environment: nil, input: nil)
-            guard out.status == 0 else {
-                copy?.remove()
-                throw EsclopError.toolFailed(tool: "open", exitCode: out.status, stderr: out.stderr)
             }
             return .handled(nil)
         case let .copyToClipboard(format, relativeTo):

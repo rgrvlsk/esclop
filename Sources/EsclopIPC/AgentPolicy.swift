@@ -80,6 +80,11 @@ public struct AgentPolicy: Sendable {
         if !permissions.isAllowed(.allowSettingsChanges) {
             throw refusal(.allowSettingsChanges, "Changing settings is off for agents")
         }
+        // Where and what the app uploads by itself is no way around the upload switch.
+        let uploads = [EsclopSettings.uploadTargets.key, EsclopSettings.uploadTarget.key, EsclopSettings.uploadAutomatically.key]
+        if uploads.contains(descriptor.key), !permissions.isAllowed(.allowUploads) {
+            throw refusal(.allowUploads, "Uploading files is off for agents, and so is changing where and what L'Esclop uploads")
+        }
     }
 
     public func checkPipelineWrite(replacing: Bool, usesScripts: Bool) throws {

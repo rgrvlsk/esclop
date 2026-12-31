@@ -172,6 +172,8 @@ extension AppModel {
         if job.request.staysHere == true { return false }
         // A pipeline with its own upload step has uploaded already.
         if held?.usesUploads == true { return false }
+        // Never an agent's, whatever the setting holds: those have a permission of their own.
+        guard Self.automaticUploadSources.contains(job.request.origin) else { return false }
         let sources = EsclopSettings.uploadAutomatically.value(in: settings)
         return sources.contains(job.request.origin.rawValue) && !uploadTargets.isEmpty
     }

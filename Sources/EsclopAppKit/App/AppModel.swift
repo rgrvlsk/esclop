@@ -329,15 +329,21 @@ public final class AppModel {
         // The clipboard as the job starts: a link it makes later goes on it only if nothing was
         // copied after (an automatic upload's, a pipeline's upload step's).
         let linksSince = linkBaseline(for: job, held: held, copy: copy)
-        var executor = executor(
-            for: job.request.origin, desktop: job.request.origin == .mcp ? nil : desktop, sourceApp: copy?.app
-        ) { [weak self] link in await self?.pipelineLink(link, since: await linksSince?.value, batch: batch) }
-        executor.hold(held)
+        // Made anew for a batch row that runs again: the agent permissions may be others by then.
+        let origin = job.request.origin
+        let executorNow = { [weak self] (held: HeldPipeline?) -> JobExecutor? in
+            var executor = self?.executor(for: origin, desktop: origin == .mcp ? nil : desktop, sourceApp: copy?.app) { [weak self] link in
+                await self?.pipelineLink(link, since: await linksSince?.value, batch: batch)
+            }
+            executor?.hold(held)
+            return executor
+        }
+        guard let executor = executorNow(held) else { return JobReport(route: "app") }
         var tasks: [(URL, Task<Result<OptimisationResult, PipelineStepFailure>, Never>)] = []
         for source in job.request.sources {
             if let batch {
                 let row = batch.row(for: source, bytes: Self.size(of: source))
-                tasks.append((source, startRow(row, in: batch, job: job, held: held, executor: executor, linksSince: linksSince, watched: watched, events: events, onResult: onResult)))
+                tasks.append((source, startRow(row, in: batch, job: job, held: held, executor: executor, executorNow: executorNow, linksSince: linksSince, watched: watched, events: events, onResult: onResult)))
                 continue
             }
             let card: ResultCard?
@@ -417,8 +423,8 @@ public final class AppModel {
 
     /// Runs one file of a batch; its row can stop it and run it again.
     private func startRow(
-        _ row: BatchRow, in batch: Batch, job: OptimisationJob, held: HeldPipeline?, executor: JobExecutor, linksSince: Task<Int, Never>?, watched: Bool = false,
-        events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
+        _ row: BatchRow, in batch: Batch, job: OptimisationJob, held: HeldPipeline?, executor: JobExecutor, executorNow: @escaping (HeldPipeline?) -> JobExecutor?,
+        linksSince: Task<Int, Never>?, watched: Bool = false, events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) -> Task<Result<OptimisationResult, PipelineStepFailure>, Never> {
         let source = row.source
         var single = job
@@ -436,12 +442,17 @@ public final class AppModel {
             row.editInTrash = false
             var again = single
             again.request.id = UUID()
-            again.request.askedVersions = nil
+            again.request.askedVersions = [source.path: .asked(source)]
             change(&again)
             let held = self.pipelineHeld(for: again)
-            var executor = executor
-            executor.hold(held)
-            _ = self.startRow(row, in: batch, job: again, held: held, executor: executor, linksSince: linksSince, events: { _ in }, onResult: onResult)
+            guard let executor = executorNow(held) else { return }
+            do {
+                try self.checkPermissions(for: again, executor: executor)
+            } catch {
+                row.state = .failed(CardPresentation.message(for: error))
+                return
+            }
+            _ = self.startRow(row, in: batch, job: again, held: held, executor: executor, executorNow: executorNow, linksSince: linksSince, events: { _ in }, onResult: onResult)
         }
         return task
     }
@@ -644,6 +655,16 @@ public final class AppModel {
         var executor = JobExecutor(engine: context.engine, pipelineRunner: runner, uploader: uploader, backups: context.locations.backups)
         executor.mayOverwrite = policy.allowed(.allowOverwriteOriginals)
         return executor
+    }
+
+    /// What an agent's job may do as the permissions stand now; anyone else's may do anything.
+    func checkPermissions(for job: OptimisationJob, executor: JobExecutor) throws {
+        var usesScripts = false, uploads = false
+        if case let .pipeline(pipeline) = job.operation, let runner = executor.pipelineRunner {
+            usesScripts = try runner.usesScripts(pipeline)
+            uploads = try runner.usesUploads(pipeline)
+        }
+        try AgentPolicy(origin: job.request.origin, permissions: service.context.settings).check(job, pipelineUsesScripts: usesScripts, pipelineUploads: uploads)
     }
 
     private func process(

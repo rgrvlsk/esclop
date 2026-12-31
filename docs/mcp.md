@@ -150,7 +150,7 @@ through MCP. Refusals name the switch and its link, such as
 | `allowOverwriteOriginals` | Results are written next to the original; `location: inPlace` and `esclop_restore_backup` are refused; pipelines run on copies. | Files may be replaced in place (a backup is always kept); pipeline steps may delete files. |
 | `allowDeleteBackups` | `esclop_restore_backup` keeps the backup. | `deleteBackup: true` is allowed. |
 | `allowRunScripts` | Pipelines with `runScript` or `runShortcut` steps are refused (saving, running, attaching). | They may be saved and run. |
-| `allowSettingsChanges` | Settings, triggers and preset zones stay as they are; replacing a pipeline or deleting one that has triggers is refused. | Agents may change them. |
+| `allowSettingsChanges` | Settings, triggers and preset zones stay as they are; replacing a pipeline or deleting one that has triggers is refused. | Agents may change them; the upload settings (`uploadTargets`, `uploadTarget`, `uploadAutomatically`) need `allowUploads` too. |
 | `allowUploads` | `esclop_upload` and pipelines with `upload` steps are refused. | Images, videos, PDFs and audio files (judged after following links) may be uploaded to the person's upload targets; anything else is refused. Anyone with a link can open the file if the bucket is public. The keys stay in the app's Keychain either way. |
 
 An `output` path never lands on a file that exists, or on one file for several sources, unless

@@ -306,6 +306,10 @@ public struct Setting<Value: SettingValue>: Sendable {
         if case let .array(allowed)? = schemaExtras["enum"], !allowed.contains(value.json) {
             throw EsclopError.invalidArgument("\(key) must be one of \(JSONValue.array(allowed)), got \(value.json)")
         }
+        // The same for each item of a list.
+        if case let .array(allowed)? = schemaExtras["items"]?.objectValue?["enum"], let items = value.json.arrayValue, let other = items.first(where: { !allowed.contains($0) }) {
+            throw EsclopError.invalidArgument("\(key) must hold only \(allowed.compactMap(\.stringValue).joined(separator: ", ")), got \(other)")
+        }
     }
 
     public var erased: AnySetting { AnySetting(self) }

@@ -1408,6 +1408,70 @@ struct SilentServer {
         if edited { #expect(try Data(contentsOf: copy) == other) }
     }
 
+    /// Try Again on a row of an agent's batch: with the permissions as they are at the click, and for
+    /// the file as it is then.
+    @Test(arguments: ["as before", "overwriting off", "uploads off", "edited meanwhile"]) func anAgentsRowTriedAgain(way: String) async throws {
+        let gate = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: gate, uploadGate: WorkGate(limit: 1))
+        let model = harness.model, file = harness.temp.png("mine.png"), other = pngData(width: 211, height: 177), fm = FileManager.default
+        let taken = harness.temp.url.appendingPathComponent("moved.png")
+        try EsclopSettings.allowOverwriteOriginals.set(true, in: harness.settings.store)
+        try EsclopSettings.allowUploads.set(true, in: harness.settings.store)
+        uploader.answer(failing: true)
+        try fm.createDirectory(at: taken, withIntermediateDirectories: false)
+        try model.service.context.pipelines.save(PipelineParser.parse(way == "uploads off" ? "upload(to: \"Fake\")" : "rename(to: \"moved.png\")", name: "Try"))
+        var job = harness.job(file, origin: .mcp, location: .sameFolder)
+        job.operation = .pipeline("Try")
+        let batch = model.openBatch(origin: .mcp)
+        try #require(await model.run(job, batch: batch).failures.count == 1)
+        let row = try #require(batch.rows.first), sent = uploader.started.count
+        uploader.answer()
+        try fm.removeItem(at: taken)
+        if way != "edited meanwhile" { try other.write(to: taken) }
+        if way == "overwriting off" { try EsclopSettings.allowOverwriteOriginals.set(false, in: harness.settings.store) }
+        if way == "uploads off" { try EsclopSettings.allowUploads.set(false, in: harness.settings.store) }
+        await gate.acquire()
+        row.retry()
+        if way == "edited meanwhile" {
+            try #require(await queued(1, at: gate))
+            try other.write(to: file, options: .atomic)
+        }
+        await gate.release()
+        try #require(await eventually { row.isFinished && model.activeFiles == 0 })
+        #expect(uploader.started.count == sent)
+        #expect(fm.fileExists(atPath: file.path) == (way != "as before"))
+        switch way {
+        case "as before": #expect(try Data(contentsOf: taken) != other)
+        case "edited meanwhile": #expect(try Data(contentsOf: file) == other)
+        default: #expect(try Data(contentsOf: taken) == other)
+        }
+    }
+
+    /// What an earlier version may have stored: an agent's results never go up on their own.
+    @Test func anAgentsResultNeverGoesUpOnItsOwn() async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        #expect(throws: EsclopError.self) { try EsclopSettings.uploadAutomatically.set(["mcp"], in: harness.settings.store) }
+        harness.settings.store.defaults.set(["mcp"], forKey: EsclopSettings.uploadAutomatically.key)
+        try #require(EsclopSettings.uploadAutomatically.value(in: harness.settings.store) == ["mcp"])
+        try #require(await harness.model.run(harness.job(harness.temp.png("mine.png"), origin: .mcp, location: .sameFolder)).results.count == 1)
+        #expect(await eventually { harness.model.uploadsUnderWay.isEmpty })
+        #expect(uploader.started.isEmpty)
+    }
+
+    /// An upload app that could not be started leaves no copy behind.
+    @Test func aFailedHandOverLeavesNoCopy() async throws {
+        struct Failing: CommandRunner {
+            func run(_: URL, _: [String], environment _: [String: String]?, input _: Data?) async throws -> CommandOutput { throw EsclopError.cancelled }
+        }
+        let harness = Harness(), file = harness.temp.png("cli-\(UUID().uuidString).png")
+        await #expect(throws: EsclopError.self) {
+            try await CommandLinePipelineHost(commands: Failing()).perform(.open(app: "Dropshare"), file: file, options: PipelineRunOptions())
+        }
+        let folders = (try? FileManager.default.contentsOfDirectory(at: UploadCopy.handedOver, includingPropertiesForKeys: nil)) ?? []
+        #expect(!folders.contains { FileManager.default.fileExists(atPath: $0.appendingPathComponent(file.lastPathComponent).path) })
+    }
+
     /// The copy an upload waits with is sent only as it was made.
     @Test func anotherFileInAnUploadCopysPlaceIsNotSent() async throws {
         let gate = WorkGate(limit: 1)

@@ -304,6 +304,22 @@ final class EventLog: @unchecked Sendable {
         }
     }
 
+    /// The upload settings need the upload permission too.
+    @Test func changingSettingsIsNoWayToUpload() throws {
+        let settings = RegistrySettingsProvider()
+        func policy(_ on: String...) -> AgentPolicy {
+            AgentPolicy(origin: .mcp, permissions: InMemorySettingsProvider(values: Dictionary(uniqueKeysWithValues: on.map { ($0, JSONValue.bool(true)) })))
+        }
+        for key in ["uploadTargets", "uploadTarget", "uploadAutomatically"] {
+            let descriptor = try settings.descriptor(forKey: key)
+            #expect(throws: EsclopError.self) { try policy("allowSettingsChanges").checkSettingsChange(descriptor) }
+            #expect(throws: EsclopError.self) { try policy("allowUploads").checkSettingsChange(descriptor) }
+            #expect(throws: Never.self) { try policy("allowSettingsChanges", "allowUploads").checkSettingsChange(descriptor) }
+        }
+        let plain = try settings.descriptor(forKey: "batchWindowFrom")
+        #expect(throws: Never.self) { try policy("allowSettingsChanges").checkSettingsChange(plain) }
+    }
+
     @Test func refusalsNameTheSwitch() {
         let policy = AgentPolicy(origin: .mcp, permissions: InMemorySettingsProvider())
         do {
