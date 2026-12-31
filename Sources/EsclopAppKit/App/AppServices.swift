@@ -256,7 +256,7 @@ public final class AppServices {
     /// files: Open With and a drop on the app's icon (Info.plist's document types) optimise
     /// them as a drop on the drop zone does.
     public func open(_ urls: [URL]) {
-        let files = urls.filter(\.isFileURL)
+        let files = urls.filter(\.isFileURL).map(PathInput.resolvingLink)
         // Open With on a closed app sends the files before launch finishes: they wait for `start`.
         if !files.isEmpty {
             if isStarted {

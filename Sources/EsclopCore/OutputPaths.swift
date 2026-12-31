@@ -62,9 +62,12 @@ package struct FileVersion: Hashable, Codable, Sendable {
 
     private init() { (inode, size, seconds, nanoseconds) = (0, -1, 0, 0) }
 
+    /// A version no file has.
+    package static let never = FileVersion()
+
     /// The file someone asks for now. One that is not there gets a version no file has: whatever
     /// appears at its path later is not what they asked for.
-    package static func asked(_ url: URL) -> FileVersion { FileVersion(url) ?? FileVersion() }
+    package static func asked(_ url: URL) -> FileVersion { FileVersion(url) ?? never }
 
     /// Asked right before a result replaces `url`: throws `changedMeanwhile` when the file is no
     /// longer the version the result was made from.

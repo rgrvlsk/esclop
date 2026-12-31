@@ -158,6 +158,12 @@ package struct HeldPipeline: Sendable {
         pipeline = Result { try store.resolve(name) }
     }
 
+    /// The one already read and chosen.
+    package init(_ pipeline: Pipeline) {
+        name = pipeline.name
+        self.pipeline = .success(pipeline)
+    }
+
     package var sendsFiles: Bool { (try? pipeline.get())?.sendsFiles ?? false }
     package var usesUploads: Bool { (try? pipeline.get())?.usesUploads ?? false }
 }

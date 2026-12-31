@@ -791,6 +791,78 @@ struct SilentServer {
         #expect(await eventually { uploader.started.count == 1 })
     }
 
+    /// While something is asked or prepared, the files, a link and the workflow stay as they were:
+    /// a workflow saved again meanwhile, a link that leads elsewhere, a folder's file replaced
+    /// during the question about it.
+    @Test(arguments: ["option", "pixels", "link", "folder", "finder"]) func whatWasChosenStaysChosen(way: String) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, store = model.service.context.pipelines
+        let file = harness.temp.png("shared.png"), bytes = try Data(contentsOf: file), theirs = bytes + Data("with its place".utf8)
+        let send = try PipelineParser.parse("upload(to: \"Fake\")", name: "Send"), copy = try PipelineParser.parse("copy(to: \"export.png\")", name: "Send")
+        let folder = harness.temp.url.appendingPathComponent("pictures", isDirectory: true), inside = folder.appendingPathComponent("0.png")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for index in 0 ..< 3 { try bytes.write(to: folder.appendingPathComponent("\(index).png")) }
+        try EsclopSettings.batchWindowFrom.set(2, in: harness.settings.store)
+        try store.save(way == "option" || way == "pixels" ? copy : send)
+        switch way {
+        case "option":
+            model.runPresetZone("Send", on: [file], keepOriginals: true)
+            try store.save(send, overwrite: true)
+            try theirs.write(to: file, options: .atomic)
+        case "pixels":
+            model.optimiseImageData(bytes, type: .png, aggressive: false, copy: ClipboardCopy(changeCount: 1), pipeline: { _ in copy })
+            try store.save(send, overwrite: true)
+        case "link":
+            let link = harness.temp.url.appendingPathComponent("latest.png"), other = harness.temp.png("other.png")
+            try theirs.write(to: other)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+            model.takeDrop(DropIntake(files: [link]), harder: false, keepOriginals: false, zone: "Send")
+            try FileManager.default.removeItem(at: link)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
+        case "folder":
+            model.confirmFolders = { _, _ in (try? theirs.write(to: inside, options: .atomic)) != nil }
+            model.takeDrop(DropIntake(files: [folder]), harder: false, keepOriginals: false, zone: "Send")
+        default:
+            // The Finder's menu, with its results uploaded on their own.
+            try EsclopSettings.uploadAutomatically.set(["finder"], in: harness.settings.store)
+            model.chooseBatch = { _, _ in
+                try? theirs.write(to: inside, options: .atomic)
+                return OptimiseChoice(compression: .adaptive)
+            }
+            model.optimise(try PathInput.expand([folder], recursive: true), origin: .finder)
+        }
+        #expect(await eventually { (!model.cards.isEmpty || model.batch != nil) && model.batch?.isRunning != true && model.cards.allSatisfy { !$0.isWorking } && model.activeFiles == 0 })
+        #expect(await eventually { model.uploadsUnderWay.isEmpty })
+        #expect(!uploader.sent.values.contains(theirs))
+        #expect(uploader.started.count == ["option": 0, "pixels": 0, "link": 1][way, default: 2])
+    }
+
+    /// A copied file replaced before its workflow's copy is made fails: no other operation runs on
+    /// the new one, and it stays as it is.
+    @Test func aCopiedFileThatChangesFails() async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let file = harness.temp.png("shared.png"), theirs = try Data(contentsOf: file) + Data("with its place".utf8)
+        var pipeline = try PipelineParser.parse("upload(to: \"Fake\")", name: "Send")
+        pipeline.triggers = [.clipboard]
+        try harness.model.service.context.pipelines.save(pipeline)
+        harness.model.handleClipboard(.optimiseFiles([file], copied: [file], ClipboardCopy(changeCount: 1)))
+        try theirs.write(to: file, options: .atomic)
+        #expect(await eventually { harness.model.cards.last?.isWorking == false && harness.model.activeFiles == 0 })
+        guard case .failed = harness.model.cards.last?.phase else { return #expect(Bool(false), "the card says it failed") }
+        #expect(harness.requests.requests.isEmpty && uploader.started.isEmpty)
+        #expect(try Data(contentsOf: file) == theirs)
+    }
+
+    /// One file under two spellings of its address is no reason to stop.
+    @Test func twoAddressesOfOneFileDrop() async throws {
+        let harness = Harness()
+        let file = harness.temp.png("shared.png"), same = try #require(URL(string: "file://localhost" + file.path))
+        harness.model.takeDrop(DropIntake(files: [file, same]), harder: true, keepOriginals: false, zone: nil)
+        #expect(await eventually { !harness.model.cards.isEmpty && harness.model.cards.allSatisfy { !$0.isWorking } && harness.model.activeFiles == 0 })
+    }
+
     /// Undo also stops an upload that shows nowhere: a quiet workflow's, or one whose card has gone.
     @Test func undoStopsAQuietUpload() async throws {
         let uploads = WorkGate(limit: 1)

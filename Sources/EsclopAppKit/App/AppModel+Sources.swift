@@ -151,11 +151,16 @@ extension AppModel {
     /// Optimises files; results go back on the clipboard when they came from it and the setting
     /// says so.
     public func optimise(_ urls: [URL], origin: RequestOrigin, aggressive: Bool = false) {
+        optimise(urls, origin: origin, aggressive: aggressive, versions: PathInput.versions(of: urls))
+    }
+
+    /// `versions`: the files as they were when someone chose them, before any question.
+    func optimise(_ urls: [URL], origin: RequestOrigin, aggressive: Bool = false, versions: [String: FileVersion]) {
         if urls.count > 1, origin == .app || origin == .finder || origin == .dropZone {
             guard let choice = chooseBatch(urls, aggressive) else { return }
-            optimise(urls, origin: origin, aggressive: aggressive, copy: nil, adjust: { choice.apply(to: &$0.request) })
+            optimise(urls, origin: origin, aggressive: aggressive, copy: nil, versions: versions, adjust: { choice.apply(to: &$0.request) })
         } else {
-            optimise(urls, origin: origin, aggressive: aggressive, copy: nil)
+            optimise(urls, origin: origin, aggressive: aggressive, copy: nil, versions: versions)
         }
     }
 
@@ -165,7 +170,7 @@ extension AppModel {
     /// each job (Finder's Convert to WebP).
     func optimise(
         _ urls: [URL], origin: RequestOrigin, aggressive: Bool = false, copy: ClipboardCopy?, copied: [URL]? = nil,
-        originals: [URL: URL] = [:], versions: [String: FileVersion]? = nil, adjust: @escaping (inout OptimisationJob) -> Void = { _ in }, pipeline: (URL) -> Pipeline? = { _ in nil }
+        originals: [URL: URL] = [:], versions: [String: FileVersion]? = nil, held: [String: HeldPipeline] = [:], adjust: @escaping (inout OptimisationJob) -> Void = { _ in }, pipeline: (URL) -> Pipeline? = { _ in nil }
     ) {
         let copyBack = origin == .clipboard && EsclopSettings.autoCopyToClipboard.value(in: settings)
         if copyBack, let copy { holdOnClipboard(copied ?? urls, at: copy.changeCount) }
@@ -175,8 +180,8 @@ extension AppModel {
         // What goes away is each file as it was dropped or copied, not one put in its place since.
         let versions = versions ?? copy?.versions ?? [:]
         func asked(_ file: URL) -> FileVersion { versions[file.path] ?? .asked(file) }
-        // As they are now: someone may save another under the name before a job starts.
-        var held: [String: HeldPipeline] = [:]
+        // The pipelines chosen, by name: someone may save another under a name before a job starts.
+        var held = held
         let jobs = zip(urls, urls.map(pipeline)).map { url, triggered -> (url: URL, triggered: Pipeline?, job: OptimisationJob) in
             let source = originals[url] ?? url
             var job = factory.job(for: source, origin: origin, aggressive: aggressive)
@@ -184,14 +189,20 @@ extension AppModel {
             guard let triggered else { return (url, nil, job) }
             var piped = job
             Self.use(triggered, in: &piped)
-            if held[triggered.name] == nil { held[triggered.name] = pipelineHeld(for: piped) }
+            if held[triggered.name] == nil { held[triggered.name] = HeldPipeline(triggered) }
             let sends = sendsFiles(piped, held: held[triggered.name])
             if origin == .clipboard {
                 // Copying is not a request to change the original: the pipeline runs on a copy, which
                 // goes back on the clipboard. Without one, the plain optimisation (a copy too) runs.
-                guard let copy = try? Self.workingCopy(of: url, asked: sends ? asked(url) : nil) else { return (url, nil, job) }
-                piped.request.sources = [copy]
-                piped.request.askedVersions = sends ? [copy.path: .asked(copy)] : nil
+                do {
+                    let copy = try Self.workingCopy(of: url, asked: sends ? asked(url) : nil)
+                    piped.request.sources = [copy.url]
+                    piped.request.askedVersions = sends ? [copy.url.path: copy.version ?? .never] : nil
+                } catch {
+                    guard sends, FileVersion(url) != asked(url) else { return (url, nil, job) }
+                    // Not what was copied: the job fails and says so, and nothing touches the file.
+                    piped.request.askedVersions = [source.path: .never]
+                }
             } else {
                 piped.request.askedVersions = sends ? [source.path: asked(source)] : nil
             }
@@ -207,6 +218,7 @@ extension AppModel {
             batch?.add(source, bytes: Self.size(of: source))
         }
         var runs: [Task<Void, Never>] = []
+        let heldNow = held
         for (item, triggered, base) in jobs {
             // Replace the item that was copied, even when two outputs share an original.
             let onResult: ((OptimisationResult) -> Void)? = copyBack || copyDropped ? { result in
@@ -231,7 +243,7 @@ extension AppModel {
                 let pixels = originals[item] != nil && Self.isCopiedImage(url)
                 if pixels { job.request.location = .inPlace }
                 let report = await run(job, displayName: pixels ? Strings.text("Copied image") : nil, context: context,
-                                       batch: job.request.showResultUI ? batch : nil, copy: copy, held: triggered.flatMap { held[$0.name] }, onResult: onResult)
+                                       batch: job.request.showResultUI ? batch : nil, copy: copy, held: Self.name(of: job).flatMap { heldNow[$0] }, onResult: onResult)
                 // A dropped file already optimised goes on the clipboard as it is, so a paste
                 // gives everything dropped.
                 if copyDropped, report.failures.first?.error.isUnchanged == true {
@@ -251,17 +263,22 @@ extension AppModel {
         }
     }
 
+    /// The pipeline a job runs, by name.
+    nonisolated static func name(of job: OptimisationJob) -> String? {
+        if case let .pipeline(name) = job.operation { name } else { nil }
+    }
+
     /// One folder per copy so the temporary sweep expires them independently. A copied
     /// image keeps its display name and in-place behaviour on subsequent runs.
     // ponytail: the pipeline caller copies on the main actor. Move that copy off the
     // main actor if a large file from another volume shows as a hang.
     /// `asked`: the only version of `file` to copy.
-    nonisolated static func workingCopy(of file: URL, copiedImage: Bool = false, asked: FileVersion? = nil) throws -> URL {
+    nonisolated static func workingCopy(of file: URL, copiedImage: Bool = false, asked: FileVersion? = nil) throws -> MadeFile {
         let copy = copiedImage
             ? Clipboard.folder.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent(file.lastPathComponent)
             : OutputLocation.temporary.destination(for: file, extension: file.pathExtension)
         try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
-        return try MadeFile.copy(of: file, to: copy, asked: asked).url
+        return try MadeFile.copy(of: file, to: copy, asked: asked)
     }
 
     /// The results of one copy, gathered until its last file is done (a retry's result arrives
@@ -292,7 +309,7 @@ extension AppModel {
             var job = base
             let context = await clipboardContext(for: file, copy: copy, aggressive: aggressive, pipeline: triggered)
             if context.rule != nil { context.choice.apply(to: &job.request) }
-            await run(job, displayName: Strings.text("Copied image"), context: context, copy: copy, onResult: { result in
+            await run(job, displayName: Strings.text("Copied image"), context: context, copy: copy, held: triggered.map { HeldPipeline($0) }, onResult: { result in
                 guard copyBack else { return }
                 Task { await self.putBackOnClipboard([(result.source, result.output)], since: copy.changeCount) }
             })
@@ -313,7 +330,9 @@ extension AppModel {
 
     func optimiseClipboard(aggressive: Bool, pipeline: Pipeline? = nil) async {
         let (now, versions) = await clipboard.run { keeper in
-            let now = keeper.snapshot()
+            var now = keeper.snapshot()
+            // A copied link is its file, as a link given to the CLI is; results go back in its place.
+            if case let .files(urls) = now.content { now.content = .files(urls.map(PathInput.resolvingLink)) }
             let files: [URL] = switch now.content {
             case let .files(urls): urls
             case let .path(url): [url]
@@ -332,9 +351,7 @@ extension AppModel {
         var copy = ClipboardCopy(changeCount: now.count, app: now.app)
         copy.versions = versions
         switch content {
-        case let .files(urls):
-            // A copied link is its file, as a link given to the CLI is; results go back in its place.
-            let files = urls.map(PathInput.resolvingLink)
+        case let .files(files):
             let media = files.filter { MediaKind.of($0) != nil }
             guard !media.isEmpty else { return notice(Strings.text("Nothing to optimise"), Strings.text("The copied files are not images, videos, PDFs or audio.")) }
             if pipeline == nil, aggressive, now.marked {
@@ -395,7 +412,7 @@ extension AppModel {
                     // A job and its card may later change their input. Never hand them the managed backup.
                     originals[result.output] = try await Task.detached {
                         let input = result.backup == nil ? result.source : try backups.validatedBackup(for: result)
-                        return try Self.workingCopy(of: input, copiedImage: pixels)
+                        return try Self.workingCopy(of: input, copiedImage: pixels).url
                     }.value
                 } else {
                     originals[result.output] = result.source
@@ -436,8 +453,9 @@ extension AppModel {
     public func optimiseChosen(_ urls: [URL]) {
         let files = PathInput.expand(urls, recursive: true).filter { MediaKind.of($0) != nil }
         guard !files.isEmpty else { return notice(Strings.text("Nothing to optimise"), Strings.text("Choose images, videos, PDFs or audio files.")) }
+        let versions = PathInput.versions(of: files)
         guard foldersConfirmed(files, in: urls) else { return }
-        optimise(files, origin: .app)
+        optimise(files, origin: .app, versions: versions)
     }
 
     /// False when `urls` hold folders, `files` from them are past the batch threshold, and the
@@ -486,6 +504,8 @@ extension AppModel {
     func optimiseDropped(_ urls: [URL], harder: Bool, keepOriginals: Bool, versions: [String: FileVersion]) {
         let files = PathInput.expand(urls, recursive: true).filter { MediaKind.of($0) != nil }
         guard !files.isEmpty else { return notice(Strings.text("Nothing to optimise"), Strings.text("Drop images, videos, PDFs or audio files.")) }
+        // Before any question: a folder's files as they are now.
+        let versions = versions.merging(PathInput.versions(of: files)) { first, _ in first }
         // A folder dropped here or on the Dock icon asks as Finder's action does.
         guard foldersConfirmed(files, in: urls) else { return }
         // Harder is a plain optimisation the person asked for; a plain drop runs a drop-zone pipeline.
@@ -497,7 +517,7 @@ extension AppModel {
     /// setting says (a folder template can name the original too). A pipeline has its own place
     /// for each step, so it runs on a copy made beside the original; `dropCopySettled` removes that copy
     /// when the pipeline wrote its result elsewhere.
-    private func optimiseDrop(_ files: [URL], aggressive: Bool, keepOriginals: Bool, versions: [String: FileVersion], pipeline: @escaping (URL) -> Pipeline?) {
+    private func optimiseDrop(_ files: [URL], aggressive: Bool, keepOriginals: Bool, versions: [String: FileVersion], held: [String: HeldPipeline] = [:], pipeline: @escaping (URL) -> Pipeline?) {
         let choice: OptimiseChoice?
         if files.count > 1, files.allSatisfy({ pipeline($0) == nil }) {
             guard let selected = chooseBatch(files, aggressive) else { return }
@@ -505,10 +525,8 @@ extension AppModel {
         } else {
             choice = nil
         }
-        // As they were at the drop, or are now.
-        let versions = Dictionary(uniqueKeysWithValues: Set(files).map { ($0.path, versions[$0.path] ?? .asked($0)) })
         guard keepOriginals else {
-            return optimise(files, origin: .dropZone, aggressive: aggressive, copy: nil, versions: versions, adjust: { choice?.apply(to: &$0.request) }, pipeline: pipeline)
+            return optimise(files, origin: .dropZone, aggressive: aggressive, copy: nil, versions: versions, held: held, adjust: { choice?.apply(to: &$0.request) }, pipeline: pipeline)
         }
         // For those that go away afterwards.
         let uploads = uploadsAutomatically(factory.job(for: files[0], origin: .dropZone), held: nil)
@@ -534,7 +552,7 @@ extension AppModel {
                 }
             }
             guard !sources.isEmpty else { return }
-            optimise(sources, origin: .dropZone, aggressive: aggressive, copy: nil, versions: versions, adjust: {
+            optimise(sources, origin: .dropZone, aggressive: aggressive, copy: nil, versions: versions, held: held, adjust: {
                 choice?.apply(to: &$0.request)
                 $0.request.location = .sameFolder
                 $0.request.locationFromSettings = false
@@ -585,9 +603,12 @@ extension AppModel {
     func runPresetZone(_ name: String, on urls: [URL], keepOriginals: Bool, versions: [String: FileVersion]) {
         let files = PathInput.expand(urls, recursive: true).filter { MediaKind.of($0) != nil }
         guard !files.isEmpty else { return notice(Strings.text("Nothing to optimise"), Strings.text("Drop images, videos, PDFs or audio files.")) }
+        let versions = versions.merging(PathInput.versions(of: files)) { first, _ in first }
+        // One that cannot be read fails on each file's card, saying why.
+        let held = HeldPipeline(name, in: service.context.pipelines)
         guard foldersConfirmed(files, in: urls) else { return }
-        var zone = (try? service.context.pipelines.resolve(name)) ?? Pipeline(name: name, steps: [])
+        var zone = (try? held.pipeline.get()) ?? Pipeline(name: name, steps: [])
         zone.name = name
-        optimiseDrop(files, aggressive: false, keepOriginals: keepOriginals, versions: versions, pipeline: { _ in zone })
+        optimiseDrop(files, aggressive: false, keepOriginals: keepOriginals, versions: versions, held: [name: held], pipeline: { _ in zone })
     }
 }

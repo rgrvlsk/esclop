@@ -53,8 +53,8 @@ struct DropIntake {
     static let draggedTypes: [NSPasteboard.PasteboardType] = [.fileURL, .URL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
 
     init(files: [URL] = [], promises: [any FilePromise] = [], addresses: [URL] = [], addressesAreImages: Bool = false) {
-        self.files = files
-        versions = PathInput.versions(of: files)
+        self.files = files.map(PathInput.resolvingLink)
+        versions = PathInput.versions(of: self.files)
         self.promises = promises
         self.addresses = addresses
         self.addressesAreImages = addressesAreImages
@@ -62,7 +62,8 @@ struct DropIntake {
 
     init(pasteboard: NSPasteboard) {
         let urls = pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL] ?? []
-        files = urls.filter(\.isFileURL)
+        // A link is the file it leads to at the drop, wherever it leads later.
+        files = urls.filter(\.isFileURL).map(PathInput.resolvingLink)
         versions = PathInput.versions(of: files)
         if files.isEmpty {
             promises = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver] ?? []

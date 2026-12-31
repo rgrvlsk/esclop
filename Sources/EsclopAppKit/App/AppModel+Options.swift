@@ -396,8 +396,8 @@ extension AppModel {
     /// "Run a Pipeline…" does: floating results, or one batch window from `batchWindowFrom` files.
     /// A pipeline that cannot be read fails on each file's card, saying why.
     public func runPipeline(_ name: String, on files: [URL]) {
-        let pipeline = try? service.context.pipelines.resolve(name)
-        optimise(files, origin: .app, copy: nil, adjust: { $0.operation = .pipeline(name) }, pipeline: { _ in pipeline })
+        let held = HeldPipeline(name, in: service.context.pipelines), pipeline = try? held.pipeline.get()
+        optimise(files, origin: .app, copy: nil, held: [name: held], adjust: { $0.operation = .pipeline(name) }, pipeline: { _ in pipeline })
     }
 
     public func runPipeline(_ name: String, on card: ResultCard) {
