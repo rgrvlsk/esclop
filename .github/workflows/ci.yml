@@ -93,7 +93,15 @@ jobs:
       # with the unfinished tests and their stacks (Scripts/test.sh), not at the job timeout.
       # Render suites hold the main actor for seconds per image on a runner without a GPU, so
       # they run on their own instead of beside the app's main-actor suites.
-      - run: Scripts/test.sh --skip-build --skip RenderTests
+      # The app's tests on their own: beside the encoders' they wait so long for one of the runner's
+      # three cores that their time limits pass.
+      - name: App tests
+        run: Scripts/test.sh --skip-build --filter EsclopAppTests --skip RenderTests
+        timeout-minutes: 10
+        env:
+          ESCLOP_TEST_TIMEOUT: "300"
+      - name: The other tests
+        run: Scripts/test.sh --skip-build --skip 'EsclopAppTests|RenderTests'
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
@@ -266,8 +274,14 @@ jobs:
         run: Scripts/s3-test-server.sh install
       # One build of everything: test.sh on its own builds the esclop product, then the tests.
       - run: swift build --build-tests
-      - name: swift test with the bundled tools
-        run: Scripts/test.sh --skip-build --skip RenderTests
+      # In two steps, as in the swift job.
+      - name: App tests with the bundled tools
+        run: Scripts/test.sh --skip-build --filter EsclopAppTests --skip RenderTests
+        timeout-minutes: 10
+        env:
+          ESCLOP_TEST_TIMEOUT: "300"
+      - name: The other tests with the bundled tools
+        run: Scripts/test.sh --skip-build --skip 'EsclopAppTests|RenderTests'
         timeout-minutes: 10
         env:
           ESCLOP_TEST_TIMEOUT: "300"
