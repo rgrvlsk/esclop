@@ -199,11 +199,13 @@ extension AppModel {
                 // goes back on the clipboard. Without one, the plain optimisation (a copy too) runs.
                 // The copy is of the file as it is known, or in doubt from the start.
                 let isKnown = known[url.path].map { FileVersion(url) == $0 }
-                piped.request.knownVersion = nil
+                piped.request.knownVersion = isKnown.map { _ in .never }
                 if isKnown == false { piped.request.staysHere = true }
                 do {
                     let copy = try Self.workingCopy(of: url, asked: sends ? asked(url) : isKnown == true ? known[url.path] : nil)
                     piped.request.sources = [copy.url]
+                    // From here on it is this copy that is known, also for Try Again.
+                    if isKnown == true { piped.request.knownVersion = copy.version ?? .never }
                     piped.request.askedVersions = sends ? [copy.url.path: copy.version ?? .never] : nil
                 } catch {
                     guard sends, FileVersion(url) != asked(url) else { return (url, nil, job) }
@@ -299,8 +301,9 @@ extension AppModel {
     }
 
     /// Copied pixels: saved to a temporary file, optimised in place (the backup is the original),
-    /// then put back on the clipboard.
-    func optimiseImageData(_ data: Data, type: UTType, aggressive: Bool, copy: ClipboardCopy, pipeline: (URL) -> Pipeline? = { _ in nil }) {
+    /// then put back on the clipboard. `own`: L'Esclop wrote them there, and pixels do not say which
+    /// file they came from, so what is made of them stays here.
+    func optimiseImageData(_ data: Data, type: UTType, aggressive: Bool, copy: ClipboardCopy, own: Bool = false, pipeline: (URL) -> Pipeline? = { _ in nil }) {
         let file: URL
         do {
             guard let url = try Clipboard.materialise(.image(data, type)).first else { return }
@@ -313,6 +316,7 @@ extension AppModel {
         // The file stands for the copied pixels on the clipboard.
         if copyBack { holdOnClipboard([file], at: copy.changeCount) }
         var base = factory.job(for: file, origin: .clipboard, aggressive: aggressive, location: .inPlace)
+        if own { base.request.staysHere = true }
         let triggered = pipeline(file)
         if let triggered { Self.use(triggered, in: &base) }
         Task {
@@ -381,7 +385,7 @@ extension AppModel {
             // A path L'Esclop wrote there says nothing about which file it was.
             optimise([url], origin: .clipboard, aggressive: aggressive, copy: copy, known: now.marked ? [url.path: .never] : [:], pipeline: { _ in pipeline })
         case let .image(data, type), let .base64Image(data, type):
-            optimiseImageData(data, type: type, aggressive: aggressive, copy: copy, pipeline: { _ in pipeline })
+            optimiseImageData(data, type: type, aggressive: aggressive, copy: copy, own: now.own, pipeline: { _ in pipeline })
         case let .address(address):
             // Asked for: downloaded whatever `optimiseURLClipboard` and the kinds' switches say.
             await optimiseAddress(address, as: .asked, aggressive: aggressive, copy: copy, pipeline: { _ in pipeline })
@@ -437,13 +441,18 @@ extension AppModel {
                 if result.backup != nil || pixels {
                     // A job and its card may later change their input. Never hand them the managed backup.
                     let from = result.backup == nil ? copy.versions[result.source.path] ?? .asked(result.source) : nil
-                    let made = try await Task.detached {
-                        let input = result.backup == nil ? result.source : try backups.validatedBackup(for: result)
-                        return try Self.workingCopy(of: input, copiedImage: pixels, asked: from)
+                    let (made, isOriginal) = try await Task.detached { () -> (MadeFile, Bool) in
+                        guard result.backup != nil else {
+                            return (try Self.workingCopy(of: result.source, copiedImage: pixels, asked: from), from == result.madeFrom)
+                        }
+                        let input = try backups.validatedBackup(for: result)
+                        if let made = try? Self.workingCopy(of: input, copiedImage: pixels, asked: backups.kept(at: input)) { return (made, true) }
+                        // Another file in the backup's place, or one from before 0.2.4.
+                        return (try Self.workingCopy(of: input, copiedImage: pixels), false)
                     }.value
                     originals[file] = made.url
                     copy.versions[made.url.path] = made.version ?? .never
-                    known[file.path] = isKnown && (from == nil || from == result.madeFrom) ? made.version ?? .never : .never
+                    known[file.path] = isKnown && isOriginal ? made.version ?? .never : .never
                 } else {
                     originals[file] = result.source
                     known[file.path] = isKnown ? result.madeFrom ?? .never : .never

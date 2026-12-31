@@ -881,7 +881,7 @@ public enum ByteSize {
         if let n = Int(s) { return n >= 0 ? n : nil }
         for (suffix, multiplier) in units where s.hasSuffix(suffix) {
             if let n = number(s.dropLast(suffix.count).trimmingCharacters(in: .whitespaces)), n >= 0 {
-                return Int((n * multiplier).rounded())
+                return Int(exactly: (n * multiplier).rounded())
             }
         }
         return nil
@@ -895,7 +895,7 @@ public enum ByteSize {
             let n = Double(bytes) / unit
             guard n >= 1 else { continue }
             let rounded = decimals ? (n * 100).rounded() / 100 : n.rounded()
-            if Int((rounded * unit).rounded()) == bytes {
+            if Int(exactly: (rounded * unit).rounded()) == bytes {
                 return PipelineSerializer.number(rounded, keepPoint: false) + suffix
             }
         }
@@ -908,10 +908,12 @@ public enum Durations {
     public static func parse(_ text: String) -> TimeInterval? {
         let s = text.trimmingCharacters(in: .whitespaces).lowercased()
         if s == "never" || s == "0" { return 0 }
+        /// `format` writes whole numbers: one that `Int` cannot hold is no duration either.
+        func bounded(_ duration: Double) -> TimeInterval? { Int(exactly: duration.rounded()) == nil ? nil : duration }
         for (suffix, seconds) in [("d", 86400.0), ("h", 3600.0), ("m", 60.0), ("s", 1.0)] where s.hasSuffix(suffix) {
-            if let n = number(s.dropLast(suffix.count)), n >= 0 { return n * seconds }
+            if let n = number(s.dropLast(suffix.count)), n >= 0 { return bounded(n * seconds) }
         }
-        if let n = number(s), n >= 0 { return n }
+        if let n = number(s), n >= 0 { return bounded(n) }
         return nil
     }
 

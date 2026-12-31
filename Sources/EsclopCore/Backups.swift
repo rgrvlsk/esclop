@@ -31,6 +31,9 @@ public struct BackupEntry: Codable, Hashable, Sendable, Identifiable {
     /// What the result was as it took the original's place: a restore replaces only that, and puts
     /// anything else aside. nil in backups made before 0.2.4.
     package var placed: FileVersion?
+    /// The backup itself as it was made: what tells it from another file put in its place. nil in
+    /// backups made before 0.2.4. Restore does not ask for it.
+    package var kept: FileVersion?
 
     public init(id: UUID, original: URL, backup: URL, output: URL?, requestID: UUID?, createdAt: Date, bytes: Int) {
         self.id = id
@@ -92,10 +95,11 @@ public struct BackupStore: Sendable {
             throw EsclopError.other("Could not back up \(original.lastPathComponent): \(error.localizedDescription)")
         }
         let bytes = (try? copy.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        let entry = BackupEntry(
+        var entry = BackupEntry(
             id: id, original: original.standardizedFileURL, backup: copy, output: output?.standardizedFileURL,
             requestID: requestID, createdAt: Date(), bytes: bytes
         )
+        entry.kept = FileVersion(copy)
         try write(entry)
         Log.backups.info("Backed up \(original.lastPathComponent, privacy: .private) as \(id.uuidString, privacy: .public)")
         return entry
@@ -142,6 +146,10 @@ public struct BackupStore: Sendable {
     public func entry(forBackup url: URL) -> BackupEntry? {
         read(folder: url.deletingLastPathComponent())
     }
+
+    /// The backup at `url` as it was made; `.never` when nobody recorded it. Compared with the file
+    /// there, it says whether that still is the original.
+    package func kept(at url: URL) -> FileVersion { entry(forBackup: url)?.kept ?? .never }
 
     /// The most recent backup of the file at `original`.
     public func latest(for original: URL) -> BackupEntry? {

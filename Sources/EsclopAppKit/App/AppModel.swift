@@ -455,8 +455,9 @@ public final class AppModel {
         row.restoreError = nil
         do {
             // `putBack` marks the latest batch's rows; this one may be from a batch Clear forgot.
-            (row.editInTrash, row.sourceVersion) = try await putBack(result)
-            row.state = .restored(result)
+            let back = try await putBack(result)
+            (row.editInTrash, row.sourceVersion) = (back.editInTrash, back.version)
+            row.state = .restored(Self.restored(result, staysHere: back.staysHere))
             forgetUpload(of: row)
         } catch is RestoreUnderWay {
             return
@@ -508,9 +509,10 @@ public final class AppModel {
     /// process put it back (`esclop restore`, an agent), is only marked restored
     /// (`BackupStore.holdsOriginal`). True when a version edited after optimising went to the
     /// Trash on the way. The current batch's rows with the result show it restored, whichever
-    /// window restored it. `version`: the original as it was put back.
+    /// window restored it. `version`: the original as it was put back; `staysHere`: another file may have
+    /// been in the backup's place, so what is made of it is not uploaded on its own.
     @discardableResult
-    private func putBack(_ result: OptimisationResult) async throws -> (editInTrash: Bool, version: FileVersion?) {
+    private func putBack(_ result: OptimisationResult) async throws -> (editInTrash: Bool, version: FileVersion?, staysHere: Bool) {
         let keys = Self.restoreKeys(of: result)
         guard restoringIDs.isDisjoint(with: keys) else { throw RestoreUnderWay() }
         restoringIDs.formUnion(keys)
@@ -521,11 +523,14 @@ public final class AppModel {
         // Now, not when the original is back: a large one takes its time.
         stopUploads(of: keys)
         let (service, restoreBackup) = (service, restoreBackup)
-        let (outcome, version) = try await Task.detached { () -> (RestoreOutcome?, FileVersion?) in
+        let backups = BackupStore(root: service.context.locations.backups)
+        let (outcome, version, staysHere) = try await Task.detached { () -> (RestoreOutcome?, FileVersion?, Bool) in
+            // Afterwards, so that it holds for the whole of the copy.
+            func isReplaced() -> Bool { result.backup.map { FileVersion($0) != backups.kept(at: $0) } ?? true }
             let there = FileVersion(result.source)
-            if BackupStore.holdsOriginal(of: result) { return (nil, there) }
+            if BackupStore.holdsOriginal(of: result) { return (nil, there, isReplaced()) }
             let outcome = try await restoreBackup(service, result)
-            return (outcome, outcome.version)
+            return (outcome, outcome.version, isReplaced())
         }.value
         restoredIDs.formUnion(keys)
         // Also as a job that ended meanwhile recorded it: Originals knew the result by its backup alone.
@@ -536,8 +541,15 @@ public final class AppModel {
         let standing = outcome == nil ? [result] + others : others
         if !standing.isEmpty { service.results.append([], withdrawing: standing, wait: false) }
         let editInTrash = Self.editWentToTrash(trashed: outcome?.movedToTrash?.count ?? 0, restoring: result)
-        markRestored(result, editInTrash: editInTrash, version: version)
-        return (editInTrash, version)
+        markRestored(result, editInTrash: editInTrash, version: version, staysHere: staysHere)
+        return (editInTrash, version, staysHere)
+    }
+
+    /// `result` as a card or row whose original is back keeps it, for the runs that start there.
+    nonisolated private static func restored(_ result: OptimisationResult, staysHere: Bool) -> OptimisationResult {
+        var result = result
+        if staysHere { result.staysHere = true }
+        return result
     }
 
     /// The original of `result` is back (`putBack`).
@@ -552,13 +564,13 @@ public final class AppModel {
         return Set([result.id] + (backup.map { [$0] } ?? []))
     }
 
-    private func markRestored(_ result: OptimisationResult, editInTrash: Bool, version: FileVersion?) {
+    private func markRestored(_ result: OptimisationResult, editInTrash: Bool, version: FileVersion?, staysHere: Bool) {
         let keys = Self.restoreKeys(of: result)
         for row in batch?.rows ?? [] {
             guard let done = row.result, !keys.isDisjoint(with: Self.restoreKeys(of: done)) else { continue }
             row.editInTrash = editInTrash
             row.sourceVersion = version
-            row.state = .restored(done)
+            row.state = .restored(Self.restored(done, staysHere: staysHere))
             forgetUpload(of: row)
         }
         // An upload of the result, or its link, is not of the original that is back; also one shown
@@ -567,7 +579,8 @@ public final class AppModel {
         for card in cards {
             guard let done = card.result, !keys.isDisjoint(with: Self.restoreKeys(of: done)) else { continue }
             forgetUpload(of: card)
-            showRestored(done, on: card, editInTrash: editInTrash, version: version)
+            if staysHere { card.staysHere = true }
+            showRestored(Self.restored(done, staysHere: staysHere), on: card, editInTrash: editInTrash, version: version)
             afterChange(card)
         }
     }
@@ -1384,16 +1397,17 @@ public final class AppModel {
         }
         let shown = showing()
         do {
-            let (editInTrash, version) = try await putBack(result)
+            let back = try await putBack(result)
             // Also the card of a job that ended meanwhile.
             let known = shown ?? showing()
             let card = known ?? ResultCard(jobID: result.requestID ?? result.id, source: result.source, origin: result.origin ?? .app, bytesBefore: result.bytesBefore, phase: .done(result))
+            let restored = Self.restored(result, staysHere: back.staysHere)
             if known == nil {
-                card.staysHere = result.staysHere
+                card.staysHere = restored.staysHere
                 add(card)
             }
             // `putBack` did this for the cards on screen, not for a new one or one that has gone since.
-            if case .done = card.phase { showRestored(result, on: card, editInTrash: editInTrash, version: version) }
+            if case .done = card.phase { showRestored(restored, on: card, editInTrash: back.editInTrash, version: back.version) }
             settle(card)
             // The optimised copy was on the clipboard: the original replaces it there too.
             await putBackOnClipboard([(result.output, result.source)])

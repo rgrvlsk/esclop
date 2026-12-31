@@ -402,7 +402,10 @@ public enum ByteSize {
         guard let multiplier = multipliers[unit] else {
             throw EsclopError.invalidArgument("Unknown size unit \(unit) in \(text); use B, KB, MB, GB, KiB, MiB or GiB")
         }
-        return Int((value * multiplier).rounded())
+        guard let bytes = Int(exactly: (value * multiplier).rounded()) else {
+            throw EsclopError.invalidArgument("Expected a size like 2MB, 500KB or 300000, not \(text)")
+        }
+        return bytes
     }
 
     /// `512 B`, `340 KB`, `1.2 MB`: decimal units like Finder, always with a dot.

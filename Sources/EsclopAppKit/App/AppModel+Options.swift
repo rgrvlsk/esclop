@@ -39,7 +39,7 @@ extension AppModel {
         // What it is made from may not be the file the card's result was made from.
         job.request.knownVersion = switch card.result {
         case let result? where result.backup == nil: result.madeFrom ?? .never
-        case .some: .asked(original)
+        case .some: BackupStore(root: service.context.locations.backups).kept(at: original)
         case nil: card.sourceVersion ?? .never
         }
         // Asked for on a card on screen: the copy shows, whatever "Show floating results" says.

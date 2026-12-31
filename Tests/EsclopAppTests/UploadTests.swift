@@ -1299,6 +1299,88 @@ struct SilentServer {
         #expect(model.recent.first?.staysHere == true)
     }
 
+    /// Another file in the place of a backup: what starts from it is worked on and stays here. Undo
+    /// puts it back as before.
+    @Test(arguments: ["harder", "card", "row", "undone card", "undone row", "undone from Recent", "keep both"]) func anotherBackupStaysHere(way: String) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, file = harness.temp.png("known.png"), other = pngData(width: 211, height: 177)
+        let batch = way.hasSuffix("row") ? model.openBatch(origin: .dropZone) : nil
+        let first = try #require(await model.run(harness.job(file), batch: batch).results.first)
+        try other.write(to: try #require(first.backup), options: .atomic)
+        try EsclopSettings.uploadAutomatically.set(["clipboard", "dropZone"], in: harness.settings.store)
+        if way == "harder" {
+            model.writeClipboard(files: [file])
+            try #require(await eventually { Clipboard.isOwnWrite(harness.pasteboard) })
+            await harness.clipboardSettles()
+            await model.optimiseClipboard(aggressive: true)
+        } else if let batch {
+            if way == "undone row" {
+                await model.restore(try #require(batch.rows.first))
+                #expect(try Data(contentsOf: file) == other)
+            }
+            await model.rerun(batch.rows, compression: .aggressive)
+        } else if way == "keep both" {
+            model.convertKeepingBoth(try #require(model.cards.first), to: .webp)
+        } else {
+            if way == "undone from Recent" { model.cards.forEach(model.dismiss) }
+            if way != "card" {
+                try #require(await model.restore(first))
+                #expect(try Data(contentsOf: file) == other)
+            }
+            model.downscale(try #require(model.cards.first), to: 0.5)
+        }
+        #expect(await eventually { harness.requests.requests.count == 2 && model.activeFiles == 0 && model.uploadsUnderWay.isEmpty })
+        #expect(uploader.started.isEmpty)
+        #expect(model.recent.first.map { $0.id != first.id && $0.staysHere == true } == true)
+    }
+
+    /// Pixels L'Esclop put on the clipboard do not say which file they came from.
+    @Test(arguments: ["harder", "clipboard workflow"]) func itsOwnPixelsStayHere(way: String) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model
+        try EsclopSettings.uploadAutomatically.set(["clipboard"], in: harness.settings.store)
+        await model.copyToClipboard(imageData: pngData(width: 211, height: 177), type: .png)
+        let copied = try PipelineParser.parse("copy(to: \"%f-copy.png\")", name: "Copy")
+        await model.optimiseClipboard(aggressive: way == "harder", pipeline: way == "harder" ? nil : copied)
+        #expect(await eventually { model.recent.count == 1 && model.activeFiles == 0 && model.uploadsUnderWay.isEmpty })
+        #expect(uploader.started.isEmpty)
+        #expect(model.recent.first?.staysHere == true)
+    }
+
+    /// The copy a clipboard workflow runs on is known as it was made: another file in its place
+    /// stays here, also by Try Again and by what runs on its result later.
+    @Test(arguments: ["try again", "later run"]) func anotherWorkingCopyStaysHere(way: String) async throws {
+        let gate = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: gate, uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let model = harness.model, file = harness.temp.png("known.png")
+        let copied = try PipelineParser.parse("copy(to: \"%f-copy.png\")", name: "Copy")
+        try model.service.context.pipelines.save(copied)
+        await model.run(harness.job(file))
+        model.writeClipboard(files: [file])
+        try #require(await eventually { Clipboard.isOwnWrite(harness.pasteboard) })
+        await harness.clipboardSettles()
+        let uploads = way == "try again" ? ["clipboard"] : []
+        try EsclopSettings.uploadAutomatically.set(uploads, in: harness.settings.store)
+        await gate.acquire()
+        await model.optimiseClipboard(aggressive: false, pipeline: copied)
+        try #require(await queued(1, at: gate))
+        let card = try #require(model.cards.last)
+        try #require(card.source != file)
+        try pngData(width: 211, height: 177).write(to: card.source, options: .atomic)
+        await gate.release()
+        try #require(await eventually { model.activeFiles == 0 && !card.isWorking })
+        if way == "try again" {
+            try #require(card.failure != nil)
+            card.retry?()
+        }
+        #expect(await eventually { model.activeFiles == 0 && model.recent.count == 2 && model.uploadsUnderWay.isEmpty })
+        #expect(uploader.started.isEmpty)
+        #expect(model.recent.first?.staysHere == true)
+    }
+
     /// The same runs with nothing replaced go up as always.
     @Test(arguments: ["harder", "clipboard workflow", "restored card", "unchanged card", "unchanged row"]) func aKnownFileStillGoesUp(way: String) async throws {
         let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))

@@ -326,6 +326,7 @@ final class EventLog: @unchecked Sendable {
         #expect(try ByteSize.parse("1.5MiB") == 1_572_864)
         #expect(try ByteSize.parse("300000") == 300_000)
         #expect(try ByteSize.parse("2m") == 2_000_000)
+        #expect(throws: EsclopError.self) { try ByteSize.parse("99999999999999999999GB") }
         #expect(throws: EsclopError.self) { try ByteSize.parse("big") }
         #expect(throws: EsclopError.self) { try ByteSize.parse("2 parsecs") }
         #expect(ByteSize.format(512) == "512 B")
