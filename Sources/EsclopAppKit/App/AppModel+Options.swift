@@ -174,15 +174,13 @@ extension AppModel {
     static func saveCopy(of file: URL, to target: URL) throws {
         guard target.standardizedFileURL.resolvingSymlinksInPath() != file.standardizedFileURL.resolvingSymlinksInPath() else { return }
         let fm = FileManager.default
+        // What the person agreed to replace in the panel.
+        let there = Occupant(target)
         let staging = target.deletingLastPathComponent()
             .appendingPathComponent(".\(target.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
         try fm.copyItem(at: file, to: staging)
         do {
-            if fm.fileExists(atPath: target.path) {
-                _ = try fm.replaceItemAt(target, withItemAt: staging)
-            } else {
-                try fm.moveItem(at: staging, to: target)
-            }
+            try there.replace(with: staging)
         } catch {
             try? fm.removeItem(at: staging)
             throw error

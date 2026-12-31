@@ -191,7 +191,8 @@ holds the rest, in folders by feature:
   second form a `Burst`, a burst above the kind's count is left alone with a notice, the rest
   settle, are decided again and go to `AppModel.optimise` or `AppModel.runPipeline`. A fresh
   screenshot (its name, its folder, renamed into place, dated in the last minute, a whole PNG)
-  that comes alone starts at once and still counts in its burst. A file that changed while its job
+  that comes alone starts at once and still counts in its burst; if the burst turns out too large,
+  the notice says that the first had started and only the others were left alone. A file that changed while its job
   ran (`EsclopError.changedMeanwhile`) shows nothing and gets one more pass, once it is still. The model
   remembers what it wrote for three seconds (`wasJustWritten`), and the optimised mark covers the
   rest, so a result is never picked up again. `AppServices` refreshes the watcher when the

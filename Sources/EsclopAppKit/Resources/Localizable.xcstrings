@@ -11251,6 +11251,16 @@
         }
       }
     },
+    "They appeared together in %@. L’Esclop had already started on the first and left the others alone.": {
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Han aparegut alhora a %@. L’Esclop ja havia començat amb la primera i no ha tocat les altres."
+          }
+        }
+      }
+    },
     "This backup belongs to a different file. Restore it from Originals.": {
       "localizations": {
         "ca": {
@@ -14226,7 +14236,7 @@
         "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "Quan en una carpeta vigilada apareixen alhora més imatges que aquestes, com quan s’hi copia o s’hi descomprimeix una carpeta, no se n’optimitza cap."
+            "value": "Quan en una carpeta vigilada apareixen alhora més imatges que aquestes, com quan s’hi copia o s’hi descomprimeix una carpeta, es deixen tal com estan. Si la primera és una captura de pantalla nova, potser ja s’ha optimitzat."
           }
         }
       }

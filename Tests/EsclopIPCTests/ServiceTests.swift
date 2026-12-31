@@ -152,10 +152,43 @@ final class EventLog: @unchecked Sendable {
         let newer = try Data(contentsOf: temp.pdf("newer.pdf", pages: [CGSize(width: 800, height: 400), CGSize(width: 800, height: 400)]))
         try newer.write(to: pdf, options: .atomic)
         #expect(throws: EsclopError.changedMeanwhile) {
-            try PDFPageTools().write(document, to: pdf, replacing: pdf, read: read)
+            try PDFPageTools().write(document, to: Occupant(pdf, known: read), replacing: pdf, read: read)
         }
         #expect(try Data(contentsOf: pdf) == newer)
         #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.path).sorted() == ["doc.pdf", "newer.pdf"])
+    }
+
+    /// Undo gives back the version that was cropped: one saved after the backup is not cropped.
+    @Test func aPDFReplacedAfterItsBackupIsNotCropped() async throws {
+        let temp = TempDir()
+        let pdf = temp.pdf("doc.pdf", pages: [CGSize(width: 600, height: 600)])
+        let newer = try Data(contentsOf: temp.pdf("newer.pdf", pages: [CGSize(width: 800, height: 400)]))
+        let backups = BackupStore(root: temp.url.appendingPathComponent("backups"))
+        let executor = JobExecutor(engine: FakeEngine(), backups: backups.root)
+        let request = OptimisationRequest(sources: [pdf], origin: .cli, location: .inPlace)
+        await #expect(throws: EsclopError.changedMeanwhile) {
+            _ = try await executor.pdfOperation(pdf, request: request, suffix: "cropped", step: "crop") { output, read in
+                #expect(backups.entries().count == 1, "the backup is made")
+                try newer.write(to: pdf, options: .atomic)
+                return try executor.pdf.crop(pdf, spec: PDFCropSpec(aspectRatio: 0.75), to: output, read: read)
+            }
+        }
+        #expect(try Data(contentsOf: pdf) == newer)
+        #expect(backups.entries().isEmpty)
+    }
+
+    /// A template that names another file replaces it, and keeps what was there.
+    @Test func aPDFCropOverAnotherFileKeepsThatFile() async throws {
+        let temp = TempDir()
+        let pdf = temp.pdf("doc.pdf", pages: [CGSize(width: 600, height: 600)])
+        let other = temp.pdf("other.pdf", pages: [CGSize(width: 800, height: 400)])
+        let bytes = try Data(contentsOf: other)
+        let backups = BackupStore(root: temp.url.appendingPathComponent("backups"))
+        let request = OptimisationRequest(sources: [pdf], origin: .cli, location: .path(other.path))
+        let report = await JobExecutor(engine: FakeEngine(), backups: backups.root)
+            .run(OptimisationJob(request: request, operation: .cropPDF(PDFCropSpec(aspectRatio: 0.75))))
+        #expect(report.results.count == 1 && report.results.first?.backup == nil, "the source is as it was")
+        #expect(try backups.entries().map { try Data(contentsOf: $0.backup) } == [bytes])
     }
 
     @Test func notAPDF() async {

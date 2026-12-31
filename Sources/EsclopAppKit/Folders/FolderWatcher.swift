@@ -247,10 +247,17 @@ enum FileSettle {
         try? await Task.sleep(for: .milliseconds(80))
         guard let first, let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
-        let end = Data([0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82])
-        guard first.size > end.count, (try? handle.seek(toOffset: UInt64(first.size - end.count))) != nil,
-              (try? handle.readToEnd()) == end else { return false }
+        guard bytes(pngEnd.count, before: first.size, of: handle) == pngEnd else { return false }
         return snapshot(url) == first
+    }
+
+    /// A PNG's last chunk, IEND.
+    private static let pngEnd = Data([0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82])
+
+    /// The `count` bytes that end at `size`, and never more: the file may have grown since.
+    static func bytes(_ count: Int, before size: Int, of handle: FileHandle) -> Data? {
+        guard size > count, (try? handle.seek(toOffset: UInt64(size - count))) != nil else { return nil }
+        return try? handle.read(upToCount: count)
     }
 
     /// Steady once the file has been still for `steadyChecks` checks `interval` apart, its

@@ -435,17 +435,19 @@ public struct EsclopEngine: OptimisationEngine {
             // A template naming the source itself leaves it as it is.
             if destination.standardizedFileURL.path != source.standardizedFileURL.path {
                 let fm = FileManager.default
+                try request.protectedOriginals?.checkWrite(to: destination)
                 try Paths.ensure(destination.deletingLastPathComponent())
-                if fm.fileExists(atPath: destination.path) {
-                    try env.backups.backUp(destination, requestID: request.id)
-                }
+                let there = Occupant(destination, known: request.pipelineInput?.known(at: destination))
+                let overwritten = there.version == nil ? nil : try env.backups.backUp(destination, requestID: request.id)
                 let staging = destination.deletingLastPathComponent()
                     .appendingPathComponent(".\(destination.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
-                try fm.copyItem(at: source, to: staging)
-                if fm.fileExists(atPath: destination.path) {
-                    _ = try fm.replaceItemAt(destination, withItemAt: staging)
-                } else {
-                    try fm.moveItem(at: staging, to: destination)
+                do {
+                    try fm.copyItem(at: source, to: staging)
+                    request.pipelineInput?.wrote(try there.replace(with: staging), at: destination)
+                } catch {
+                    try? fm.removeItem(at: staging)
+                    if let overwritten { try? env.backups.delete(overwritten) }
+                    throw error
                 }
                 output = destination
             }

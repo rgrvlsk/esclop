@@ -11,7 +11,7 @@ into the body of its GitHub release.
 
 - Batches of many small files finish several times sooner with the batch window open or closed, and the app stays responsive while they run.
 - Picking a format or quality whose size the options popover already shows applies it at once, instead of encoding the picture or PDF a second time.
-- A new PNG screenshot in a watched folder is optimised almost at once, instead of after about two seconds.
+- A new PNG screenshot in a watched folder is optimised almost at once, instead of after about two seconds. If so many images follow it within a second that they are left alone, the notice says that the first had already started.
 - Cropping or downscaling an animated WebP takes a fraction of the time.
 - Cropping or downscaling a photo is several times faster, most of all for portrait photos from a phone.
 - Fitting a photo under a size limit as JPEG or WebP is several times faster. The limit is still checked on the finished file. JPEGs over 4 megapixels can come out slightly larger than before (flat artwork up to about a tenth), always under the limit.
@@ -27,7 +27,8 @@ into the body of its GitHub release.
 - Originals opens several times faster when L'Esclop keeps thousands of originals, and its list keeps up while a batch runs.
 - Optimising a folder no longer takes its TypeScript files (`.ts`, `.mts`) for videos, or `go.mod` for audio: each one failed with an error. Watched folders leave them alone too. Real `.ts` and `.mts` videos are still picked up, and a file named by hand is always tried.
 - A watched folder that is renamed or unmounted while L'Esclop starts watching it, and then comes back, is watched again at once instead of staying "missing".
-- A file that is edited or replaced while L'Esclop works on it is no longer overwritten with the result of its older version. The new version stays, and in a watched folder it is then optimised itself.
+- A file that is edited or replaced while L'Esclop works on it is no longer overwritten with the result of its older version. The new version stays, and in a watched folder it is then optimised itself. This also holds for workflow steps that write back to the original from a copy, and for cropping PDF pages.
+- Cropping a PDF's pages onto another existing PDF keeps that file in Originals first, as every other tool does.
 - A cropped or downscaled animation keeps the length of its last frame when it becomes a GIF.
 - Long colour scans, about 130 A4 pages or more at 300 dpi, are no longer refused for needing too much memory after most of the work is done.
 

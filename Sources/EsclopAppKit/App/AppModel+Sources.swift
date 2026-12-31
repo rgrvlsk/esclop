@@ -493,7 +493,7 @@ extension AppModel {
                     noteWritten([copy])
                     try await Self.copy(file, to: copy)
                     noteWritten([copy])
-                    dropCopies[copy.standardizedFileURL.path] = file
+                    dropCopies[copy.standardizedFileURL.path] = (file, FileVersion(copy))
                     sources.append(copy)
                 } catch {
                     notice(Strings.format("Could not copy %@", file.lastPathComponent), CardPresentation.message(for: error))
@@ -512,11 +512,12 @@ extension AppModel {
     /// Once the pipeline has written elsewhere, compare and new choices use the retained
     /// original. A move or rename may already have consumed the working copy.
     /// A failed or cancelled run keeps the copy: what it holds may be what the earlier steps made.
-    nonisolated static func dropCopySettled(_ result: OptimisationResult, workingCopy copy: URL, of original: URL) -> OptimisationResult {
+    nonisolated static func dropCopySettled(_ result: OptimisationResult, workingCopy copy: URL, version: FileVersion?, of original: URL) -> OptimisationResult {
         guard result.backup == nil, result.output.standardizedFileURL != copy.standardizedFileURL,
               !result.steps.contains(ResultSummary.alsoWroteStep(copy))
         else { return result }
-        try? FileManager.default.removeItem(at: copy)
+        // A file someone saved under the copy's name meanwhile stays.
+        Occupant.withdraw(version, at: copy)
         var settled = result
         settled.source = original
         return settled

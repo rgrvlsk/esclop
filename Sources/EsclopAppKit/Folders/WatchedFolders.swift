@@ -66,9 +66,9 @@ public final class WatchedFolders {
     @ObservationIgnored private var startedEarly = Set<BurstKey>()
     /// When the last file of a burst's folder and kind came.
     @ObservationIgnored private var lastArrival: [BurstKey: ContinuousClock.Instant] = [:]
-    /// The files a "too many" notice left alone, by folder and kind: a newer notice for the same
-    /// folder and kind takes the older one's place while it shows, so its action offers them all.
-    @ObservationIgnored private var leftAlone: [BurstKey: [URL]] = [:]
+    /// The files a "too many" notice left alone, by its words: a newer notice with the same words
+    /// takes the older one's place while it shows, so its action offers them all.
+    @ObservationIgnored private var leftAlone: [String: [URL]] = [:]
     /// Files picked up and not finished yet, held until their job is done: one file runs once,
     /// however many events it brings while it settles and is optimised.
     @ObservationIgnored private(set) var inFlight = Set<String>()
@@ -268,17 +268,19 @@ public final class WatchedFolders {
         guard burst.isTooLarge else { return start(burst.files) }
         burst.files.forEach { inFlight.remove($0.path); arrivedWhole.remove($0.path) }
         let title = Self.tooManyTitle(key.kind, count: burst.limit)
-        let detail = Strings.format("They appeared together in %@, so L’Esclop left them alone.", PathInput.abbreviate(key.folder))
+        let folder = PathInput.abbreviate(key.folder)
+        let detail = Self.tooManyDetail(folder, started: burst.started > 0)
         // A notice that went, unanswered or closed, took its files with it. The match is the one
         // `AppModel.notice` replaces by (same action and words): change them together.
         let shown = model.cards.contains { card in
             guard case let .notice(shownTitle, shownDetail) = card.phase else { return false }
             return card.noticeAction?.action == .optimiseAnyway && shownTitle == title && shownDetail == detail
         }
-        leftAlone[key] = (shown ? leftAlone[key] ?? [] : []) + burst.files
+        let words = title + detail
+        leftAlone[words] = (shown ? leftAlone[words] ?? [] : []) + burst.files
         model.notice(
             title, detail,
-            action: (.optimiseAnyway, { [weak self] in self?.optimiseAnyway(self?.leftAlone.removeValue(forKey: key) ?? []) })
+            action: (.optimiseAnyway, { [weak self] in self?.optimiseAnyway(self?.leftAlone.removeValue(forKey: words) ?? []) })
         )
     }
 
@@ -347,6 +349,13 @@ public final class WatchedFolders {
         case .skip: return false
         }
         return report.failures.contains { $0.error == .changedMeanwhile }
+    }
+
+    /// `started`: the first was a fresh screenshot, already on its way when the others came.
+    static func tooManyDetail(_ folder: String, started: Bool) -> String {
+        started
+            ? Strings.format("They appeared together in %@. L’Esclop had already started on the first and left the others alone.", folder)
+            : Strings.format("They appeared together in %@, so L’Esclop left them alone.", folder)
     }
 
     static func tooManyTitle(_ kind: MediaKind, count: Int) -> String {

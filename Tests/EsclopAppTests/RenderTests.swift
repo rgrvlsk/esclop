@@ -213,7 +213,7 @@ import Testing
         // A watched folder's burst, with its one action.
         let tooMany = card(.notice(
             title: WatchedFolders.tooManyTitle(.image, count: 4),
-            detail: Strings.format("They appeared together in %@, so L’Esclop left them alone.", "~/Downloads")
+            detail: WatchedFolders.tooManyDetail("~/Downloads", started: true)
         ))
         tooMany.noticeAction = (.optimiseAnyway, {})
         try render(object(tooMany), name: "result-notice-action", scheme: scheme)

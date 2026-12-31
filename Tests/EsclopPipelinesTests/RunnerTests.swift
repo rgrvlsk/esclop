@@ -208,6 +208,24 @@ func options(_ tmp: TempDir, scripts: Bool = false) -> PipelineRunOptions {
     #expect(try calm.files[0].originalBackup.map { try Data(contentsOf: $0) } == newer)
 }
 
+/// A script may write the input, and so may someone else while it runs: the run goes on, and the
+/// version it then replaces is kept.
+@Test func whatAppearedDuringAScriptIsBackedUp() async throws {
+    let tmp = try TempDir()
+    let png = try tmp.file("cat.png")
+    let newer = Data(repeating: 0x62, count: 700)
+    try newer.write(to: tmp.url.appendingPathComponent("newer"))
+    var options = options(tmp, scripts: true)
+    options.backups = BackupStore(root: tmp.url.appendingPathComponent("backups"))
+    let steps: [PipelineStep] = [
+        .optimise(location: .temporary), .runScript(path: nil, code: "mv '\(tmp.url.path)/newer' '\(png.path)'"), .copy(to: png.path),
+    ]
+    let report = await PipelineRunner(engine: FakeEngine(recorder: Recorder())).run(steps: steps, on: [png], options: options)
+    #expect(report.files[0].status == .completed, "\(report.files[0].log)")
+    #expect(try Data(contentsOf: png).count == 500)
+    #expect(try options.backups?.entries().map { try Data(contentsOf: $0.backup) } == [newer])
+}
+
 /// What the run's own steps write to the input is no change of someone else's.
 @Test func aPipelineMayReplaceWhatItWrote() async throws {
     let tmp = try TempDir()

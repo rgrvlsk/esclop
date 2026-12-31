@@ -82,7 +82,7 @@ public final class AppModel {
     /// Reads Recent from the log at launch; Clear stops it, so cleared names never come back.
     @ObservationIgnored private var loadingRecent: Task<Void, Never>?
     /// An ⌥-drop's copies a pipeline runs on, by path, with the original each stands for.
-    @ObservationIgnored var dropCopies: [String: URL] = [:]
+    @ObservationIgnored var dropCopies: [String: (original: URL, version: FileVersion?)] = [:]
     @ObservationIgnored var onCardsChange: (() -> Void)?
     /// Replaces the auto-hide delays from the settings (tests).
     @ObservationIgnored public var hideDelayOverride: Duration?
@@ -563,7 +563,7 @@ public final class AppModel {
                 }
                 result.origin = job.request.origin
                 if let dropOriginal {
-                    result = Self.dropCopySettled(result, workingCopy: source, of: dropOriginal)
+                    result = Self.dropCopySettled(result, workingCopy: source, version: dropOriginal.version, of: dropOriginal.original)
                     row?.source = result.source
                 }
                 outcome = .success(result)

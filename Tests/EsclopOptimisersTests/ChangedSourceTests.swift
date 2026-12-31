@@ -5,6 +5,7 @@
 
 import EsclopCore
 @testable import EsclopOptimisers
+import EsclopPipelines
 import Foundation
 import Testing
 
@@ -113,5 +114,103 @@ import Testing
             #expect(try names(in: world).isEmpty)
             #expect(world.backups.entries().isEmpty)
         }
+    }
+
+    // MARK: Pipelines
+
+    /// Steps after the first that work on another file and write to the input's path.
+    enum WriteBack: String, CaseIterable {
+        case crop, otherSpelling, alreadyFits, delete
+
+        func steps(_ file: URL) -> [PipelineStep] {
+            let start: [PipelineStep] = [.copy(to: "between.png")]
+            switch self {
+            case .crop: return start + [.crop(width: 160, location: .path(file.path))]
+            case .otherSpelling:
+                return start + [.crop(width: 160, location: .path(file.deletingLastPathComponent().appendingPathComponent("SHOT.png").path))]
+            case .alreadyFits: return start + [.downscale(factor: 0.5, location: .temporary), .targetSize(bytes: 50_000_000, location: .path(file.path))]
+            case .delete: return start + [.downscale(factor: 0.5, location: .temporary), .delete(path: "sourceFile")]
+            }
+        }
+    }
+
+    /// The step reads a copy, so only the pipeline knows which version of the input it started from.
+    @Test(arguments: WriteBack.allCases)
+    func aStepOnAnotherFileLeavesANewerInput(_ step: WriteBack) async throws {
+        try await withEdit("mv newer.png shot.png") { world, engine in
+            let file = world.file("shot.png"), newer = world.file("newer.png")
+            try Fixture.png(file)
+            try Fixture.png(newer, width: 400, height: 300)
+            let bytes = try Data(contentsOf: newer)
+            var options = PipelineRunOptions(temporaryDirectory: world.file("work"))
+            options.backups = world.backups
+            let report = await PipelineRunner(engine: engine).run(steps: step.steps(file), on: [file], options: options)
+            #expect(report.files[0].cause == .changedMeanwhile, "\(report.files[0].log)")
+            #expect(try Data(contentsOf: file) == bytes)
+            #expect(world.backups.entries().isEmpty)
+            #expect(try names(in: world) == ["between.png", "shot.png"])
+        }
+    }
+
+    /// What the engine wrote for an earlier step is the run's own version, not someone else's.
+    @Test func aPipelineReplacesItsOwnResults() async throws {
+        let world = try await TestWorld()
+        let file = world.file("shot.png")
+        try Fixture.png(file, width: 640, height: 480)
+        var options = PipelineRunOptions(temporaryDirectory: world.file("work"))
+        options.backups = world.backups
+        let back = OutputLocation.path(file.path)
+        let steps: [PipelineStep] = [
+            .copy(to: "between.png"), .crop(width: 320, location: back), .downscale(factor: 0.5, location: .temporary),
+            .crop(width: 80, location: back), .stripExif, .downscale(factor: 0.5, location: .temporary), .copy(to: file.path),
+            .targetSize(bytes: 50_000_000, location: .path(world.file("last.png").path)), .copy(to: file.path),
+        ]
+        let report = await PipelineRunner(engine: world.engine).run(steps: steps, on: [file], options: options)
+        #expect(report.files[0].status == .completed, "\(report.files[0].log)")
+        await world.finish()
+    }
+
+    // MARK: Taking a result back
+
+    /// A conversion in place whose source changed after the result landed takes the result back,
+    /// but not a file someone else has saved under its name since.
+    @Test(arguments: [false, true])
+    func onlyTheResultItselfIsTakenBack(replaced: Bool) async throws {
+        let world = try await TestWorld(name: "takenBack-\(replaced)")
+        let file = world.file("shot.png"), output = world.file("shot.jpg")
+        try Fixture.png(file)
+        let read = FileVersion(file)
+        let made = world.file("made.jpg")
+        try Fixture.jpeg(made)
+        #expect(throws: EsclopError.changedMeanwhile) {
+            _ = try ResultWriter.place(
+                Produced(url: made, steps: [], allowLarger: true), source: file, kind: .image, request: world.request(file),
+                started: Date(), read: read, env: world.engine.env
+            ) {
+                try Data("newer source".utf8).write(to: file)
+                if replaced { try Data("theirs".utf8).write(to: output, options: .atomic) }
+            }
+        }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "newer source")
+        #expect((try? String(contentsOf: output, encoding: .utf8)) == (replaced ? "theirs" : nil))
+        #expect(FileManager.default.fileExists(atPath: output.path) == replaced)
+        #expect(world.backups.entries().isEmpty)
+        await world.finish()
+    }
+
+    /// The backup of another file a template names is of the version that is replaced.
+    @Test func aFileThatAppearsAtTheDestinationIsKept() throws {
+        let folder = try Harness.folder("appears")
+        let target = folder.appendingPathComponent("a.png"), staged = folder.appendingPathComponent(".a")
+        let empty = Occupant(target)
+        try Data("theirs".utf8).write(to: target)
+        try Data("ours".utf8).write(to: staged)
+        #expect(throws: (any Error).self) { try empty.replace(with: staged) }
+        let seen = Occupant(target)
+        try Data("theirs again".utf8).write(to: target)
+        #expect(throws: EsclopError.changedMeanwhile) { try seen.replace(with: staged) }
+        #expect(try String(contentsOf: target, encoding: .utf8) == "theirs again")
+        let placed = try Occupant(target).replace(with: staged)
+        #expect(placed != nil && placed == FileVersion(target), "a swap keeps the staged file's version")
     }
 }

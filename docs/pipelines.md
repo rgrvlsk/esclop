@@ -113,7 +113,8 @@ remove metadata. Plain watched folders still use the setting, as do agents runni
 
 A `folder(...)` pipeline sees the same new files as the Settings folder lists: hidden,
 temporary and already optimised files are skipped, a file still being written waits, and more
-files of one kind at once than its count (`maxImageFileCount` and the like) are left alone. The
+files of one kind at once than its count (`maxImageFileCount` and the like) are left alone, except that
+a new screenshot that comes first may already have started. The
 size limits do not apply; the pipeline can filter with `if(...)`. When two pipelines name the
 same folder, the first by name runs; the same holds for `clipboard` and `dropZone`.
 
@@ -186,7 +187,8 @@ over MCP must also strip metadata when the setting is on.
 Templates work in every path (see [Templates](#templates)). Relative paths start in the current
 file's folder. A path ending in `/`, or naming a folder that exists, means "into that folder"
 under the file's own name. When the name has no extension, the file's extension is added. An
-existing file at the destination is replaced.
+existing file at the destination is replaced. No step replaces or deletes the file the pipeline
+started from when someone else changed it during the run: the step fails and the new version stays.
 
 `copy(to)` copies the file and continues with the copy.
 
