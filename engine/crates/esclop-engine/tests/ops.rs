@@ -589,3 +589,45 @@ fn avif_is_deterministic_carries_icc_and_grids_large_images() {
     let h = one_shot("hello", json!({}));
     assert!(ok(&h)["features"]["avif_encoder"].is_string());
 }
+
+/// A thumbnail of the uncropped picture survived a crop in the kept EXIF and XMP.
+#[test]
+fn a_crop_keeps_metadata_but_no_preview_of_the_whole_picture() {
+    let thumbnail = photo_jpeg(64, 48, 60);
+    let text: String = thumbnail.iter().map(|b| format!("{b:02x}")).collect();
+    // `exif_with_make` ends its only directory with four zero bytes, before the camera's name.
+    let mut exif = exif_with_make(6);
+    let at = exif.len() as u32;
+    exif[34..38].copy_from_slice(&at.to_be_bytes());
+    exif.extend_from_slice(&2u16.to_be_bytes());
+    for (tag, value) in [(0x0201u16, at + 30), (0x0202, thumbnail.len() as u32)] {
+        exif.extend_from_slice(&[&tag.to_be_bytes()[..], &4u16.to_be_bytes(), &1u32.to_be_bytes()].concat());
+        exif.extend_from_slice(&value.to_be_bytes());
+    }
+    exif.extend_from_slice(&[0; 4]);
+    exif.extend_from_slice(&thumbnail);
+    let xmp = [meta::XMP_ID, format!("<x:xmpmeta title=\"synthetic\" data=\"{text}\"/>").as_bytes()].concat();
+    let photo = photo_jpeg(400, 300, 92);
+    let parts = meta::JpegParts::parse(&photo).unwrap();
+    let markers = [(meta::APP1, meta::exif_app1(&exif)), (meta::APP1, xmp)];
+    let d = Dir::new();
+    let src = d.write("p.jpg", &meta::jpeg_rebuild(&parts, &markers, |_| true));
+    let has = |p: &std::path::Path, what: &[u8]| std::fs::read(p).unwrap().windows(what.len()).any(|w| w == what);
+    let (binary, hex) = (&thumbnail[200..240], &text.as_bytes()[400..480]);
+    assert!(has(&src, binary) && has(&src, hex));
+
+    let mut formats = vec!["jpeg", "png", "webp"];
+    if ok(&one_shot("hello", json!({})))["features"]["encode"].as_array().is_some_and(|f| f.contains(&json!("avif"))) {
+        formats.push("avif");
+    }
+    for format in formats {
+        for strip in [false, true] {
+            let out = d.path(&format!("{format}-{strip}"));
+            let params = json!({"format": format, "strip": strip, "x": 0, "y": 200, "width": 300, "height": 200});
+            ok(&one_shot("crop", req(&src, &out, params)));
+            assert!(!has(&out, binary) && !has(&out, hex), "{format}, strip {strip}");
+            assert_eq!(has(&out, b"TestCam"), !strip, "{format}, strip {strip}");
+            assert_eq!(has(&out, b"synthetic"), !strip, "{format}, strip {strip}");
+        }
+    }
+}

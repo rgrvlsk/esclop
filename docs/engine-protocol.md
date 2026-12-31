@@ -59,7 +59,7 @@ order; `id` ties them together. One-shot form for scripts and debugging:
 | `gif.optimise` | `lossy` 0..200, `colors`, `level`, `backend` (auto/gifsicle/builtin) | delegates to gifsicle when present, or own re-encode; `result.backend` says which |
 | `gif.from_frames` | `fps`, `quality`, `width`, `frames_dir` | gifski over PNG frames ffmpeg extracted |
 | `resize` | `scale` or `width`/`height`/`long_edge`, `filter` | keeps format unless `format` given |
-| `crop` | `x`,`y`,`width`,`height` or `aspect`, `gravity`, `smart` (saliency hint rect optional) | |
+| `crop` | `x`,`y`,`width`,`height` or `aspect`, `gravity`, `smart` (saliency hint rect optional) | kept metadata loses its previews of the uncropped picture and the maker note |
 | `metadata.strip` | `keep` list (icc, orientation) | |
 | `convert` | `format`, plus that format's params | decode anything, encode to png/jpeg/webp/avif/gif |
 | `fit` | `target_bytes`, `min_quality`, `max_quality`, `allow_resize`, `min_scale`, `format` | binary search inside the engine, returns the chosen `quality`/`scale` and `fitted` |

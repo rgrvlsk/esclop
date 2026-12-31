@@ -13,6 +13,8 @@ into the body of its GitHub release.
 
 ### Fixed
 
+- Cropping or resizing a picture while converting it to PDF works: the PDF used to show the whole picture.
+- A cropped picture that keeps its metadata no longer carries a small preview of the uncropped picture. The camera, date, place, copyright and colour profile stay; the camera maker's private notes, which can hold a preview too, are left out. Files cropped with an earlier version can still have it: crop them again from the original, or remove their metadata.
 - Files no longer wait for uploads to finish before they are optimised. A workflow's upload step still takes one of the places for optimising.
 - Many files written to a subfolder of a watched folder, as an install, a build or an unzip does, no longer make L'Esclop stop responding.
 - Originals opens several times faster when L'Esclop keeps thousands of originals, and its list keeps up while a batch runs.

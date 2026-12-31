@@ -56,10 +56,9 @@ pub fn kept_exif(
         _ => None,
     });
     let le = src.is_some_and(|(_, le)| le);
-    let ifd = |off: Option<u32>| src.zip(off).map(|((t, le), o)| ifd_entries(t, o as usize, le)).unwrap_or_default();
-    let pointer = |entries: &[IfdEntry], tag: u16| {
-        entries.iter().find(|e| e.tag == tag && e.value.len() == 4).and_then(|e| read_u32(&e.value, 0, le))
-    };
+    let ifd =
+        |off: Option<u32>| src.zip(off).map(|((t, le), o)| ifd_entries(t, o as usize, le, 1024)).unwrap_or_default();
+    let pointer = |entries: &[IfdEntry], tag: u16| ifd_pointer(entries, tag, le);
     let pick = |entries: Vec<IfdEntry>, tags: &[u16]| -> Vec<IfdEntry> {
         entries.into_iter().filter(|e| tags.contains(&e.tag)).collect()
     };
@@ -109,7 +108,123 @@ pub fn kept_exif(
     Some(tiff_from_ifds(le, &chain))
 }
 
+/// `tiff` without anything that can show the picture as it was before a crop, for a cropped
+/// result that keeps its metadata. The block is written anew from the tags of the main, EXIF, GPS
+/// and interoperability directories, so the thumbnail directory and any bytes no tag names are
+/// gone. So is the maker note: most makers keep a preview in it, each in a layout of its own.
+/// None when the block cannot be read.
+pub fn exif_without_previews(tiff: &[u8]) -> Option<Vec<u8>> {
+    let le = match tiff.get(0..4)? {
+        b"II\x2a\0" => true,
+        b"MM\0\x2a" => false,
+        _ => return None,
+    };
+    let ifd = |off: Option<u32>| off.map(|o| ifd_entries(tiff, o as usize, le, usize::MAX)).unwrap_or_default();
+    let first = ifd(read_u32(tiff, 4, le));
+    let exif = ifd(ifd_pointer(&first, EXIF_IFD, le));
+    let gps = ifd(ifd_pointer(&first, GPS_IFD, le));
+    let interop = ifd(ifd_pointer(&exif, INTEROP_IFD, le));
+    // The directories a list of tags points to, if they have any tags left, in tag order.
+    let clean = |mut entries: Vec<IfdEntry>, children: &[(u16, &[IfdEntry])]| {
+        entries.retain(|e| !may_hold_preview(e));
+        let pointers = children.iter().filter(|c| !c.1.is_empty());
+        entries.extend(pointers.map(|c| IfdEntry { tag: c.0, kind: 4, count: 1, value: vec![0; 4] }));
+        entries.sort_by_key(|e| e.tag);
+        entries
+    };
+    let interop = clean(interop, &[]);
+    let gps = clean(gps, &[]);
+    let exif = clean(exif, &[(INTEROP_IFD, &interop)]);
+    let first = clean(first, &[(EXIF_IFD, &exif), (GPS_IFD, &gps)]);
+    if first.is_empty() {
+        return None;
+    }
+    // In the order `tiff_from_ifds` meets their pointers.
+    let chain: Vec<_> =
+        std::iter::once(first).chain([exif, gps, interop].into_iter().filter(|entries| !entries.is_empty())).collect();
+    Some(tiff_from_ifds(le, &chain))
+}
+
+/// Whether an entry can hold a picture, or points outside the entries [`exif_without_previews`]
+/// writes.
+fn may_hold_preview(e: &IfdEntry) -> bool {
+    match e.tag {
+        // Directories (written anew), and the image data, tiles and sub-images of a TIFF.
+        EXIF_IFD | GPS_IFD | INTEROP_IFD | 0x0111 | 0x0117 | 0x0144 | 0x0145 | 0x014A | 0x0201 | 0x0202 => true,
+        // XMP, a Photoshop resource block, Photoshop layers, the maker note, DNG private data.
+        0x02BC | 0x8649 | 0x935C | 0x927C | 0xC634 => true,
+        // Bytes without a declared meaning. The comment and Windows' UTF-16 texts are read as text.
+        _ if matches!(e.kind, 1 | 6 | 7) => {
+            let text = matches!(e.tag, 0x9286 | 0x9C9B..=0x9C9F);
+            (e.value.len() > 1024 && !text) || holds_jpeg(&e.value)
+        }
+        _ => e.kind == 2 && holds_jpeg(&e.value),
+    }
+}
+
+fn holds_jpeg(b: &[u8]) -> bool {
+    b.windows(3).any(|w| w == [0xFF, 0xD8, 0xFF])
+}
+
+/// `xmp` without the pictures written into it as base64: `xmp:Thumbnails`, Google's `GImage` and
+/// `GDepth`, or any other property. The value goes and its property stays, empty, so the packet is
+/// as well formed as it was. None for a packet that is not UTF-8, which this cannot read.
+pub fn xmp_without_previews(xmp: &[u8]) -> Option<Vec<u8>> {
+    /// Words this long, one after another, are data: no language has them, and base64 broken into
+    /// lines has 64 or 76 characters in each.
+    const WORD: usize = 40;
+    /// The shortest data taken for a picture: base64 of 384 bytes, less than a JPEG's own tables.
+    const DATA: usize = 512;
+    if xmp.contains(&0) || std::str::from_utf8(xmp).is_err() {
+        return None;
+    }
+    // The end of the white space at `i`, also as character references (`&#xA;`).
+    let space = |mut i: usize| loop {
+        let rest = &xmp[i..];
+        if rest.first().is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        } else if let Some(n) = [&b"&#xA;"[..], b"&#xD;", b"&#x9;", b"&#x20;", b"&#10;", b"&#13;", b"&#9;", b"&#32;"]
+            .iter()
+            .find(|r| rest.len() >= r.len() && rest[..r.len()].eq_ignore_ascii_case(r))
+        {
+            i += n.len();
+        } else {
+            return i;
+        }
+    };
+    let word = |i: usize| {
+        i + xmp[i..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=' | b'-' | b'_'))
+            .count()
+    };
+    let mut out = Vec::with_capacity(xmp.len());
+    let mut i = 0;
+    while i < xmp.len() {
+        let (mut end, mut length, mut next) = (i, 0, i);
+        loop {
+            let stop = word(next);
+            if stop - next < WORD {
+                break;
+            }
+            length += stop - next;
+            end = stop;
+            next = space(stop);
+        }
+        if length < DATA {
+            // Not data: past this word, or this one byte between words.
+            end = end.max(word(i)).max(i + 1);
+            out.extend_from_slice(&xmp[i..end]);
+        } else if next > end && matches!(xmp.get(word(next)), Some(b'<' | b'"' | b'\'')) {
+            end = word(next); // the short last line
+        }
+        i = end;
+    }
+    Some(out)
+}
+
 const EXIF_IFD: u16 = 0x8769;
+const GPS_IFD: u16 = 0x8825;
 const INTEROP_IFD: u16 = 0xA005;
 
 #[derive(Debug, Clone)]
@@ -121,9 +236,11 @@ struct IfdEntry {
     value: Vec<u8>,
 }
 
-/// The entries of the IFD at `off` (values up to 1 KB each; longer ones are skipped).
-fn ifd_entries(tiff: &[u8], off: usize, le: bool) -> Vec<IfdEntry> {
+/// The entries of the IFD at `off`, without values longer than `max` bytes. Together the values
+/// are never longer than the block, however many entries of a hostile one share the same bytes.
+fn ifd_entries(tiff: &[u8], off: usize, le: bool, max: usize) -> Vec<IfdEntry> {
     let n = read_u16(tiff, off, le).unwrap_or(0) as usize;
+    let mut room = tiff.len();
     (0..n.min(512))
         .filter_map(|i| {
             let e = off + 2 + i * 12;
@@ -136,35 +253,50 @@ fn ifd_entries(tiff: &[u8], off: usize, le: bool) -> Vec<IfdEntry> {
                 _ => return None,
             };
             let len = unit * count as usize;
-            if len == 0 || len > 1024 {
+            if len == 0 || len > max.min(room) {
                 return None;
             }
             let at = if len <= 4 { e + 8 } else { read_u32(tiff, e + 8, le)? as usize };
-            Some(IfdEntry { tag, kind, count, value: tiff.get(at..at + len)?.to_vec() })
+            let value = tiff.get(at..at + len)?.to_vec();
+            room -= len;
+            Some(IfdEntry { tag, kind, count, value })
         })
         .collect()
 }
 
-/// A TIFF block of `chain`'s IFDs in order; the EXIF and interoperability pointer entries in
-/// each one point to the next.
+/// Where the entry `tag` says its directory is.
+fn ifd_pointer(entries: &[IfdEntry], tag: u16, le: bool) -> Option<u32> {
+    entries.iter().find(|e| e.tag == tag && e.value.len() == 4).and_then(|e| read_u32(&e.value, 0, le))
+}
+
+/// A TIFF block of `chain`'s IFDs in order; the first EXIF, GPS or interoperability pointer entry
+/// points to the second of them, the next pointer to the third, and so on.
 fn tiff_from_ifds(le: bool, chain: &[Vec<IfdEntry>]) -> Vec<u8> {
+    let data_len = |entries: &[IfdEntry]| -> usize {
+        entries.iter().filter(|e| e.value.len() > 4).map(|e| e.value.len().next_multiple_of(2)).sum()
+    };
+    let mut end = 8;
+    let mut starts = chain.iter().map(|entries| {
+        let start = end;
+        end += 2 + entries.len() * 12 + 4 + data_len(entries);
+        start as u32
+    });
+    starts.next();
+    let mut starts: std::collections::VecDeque<u32> = starts.collect();
     let u16b = |v: u16| if le { v.to_le_bytes() } else { v.to_be_bytes() };
     let u32b = |v: u32| if le { v.to_le_bytes() } else { v.to_be_bytes() };
     let mut out = if le { b"II\x2a\0".to_vec() } else { b"MM\0\x2a".to_vec() };
     out.extend_from_slice(&u32b(8));
     for entries in chain {
         let data_start = out.len() + 2 + entries.len() * 12 + 4;
-        let data_len: usize =
-            entries.iter().filter(|e| e.value.len() > 4).map(|e| e.value.len().next_multiple_of(2)).sum();
-        let next = (data_start + data_len) as u32;
-        let mut data = Vec::with_capacity(data_len);
+        let mut data = Vec::with_capacity(data_len(entries));
         out.extend_from_slice(&u16b(entries.len() as u16));
         for e in entries {
             out.extend_from_slice(&u16b(e.tag));
             out.extend_from_slice(&u16b(e.kind));
             out.extend_from_slice(&u32b(e.count));
-            if e.tag == EXIF_IFD || e.tag == INTEROP_IFD {
-                out.extend_from_slice(&u32b(next));
+            if matches!(e.tag, EXIF_IFD | GPS_IFD | INTEROP_IFD) {
+                out.extend_from_slice(&u32b(starts.pop_front().unwrap_or(0)));
             } else if e.value.len() <= 4 {
                 let mut v = e.value.clone();
                 v.resize(4, 0);
@@ -1012,28 +1144,160 @@ mod tests {
         let next = |entry: &IfdEntry| read_u32(&entry.value, 0, true).unwrap() as usize;
 
         let kept = kept_exif(Some(&source), Some(6), true, None).unwrap();
-        let ifd0 = ifd_entries(&kept, 8, true);
+        let ifd0 = ifd_entries(&kept, 8, true, 1024);
         assert_eq!(tags(&ifd0), [0x0112, 0x011A, 0x011B, 0x0128, EXIF_IFD]);
         assert_eq!(exif_orientation(&kept), Some(6));
         assert_eq!(ifd0[1].value, rational);
-        let exif = ifd_entries(&kept, next(&ifd0[4]), true);
+        let exif = ifd_entries(&kept, next(&ifd0[4]), true, 1024);
         assert_eq!(tags(&exif), [0xA001, INTEROP_IFD]);
         assert_eq!(exif[0].value, 0xFFFFu16.to_le_bytes());
-        assert_eq!(ifd_entries(&kept, next(&exif[1]), true)[0].value, b"R03\0");
+        assert_eq!(ifd_entries(&kept, next(&exif[1]), true, 1024)[0].value, b"R03\0");
 
         let plain = kept_exif(Some(&source), None, false, None).unwrap();
-        assert_eq!(tags(&ifd_entries(&plain, 8, true)), [0x011A, 0x011B, 0x0128]);
+        assert_eq!(tags(&ifd_entries(&plain, 8, true, 1024)), [0x011A, 0x011B, 0x0128]);
         assert_eq!(kept_exif(None, Some(1), true, None), None);
         assert_eq!(kept_exif(None, Some(3), false, None).as_deref().and_then(exif_orientation), Some(3));
     }
 
+    const PREVIEW: &[u8] = b"\xFF\xD8\xFF\xE0 a small copy of the picture";
+
+    /// A camera's EXIF in either byte order, with a preview in its maker note and in its
+    /// thumbnail directory.
+    fn camera_exif(le: bool) -> Vec<u8> {
+        let e = |tag, kind, count, value: &[u8]| IfdEntry { tag, kind, count, value: value.to_vec() };
+        let short = |v: u16| if le { v.to_le_bytes() } else { v.to_be_bytes() };
+        let long = |v: usize| if le { (v as u32).to_le_bytes() } else { (v as u32).to_be_bytes() };
+        let note = [b"NOTE\0", PREVIEW].concat();
+        let long_comment = [b"ASCII\0\0\0".to_vec(), vec![b'c'; 2000]].concat();
+        let mut t = tiff_from_ifds(
+            le,
+            &[
+                vec![
+                    e(0x010F, 2, 7, b"Camera\0"),
+                    e(0x0112, 3, 1, &short(6)),
+                    e(0x8298, 2, 8, b"Someone\0"),
+                    e(EXIF_IFD, 4, 1, &[0; 4]),
+                    e(GPS_IFD, 4, 1, &[0; 4]),
+                ],
+                vec![
+                    e(0x9003, 2, 20, b"2026:01:02 03:04:05\0"),
+                    e(0x927C, 7, note.len() as u32, &note),
+                    e(0x9286, 7, long_comment.len() as u32, &long_comment),
+                    e(0xA000, 7, 1500, &[7; 1500]),
+                    e(INTEROP_IFD, 4, 1, &[0; 4]),
+                ],
+                vec![e(0x0001, 2, 2, b"N\0"), e(0x0002, 5, 3, &[9; 24])],
+                vec![e(0x0001, 2, 4, b"R98\0")],
+            ],
+        );
+        // The main directory's link to the next one, which describes the thumbnail.
+        let next = 8 + 2 + 5 * 12;
+        let at = t.len();
+        t[next..next + 4].copy_from_slice(&long(at));
+        t.extend_from_slice(&short(2));
+        for (tag, value) in [(0x0201u16, at + 2 + 24 + 4), (0x0202, PREVIEW.len())] {
+            t.extend_from_slice(&[&short(tag)[..], &short(4), &long(1), &long(value)].concat());
+        }
+        t.extend_from_slice(&long(0));
+        t.extend_from_slice(PREVIEW);
+        t
+    }
+
+    #[test]
+    fn exif_without_previews_keeps_the_rest_in_both_byte_orders() {
+        for le in [true, false] {
+            let source = camera_exif(le);
+            assert_eq!(source.windows(PREVIEW.len()).filter(|w| *w == PREVIEW).count(), 2);
+            let kept = exif_without_previews(&source).unwrap();
+            assert!(!holds_jpeg(&kept), "little endian {le}");
+            assert_eq!(kept[..2], source[..2], "the byte order stays");
+            let tags = |entries: &[IfdEntry]| entries.iter().map(|e| e.tag).collect::<Vec<_>>();
+            let next = |entries: &[IfdEntry], tag| ifd_pointer(entries, tag, le).unwrap() as usize;
+            let all = |at| ifd_entries(&kept, at, le, usize::MAX);
+            let first = all(8);
+            assert_eq!(tags(&first), [0x010F, 0x0112, 0x8298, EXIF_IFD, GPS_IFD]);
+            assert_eq!((&first[0].value[..], &first[2].value[..]), (&b"Camera\0"[..], &b"Someone\0"[..]));
+            assert_eq!(exif_orientation(&kept), Some(6));
+            assert_eq!(read_u32(&kept, 8 + 2 + 5 * 12, le), Some(0), "no thumbnail directory");
+            let exif = all(next(&first, EXIF_IFD));
+            assert_eq!(tags(&exif), [0x9003, 0x9286, INTEROP_IFD], "neither the maker note nor unnamed bytes");
+            assert_eq!(exif[1].value.len(), 2008, "a long comment stays whole");
+            assert_eq!(all(next(&first, GPS_IFD))[1].value, [9; 24]);
+            assert_eq!(all(next(&exif, INTEROP_IFD))[0].value, b"R98\0");
+            assert_eq!(exif_without_previews(&kept).as_ref(), Some(&kept), "nothing more to remove");
+        }
+    }
+
+    #[test]
+    fn damaged_or_hostile_exif_neither_crashes_nor_grows() {
+        for le in [true, false] {
+            let source = camera_exif(le);
+            for end in 0..source.len() {
+                if let Some(kept) = exif_without_previews(&source[..end]) {
+                    assert!(!holds_jpeg(&kept), "cut at {end}");
+                }
+            }
+            for at in 0..source.len().min(400) {
+                for value in [0, 1, 0x7F, 0xFF] {
+                    let mut broken = source.clone();
+                    broken[at] = value;
+                    if let Some(kept) = exif_without_previews(&broken) {
+                        assert!(kept.len() <= source.len() * 4 + 64, "byte {at} set to {value}");
+                    }
+                }
+            }
+        }
+        assert_eq!(exif_without_previews(b""), None);
+        assert_eq!(exif_without_previews(b"nonsense that is no TIFF"), None);
+        // Every directory is the first one, and 500 tags share one long value.
+        let mut hostile = b"MM\0\x2a\0\0\0\x08".to_vec();
+        hostile.extend_from_slice(&502u16.to_be_bytes());
+        for tag in (0..500u16).chain([EXIF_IFD, GPS_IFD]) {
+            let pointer = tag == EXIF_IFD || tag == GPS_IFD;
+            let (kind, count, at) = if pointer { (4u16, 1u32, 8u32) } else { (2, 20_000, 8) };
+            hostile.extend_from_slice(&[&tag.to_be_bytes()[..], &kind.to_be_bytes(), &count.to_be_bytes()].concat());
+            hostile.extend_from_slice(&at.to_be_bytes());
+        }
+        hostile.resize(30_000, b'x');
+        assert!(exif_without_previews(&hostile).unwrap().len() < hostile.len() * 4);
+    }
+
+    #[test]
+    fn xmp_loses_its_pictures_and_nothing_else() {
+        let data = "/9j/4AAQSkZJRgABAQ".repeat(60);
+        let lines: Vec<&str> = data.as_bytes().chunks(76).map(|c| std::str::from_utf8(c).unwrap()).collect();
+        let packet = |image: &str, depth: &str| {
+            format!(
+                "<rdf:Description GDepth:Data=\"{depth}\" dc:title=\"Posta de sol à la mer\"><xmp:Thumbnails>\
+                 <xmpGImg:image>{image}</xmpGImg:image></xmp:Thumbnails><dc:rights>Someone</dc:rights>\
+                 <x:id>{}</x:id></rdf:Description>",
+                "0123456789abcdef".repeat(8)
+            )
+        };
+        let clean = packet("", "");
+        for image in [data.clone(), lines.join("\n"), lines.join("&#xA;"), lines.join("\r\n   ")] {
+            let kept = xmp_without_previews(packet(&image, &data).as_bytes()).unwrap();
+            assert_eq!(String::from_utf8(kept).unwrap(), clean);
+        }
+        assert_eq!(xmp_without_previews(clean.as_bytes()).unwrap(), clean.as_bytes());
+        let prose = "The sea in the evening, seen from the harbour wall. ".repeat(100);
+        assert_eq!(xmp_without_previews(prose.as_bytes()).unwrap(), prose.as_bytes());
+        // UTF-16: its base64 would not be found.
+        let wide: Vec<u8> = packet(&data, "").encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(xmp_without_previews(&wide), None);
+        assert_eq!(xmp_without_previews(b"").unwrap(), b"");
+        for end in 0..200 {
+            let _ = xmp_without_previews(&packet(&data, "&#").as_bytes()[..end]);
+        }
+    }
+
     #[test]
     fn density_fills_a_missing_resolution_only() {
-        let tags = |t: &[u8]| ifd_entries(t, 8, false).iter().map(|e| e.tag).collect::<Vec<_>>();
+        let tags = |t: &[u8]| ifd_entries(t, 8, false, 1024).iter().map(|e| e.tag).collect::<Vec<_>>();
         // A 144 dpi PNG's pHYs (5669 dots per metre) without EXIF: resolution in inches.
         let made = kept_exif(None, Some(6), false, Some((5669.0 * 0.0254, 5669.0 * 0.0254))).unwrap();
         assert_eq!(tags(&made), [0x0112, 0x011A, 0x011B, 0x0128]);
-        let ifd0 = ifd_entries(&made, 8, false);
+        let ifd0 = ifd_entries(&made, 8, false, 1024);
         assert_eq!(ifd0[1].value, [144u32.to_be_bytes(), 1u32.to_be_bytes()].concat());
         assert_eq!(ifd0[3].value, 2u16.to_be_bytes());
         // An EXIF resolution wins over the density.
@@ -1041,7 +1305,7 @@ mod tests {
         let e = |tag, kind, value: &[u8]| IfdEntry { tag, kind, count: 1, value: value.to_vec() };
         let source = tiff_from_ifds(false, &[vec![e(0x011A, 5, &rational), e(0x011B, 5, &rational)]]);
         let kept = kept_exif(Some(&source), None, false, Some((72.0, 72.0))).unwrap();
-        assert_eq!(ifd_entries(&kept, 8, false)[0].value, rational);
+        assert_eq!(ifd_entries(&kept, 8, false, 1024)[0].value, rational);
         assert_eq!(kept_exif(None, None, false, None), None);
         assert_eq!(kept_exif(None, None, false, Some((72.0, 72.0))), None);
     }

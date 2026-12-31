@@ -56,7 +56,18 @@ struct ImageEngine: Sendable {
     ) async throws -> Produced {
         let target = targetFormat(for: sourceFormat, source: source, info: info, plan: plan)
         if target == .pdf {
-            return try imageToPDF(source, info: info, work: work)
+            let geometry = try geometry(for: source, info: info, plan: plan)
+            guard geometry.changed else { return try imageToPDF(source, info: info, work: work) }
+            // The page shows the picture as asked, never what a crop took out.
+            guard !info.isAnimated else { throw Self.keepsOnlyOneFrame }
+            let edited = try imageIO(
+                source, info: info, target: .tiff, geometry: geometry, curves: Curves(plan.factor(for: .image, format: target, env: env)), strip: true,
+                work: work, steps: geometry.notEnlarged.map { [$0] } ?? [], allowLarger: true
+            )
+            guard let sized = ImageInfo.probe(edited.url) else { throw Self.unreadableOrUnsupported(source) }
+            var produced = try imageToPDF(edited.url, info: sized, work: work)
+            produced.steps = edited.steps.dropLast() + produced.steps // without "Encoded TIFF"
+            return produced
         }
         guard target.kind == .image else {
             throw EsclopError.invalidArgument("Images convert to image formats or PDF, not \(target.rawValue)")
@@ -278,7 +289,7 @@ struct ImageEngine: Sendable {
         }
 
         if !strip, input != source, target == .jpeg || target == .png {
-            ImageIOCodec.copyMetadata(from: source, to: output)
+            ImageIOCodec.copyMetadata(from: source, to: output, cropped: geometry.crop != nil)
         }
         var produced = Produced(
             url: output, width: reply?.width ?? geometry.width, height: reply?.height ?? geometry.height,
@@ -291,7 +302,7 @@ struct ImageEngine: Sendable {
             if (try? await encode(input, inputFormat: inputFormat, to: candidate, target: alternative, curves: curves, strip: strip, work: work, report: { _ in })) != nil,
                fileSize(primaryIsSource ? source : output) - fileSize(candidate) > 100_000
             {
-                if !strip, input != source { ImageIOCodec.copyMetadata(from: source, to: candidate) }
+                if !strip, input != source { ImageIOCodec.copyMetadata(from: source, to: candidate, cropped: geometry.crop != nil) }
                 let names = (alternative.rawValue.uppercased(), target.rawValue.uppercased())
                 produced.url = candidate
                 produced.allowLarger = true
@@ -306,7 +317,7 @@ struct ImageEngine: Sendable {
         }
         // Last: every ImageIO rewrite above leaves the APP13 block out.
         if !strip, input != source, sourceFormat == .jpeg, OutputFormat.of(url: produced.url) == .jpeg {
-            ImageIOCodec.copyIPTC(from: source, to: produced.url)
+            ImageIOCodec.copyIPTC(from: source, to: produced.url, cropped: geometry.crop != nil)
         }
         return produced
     }
@@ -384,7 +395,13 @@ struct ImageEngine: Sendable {
             args += ["--resize", "\(geometry.width)x\(geometry.height)", "--resize-colors=256"]
             steps.append("Resized to \(geometry.width)x\(geometry.height)")
         }
-        if strip { args += ["--no-comments", "--no-names", "--no-extensions"] }
+        if strip {
+            args += ["--no-comments", "--no-names", "--no-extensions"]
+        } else if geometry.crop != nil, ImageIOCodec.gifXMPHoldsPicture(source) {
+            // gifsicle keeps the XMP whole or not at all; this one shows the uncropped picture.
+            args.append("--no-extensions")
+            steps.append("Removed the XMP metadata: it holds a preview of the uncropped picture")
+        }
         args += ["--output", output.path]
         if let everyNth = curves.gifFrameDropEveryNth, info.isAnimated,
            let selection = Curves.gifFrameDropArgs(delays: Self.gifDelays(source), everyNth: everyNth)
@@ -676,11 +693,12 @@ extension ImageIOCodec {
     }
 
     /// Copies EXIF, GPS, IPTC and XMP from `source` onto `target` without re-encoding, with the
-    /// orientation reset (the pixels are upright). Best effort: failures leave `target` as is.
-    static func copyMetadata(from source: URL, to target: URL) {
+    /// orientation reset (the pixels are upright). When `cropped`, without what can show the
+    /// uncropped picture. Best effort: failures leave `target` as is.
+    static func copyMetadata(from source: URL, to target: URL, cropped: Bool = false) {
         guard let original = CGImageSourceCreateWithURL(source as CFURL, nil),
               let metadata = CGImageSourceCopyMetadataAtIndex(original, 0, nil),
-              let mutable = CGImageMetadataCreateMutableCopy(metadata),
+              let mutable = cropped ? withoutPreviews(metadata) : CGImageMetadataCreateMutableCopy(metadata),
               let input = CGImageSourceCreateWithURL(target as CFURL, nil),
               let typeID = CGImageSourceGetType(input)
         else { return }
@@ -695,13 +713,65 @@ extension ImageIOCodec {
         _ = try? FileManager.default.replaceItemAt(target, withItemAt: staging)
     }
 
+    /// The tags of `metadata` that hold no picture (`xmp:Thumbnails`, Google's `GImage` and
+    /// `GDepth`, or any other). A copy would also take along the maker note, which no tag shows and
+    /// where most makers keep a preview, so this starts empty and takes the tags one by one.
+    static func withoutPreviews(_ metadata: CGImageMetadata) -> CGMutableImageMetadata {
+        func holdsPicture(_ tag: CGImageMetadataTag) -> Bool {
+            switch CGImageMetadataTagCopyValue(tag) {
+            case let text as String: Self.holdsPicture(text.utf8)
+            case let list as [CGImageMetadataTag]: list.contains(where: holdsPicture)
+            case let fields as [String: CGImageMetadataTag]: fields.values.contains(where: holdsPicture)
+            default: false
+            }
+        }
+        let kept = CGImageMetadataCreateMutable()
+        for tag in CGImageMetadataCopyTags(metadata) as? [CGImageMetadataTag] ?? [] where !holdsPicture(tag) {
+            guard let space = CGImageMetadataTagCopyNamespace(tag), let prefix = CGImageMetadataTagCopyPrefix(tag),
+                  let name = CGImageMetadataTagCopyName(tag)
+            else { continue }
+            CGImageMetadataRegisterNamespaceForPrefix(kept, space, prefix, nil)
+            CGImageMetadataSetTagWithPath(kept, nil, "\(prefix):\(name)" as CFString, tag)
+        }
+        return kept
+    }
+
+    /// Whether `text` holds a picture as base64: 512 characters or more in words of at least 40,
+    /// longer than any language's (the engine's `xmp_without_previews` has the same measures).
+    static func holdsPicture(_ text: some Sequence<UInt8>) -> Bool {
+        var word = 0, total = 0
+        for byte in text {
+            switch byte {
+            case 0x30 ... 0x39, 0x41 ... 0x5A, 0x61 ... 0x7A, 0x2B, 0x2D, 0x2F, 0x3D, 0x5F: word += 1
+            default: word = 0
+            }
+            if word >= 40 { total += word == 40 ? 40 : 1 }
+            if total >= 512 { return true }
+        }
+        return false
+    }
+
+    /// Whether the XMP in a GIF's application extension holds a picture. The packet is plain
+    /// bytes up to a trailer that counts down from 255.
+    static func gifXMPHoldsPicture(_ url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url) else { return false }
+        var from = data.startIndex
+        while let header = data.range(of: Data("XMP DataXMP".utf8), in: from ..< data.endIndex) {
+            let end = data.range(of: Data([1, 0xFF, 0xFE, 0xFD]), in: header.upperBound ..< data.endIndex)?.lowerBound ?? data.endIndex
+            if holdsPicture(data[header.upperBound ..< end]) { return true }
+            from = end
+        }
+        return false
+    }
+
     /// Copies the IPTC record (keywords, captions, credits) of a JPEG's Photoshop APP13 segments,
     /// which `copyMetadata` leaves out, into another JPEG that has none, after its leading APP
     /// segments. Only that resource goes: APP13 can also hold a thumbnail of the uncropped picture.
+    /// So can the record, which then goes without it when `cropped`.
     /// ponytail: IPTC split across two APP13 segments (over about 64 KB) or after a non-8BIM
     /// resource is left out, and an unpadded odd last record is copied as it is; pad and join
     /// segments if such files turn up.
-    static func copyIPTC(from source: URL, to target: URL) {
+    static func copyIPTC(from source: URL, to target: URL, cropped: Bool = false) {
         guard let original = try? Data(contentsOf: source), var output = try? Data(contentsOf: target) else { return }
         let prefix = [UInt8]("Photoshop 3.0\0".utf8)
         let bytes = [UInt8](original)
@@ -718,7 +788,15 @@ extension ImageIOCodec {
                 let size = bytes[sizeAt ..< sizeAt + 4].reduce(0) { $0 << 8 | Int($1) }
                 let end = sizeAt + 4 + (size + 1) / 2 * 2
                 guard end <= segment.range.upperBound || sizeAt + 4 + size == segment.range.upperBound else { break }
-                if id == 0x0404 { records += bytes[at ..< min(end, segment.range.upperBound)] }
+                if id == 0x0404, cropped {
+                    let record = iptcWithoutPreview(Array(bytes[sizeAt + 4 ..< sizeAt + 4 + size]))
+                    if !record.isEmpty {
+                        let length = withUnsafeBytes(of: UInt32(record.count).bigEndian, Array.init)
+                        records += bytes[at ..< sizeAt] + length + record + [UInt8](repeating: 0, count: record.count % 2)
+                    }
+                } else if id == 0x0404 {
+                    records += bytes[at ..< min(end, segment.range.upperBound)]
+                }
                 at = end
             }
         }
@@ -728,6 +806,24 @@ extension ImageIOCodec {
         let at = header.prefix { (0xE0 ... 0xEC).contains($0.marker) }.last?.range.upperBound ?? 2
         output.insert(contentsOf: [0xFF, 0xED, UInt8(length >> 8), UInt8(length & 0xFF)] + prefix + records, at: at)
         try? output.write(to: target, options: .atomic)
+    }
+
+    /// An IPTC record's application datasets (title, keywords, credit) without the preview
+    /// (2:200 to 2:202), and without the records that carry the picture itself (7 to 9). What
+    /// follows a dataset it cannot read is left out.
+    static func iptcWithoutPreview(_ record: [UInt8]) -> [UInt8] {
+        var kept: [UInt8] = []
+        var at = 0
+        // 0x1C, record, dataset, two bytes of length, the data. A set top bit means the length is
+        // in as many further bytes as the rest says, which only data over 32 KB needs.
+        while at + 5 <= record.count, record[at] == 0x1C, record[at + 3] & 0x80 == 0 {
+            let end = at + 5 + (Int(record[at + 3]) << 8 | Int(record[at + 4]))
+            guard end <= record.count else { break }
+            let preview = record[at + 1] == 2 && (200 ... 202).contains(record[at + 2])
+            if !preview, !(7 ... 9).contains(record[at + 1]) { kept += record[at ..< end] }
+            at = end
+        }
+        return kept
     }
 
     /// The marker segments before the image data (start of scan), each with its marker and
