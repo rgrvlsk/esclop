@@ -71,7 +71,10 @@ public struct AppPipelineHost: PipelineHost {
             guard AgentPolicy.isUploadable(file) else {
                 return .unavailable(Strings.text("Only images, videos, PDFs and audio files are uploaded."))
             }
-            let link = try await uploader.upload(file, to: target) { _ in }
+            // As the run left it: someone may put the original back meanwhile.
+            let copy = try await UploadCopy.make(of: file, version: options.fileVersion ?? FileVersion(file)).get()
+            defer { copy.remove() }
+            let link = try await uploader.upload(copy.file, of: file, to: target) { _ in }
             await copyLink(link)
             return .handled(link.absoluteString)
         case (.copyLinkForSending, _):

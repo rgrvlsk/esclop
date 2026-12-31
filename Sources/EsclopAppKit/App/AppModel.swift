@@ -322,7 +322,9 @@ public final class AppModel {
                 card = job.request.showResultUI ? addCard(for: source, job: job, displayName: displayName, context: context) : nil
             }
             let cardless = card == nil ? UUID() : nil
-            let task = Task { await self.process(source, job: job, executor: executor, card: card, cardless: cardless, linksSince: linksSince, watched: watched, events: events, onResult: onResult) }
+            // What an upload was asked for: taken before its task waits for its turn.
+            let asked = if case .upload = job.operation { FileVersion(source) } else { FileVersion?.none }
+            let task = Task { await self.process(source, asked: asked, job: job, executor: executor, card: card, cardless: cardless, linksSince: linksSince, watched: watched, events: events, onResult: onResult) }
             card?.cancelWork = { task.cancel() }
             if let cardless { cardlessWork.append(WorkingFile(id: cardless, name: displayName ?? source.lastPathComponent) { task.cancel() }) }
             card?.retry = { [weak self, weak card] in
@@ -375,8 +377,9 @@ public final class AppModel {
         let source = row.source
         var single = job
         single.request.sources = [source]
+        let asked = if case .upload = job.operation { FileVersion(source) } else { FileVersion?.none }
         let task = Task {
-            await self.process(source, job: single, executor: executor, card: nil, row: row, batch: batch, linksSince: linksSince, watched: watched, events: events, onResult: onResult)
+            await self.process(source, asked: asked, job: single, executor: executor, card: nil, row: row, batch: batch, linksSince: linksSince, watched: watched, events: events, onResult: onResult)
         }
         row.cancel = { task.cancel() }
         row.runAgain = { [weak self, weak row, weak batch] change in
@@ -521,7 +524,7 @@ public final class AppModel {
     }
 
     private func process(
-        _ source: URL, job: OptimisationJob, executor: JobExecutor, card: ResultCard?, cardless: UUID? = nil, row: BatchRow? = nil, batch: Batch? = nil,
+        _ source: URL, asked: FileVersion?, job: OptimisationJob, executor: JobExecutor, card: ResultCard?, cardless: UUID? = nil, row: BatchRow? = nil, batch: Batch? = nil,
         linksSince: Task<Int, Never>? = nil, watched: Bool = false, events: @escaping @Sendable (JobEvent) -> Void, onResult: ((OptimisationResult) -> Void)?
     ) async -> Result<OptimisationResult, PipelineStepFailure> {
         let gate = if case .upload = job.operation { uploadGate } else { gate }
@@ -530,9 +533,9 @@ public final class AppModel {
             activeFiles -= 1
             if let cardless { cardlessWork.removeAll { $0.id == cardless } }
         }
-        // An upload sends the file as it is now, not what its path holds when its turn comes.
+        // An upload sends the file as it was when asked for, not what its path holds when its turn comes.
         var sent: Result<UploadCopy, EsclopError>?
-        if case .upload = job.operation { sent = await UploadCopy.make(of: source, version: FileVersion(source)) }
+        if case .upload = job.operation { sent = await UploadCopy.make(of: source, version: asked) }
         // A batch's links go on the clipboard against the clipboard as its first job started.
         if let batch, let linksSince, batch.linksSince == nil { batch.linksSince = await linksSince.value }
         if let batch {
@@ -596,7 +599,7 @@ public final class AppModel {
         await gate.release()
         // Before anyone sees the result and can restore it.
         var uploadCopy: Result<UploadCopy, EsclopError>?
-        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsAutomatically(job) { uploadCopy = await UploadCopy.make(of: result.output, version: FileVersion(result.output)) }
+        if case let .success(result) = outcome, result.link == nil, !madeNothing, uploadsAutomatically(job) { uploadCopy = await UploadCopy.make(of: result.output, version: result.placed ?? FileVersion(result.output)) }
 
         switch outcome {
         case let .success(result):

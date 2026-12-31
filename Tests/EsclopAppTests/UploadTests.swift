@@ -575,7 +575,8 @@ struct SilentServer {
         uploader.hold()
         #expect(await eventually { ownCard.upload.map { if case .uploading = $0 { false } else { true } } ?? true })
         harness.model.upload(ownCard)
-        let spare = await UploadCopy.make(of: harness.temp.file("spare.png"))
+        let spareFile = harness.temp.file("spare.png")
+        let spare = await UploadCopy.make(of: spareFile, version: FileVersion(spareFile))
         harness.model.upload(ownCard, to: nil, since: 0, copy: spare)
         #expect(copies(named: "spare.png").isEmpty)
         uploader.answer()
@@ -594,6 +595,56 @@ struct SilentServer {
         try original.write(to: file, options: .atomic)
         #expect(await eventually { if case .failed = card.upload { true } else { false } })
         #expect(uploader.started.isEmpty && copies(named: "quick.png").isEmpty)
+
+        // Not there at the click, and there again right after.
+        try FileManager.default.removeItem(at: file)
+        harness.model.upload(card)
+        try original.write(to: file, options: .atomic)
+        #expect(await eventually { if case .failed = card.upload { true } else { false } })
+        #expect(uploader.started.isEmpty)
+    }
+
+    /// The same for the command line and agents, one file or a batch: replaced after the app has the
+    /// job and before its task runs.
+    @Test(arguments: [1, 3]) func anExplicitUploadIsOnlyOfTheVersionItWasAskedFor(files: Int) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        try EsclopSettings.batchWindowFrom.set(2, in: harness.settings.store)
+        let job = uploadJob(harness, (0 ..< files).map { "asked \($0).png" }, showUI: true)
+        // On the main actor ahead of the job's own tasks, which are made while `run` has it.
+        let model = harness.model
+        let other = Task {
+            while model.cards.isEmpty, model.batch == nil { await Task.yield() }
+            for file in job.request.sources { try? Data("the original, with its place".utf8).write(to: file, options: .atomic) }
+        }
+        await Task.yield()
+        let report = await model.run(job)
+        await other.value
+        #expect(!uploader.sent.values.contains(Data("the original, with its place".utf8)))
+        #expect(report.results.count == uploader.started.count)
+    }
+
+    /// An automatic upload is of the version the engine placed, not of what is there once the app
+    /// hears of it.
+    @Test func anAutomaticUploadIsOnlyOfTheResult() async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        harness.afterwards.edit { try? Data("the original, with its place".utf8).write(to: $0, options: .atomic) }
+        uploader.answer()
+        try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
+        await harness.model.run(harness.job(harness.temp.file("auto.png"), origin: .dropZone))
+        let card = try #require(harness.model.cards.last)
+        #expect(await eventually { if case .failed = card.upload { true } else { false } })
+        #expect(uploader.started.isEmpty)
+
+        // So is a workflow's own step.
+        let original = try Data(contentsOf: harness.temp.png("original.png"))
+        harness.afterwards.edit { try? original.write(to: $0, options: .atomic) }
+        try harness.model.service.context.pipelines.save(PipelineParser.parse("optimise -> upload(to: \"Fake\")", name: "Share"))
+        var job = harness.job(harness.temp.file("step.png"), origin: .dropZone)
+        job.operation = .pipeline("Share")
+        let report = await harness.model.run(job)
+        #expect(report.failures.map(\.error) == [.changedMeanwhile], "\(report)")
+        #expect(uploader.started.isEmpty)
     }
 
     /// An upload asked for by the command line or an agent sends the file as it was then, whatever

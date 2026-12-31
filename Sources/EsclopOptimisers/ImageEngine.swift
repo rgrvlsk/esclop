@@ -697,7 +697,7 @@ struct ImageEngine: Sendable {
     /// the rules it strips by, so a file it stripped has none.
     func privateData(_ source: URL) async throws -> PrivateData {
         let format = ImageInfo.probe(source)?.format
-        if format == .heic, let data = try? Data(contentsOf: source), HEIFMetadata.hasVideo(data) { return .attached }
+        if format == .heic || format == .avif, let data = try? Data(contentsOf: source), HEIFMetadata.hasVideo(data) { return .attached }
         guard let format, [.jpeg, .png, .webp].contains(format),
               await env.images.capabilitiesIfAvailable() != nil
         else { return .none }

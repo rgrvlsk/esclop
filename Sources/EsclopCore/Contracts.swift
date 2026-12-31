@@ -273,6 +273,14 @@ public struct OptimisationResult: Codable, Identifiable, Sendable {
     /// A pipeline's filter stopped the file before the last step, whatever ran before it: its
     /// result is not uploaded on its own. nil for any other result.
     public var stoppedByFilter: Bool?
+    /// The version put at `output`: the one an upload of this result sends, and the only one
+    /// Restore replaces. Not in the log or on the wire: it is for the process that made it.
+    package var placed: FileVersion?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, source, output, backup, kind, bytesBefore, bytesAfter, width, height, duration, startedAt, finishedAt
+        case steps, link, origin, requestID, stoppedByFilter
+    }
 
     public init(
         id: UUID = UUID(), source: URL, output: URL, backup: URL? = nil, kind: MediaKind,

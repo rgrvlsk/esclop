@@ -182,11 +182,13 @@ public struct JobExecutor: Sendable {
         }
         // The manifest again, now the result is in place: Originals takes its time as the finish.
         if let backup, let entry = BackupStore(root: backups).entry(forBackup: backup) { _ = try? BackupStore(root: backups).setOutput(output, for: entry, placed: written.placed) }
-        return OptimisationResult(
+        var result = OptimisationResult(
             source: source, output: output, backup: backup, kind: .pdf,
             bytesBefore: before, bytesAfter: Self.size(of: output),
             startedAt: started, finishedAt: Date(), steps: ["\(step) (\(written.pages) pages)"], requestID: request.id
         )
+        result.placed = written.placed
+        return result
     }
 
     static func size(of url: URL) -> Int {

@@ -301,12 +301,14 @@ enum ResultWriter {
 
         let finished = Date()
         Log.engine.info("\(source.lastPathComponent, privacy: .private): \(bytesBefore) -> \(bytesAfter) bytes in \(String(format: "%.2f", finished.timeIntervalSince(started))) s")
-        return OptimisationResult(
+        var result = OptimisationResult(
             source: source, output: destination, backup: (backup ?? (overInput ? overwritten : nil))?.backup,
             kind: MediaKind.of(destination) ?? kind, bytesBefore: bytesBefore, bytesAfter: bytesAfter,
             width: produced.width, height: produced.height, duration: produced.duration,
             startedAt: started, finishedAt: finished, steps: produced.steps, requestID: request.id
         )
+        result.placed = placed
+        return result
     }
 
     /// The request's location, except for a result in another format (`ext` differs from the

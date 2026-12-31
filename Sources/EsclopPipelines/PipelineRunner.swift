@@ -29,6 +29,8 @@ public struct PipelineRunOptions: Sendable {
     public var trialFolder: URL?
     package var protectedOriginals: ProtectedOriginals?
     package var backups: BackupStore?
+    /// For a host step: the version of its file the run knows. nil for one it does not follow.
+    package var fileVersion: FileVersion?
 
     public init(
         origin: RequestOrigin = .cli, allowRunScripts: Bool = false, allowDelete: Bool = true, sourceApp: String? = nil,
@@ -109,10 +111,18 @@ public struct PipelineFileReport: Codable, Sendable {
     public var results: [OptimisationResult]
     /// Only a backup made while the input file still occupied its original path.
     package var originalBackup: URL?
+    /// The version of `finalFile` the run left. At the input's path that is the one the run knows,
+    /// whatever someone put there since.
+    package var finalVersion: FileVersion?
     public var log: [PipelineLogEntry]
     public var error: String?
     /// The error that stopped the file, when it failed: `error` keeps its text.
     public var cause: EsclopError?
+
+    /// Without `finalVersion`, which is for the process that ran it.
+    private enum CodingKeys: String, CodingKey {
+        case source, kind, status, finalFile, extraOutputs, results, originalBackup, log, error, cause
+    }
 }
 
 public struct PipelineRunReport: Codable, Sendable {
@@ -284,6 +294,7 @@ struct FileRun {
             }
         }
         report.finalFile = fm.fileExists(atPath: current.path) ? current : nil
+        report.finalVersion = report.finalFile.flatMap { input.known(at: $0) ?? FileVersion($0) }
         // A later step may have written over the input again: what Restore may replace is the last.
         if let backup = report.originalBackup, let placed = input.placed {
             let store = BackupStore(root: backup.deletingLastPathComponent().deletingLastPathComponent())
@@ -718,6 +729,8 @@ struct FileRun {
     // MARK: Host
 
     func host(_ action: PipelineHostAction) async throws -> StepOutcome {
+        var options = options
+        options.fileVersion = input.known(at: current)
         switch try await runner.host.perform(action, file: current, options: options) {
         case let .handled(message): return (.done, message)
         case let .unavailable(reason): return (.skipped, reason)

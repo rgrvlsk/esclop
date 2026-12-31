@@ -86,6 +86,8 @@ struct ShrinkingEngine: OptimisationEngine {
     var temporaryRoot: URL?
     var fitRefusal: FitRefusal?
     var meanwhile: Meanwhile?
+    /// What someone does to a file right after its result is in place, before the app hears of it.
+    var afterwards: Meanwhile?
 
     func optimise(_ source: URL, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult {
         log?.add(request)
@@ -123,10 +125,14 @@ struct ShrinkingEngine: OptimisationEngine {
         let entry = try store.backUp(source), backup = entry.backup
         try Data(repeating: 0x42, count: Int(Double(before) * factor)).write(to: source)
         try store.setOutput(source, for: entry)
-        return OptimisationResult(
+        var result = OptimisationResult(
             id: request.id, source: source, output: source, backup: backup, kind: MediaKind.of(source) ?? .image,
             bytesBefore: before, bytesAfter: AppModel.size(of: source), startedAt: started, finishedAt: Date()
         )
+        result.placed = FileVersion(source)
+        request.pipelineInput?.wrote(result.placed, at: source)
+        afterwards?.next()?(source)
+        return result
     }
 
     func convert(_ source: URL, to format: OutputFormat, request: OptimisationRequest, progress: @Sendable (OptimisationProgress) -> Void) async throws -> OptimisationResult { try await optimise(source, request: request, progress: progress) }
@@ -157,6 +163,7 @@ struct Harness {
     let announcements = Revealed()
     let fitRefusal = FitRefusal()
     let meanwhile = Meanwhile()
+    let afterwards = Meanwhile()
 
     final class Revealed: @unchecked Sendable {
         var urls: [URL] = []
@@ -170,7 +177,7 @@ struct Harness {
             engine: ShrinkingEngine(
                 backups: locations.backups, failure: failure, failing: failing, delay: delay, log: requests,
                 temporaryRoot: temp.url.appendingPathComponent("esclop-temporary", isDirectory: true),
-                fitRefusal: fitRefusal, meanwhile: meanwhile
+                fitRefusal: fitRefusal, meanwhile: meanwhile, afterwards: afterwards
             ),
             engineName: "test", settings: RegistrySettingsProvider(store: settings.store),
             pipelines: PipelineStore(directory: locations.pipelines, useTrash: false),

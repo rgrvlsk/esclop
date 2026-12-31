@@ -397,6 +397,7 @@ final class LockedArray: @unchecked Sendable {
         try Data("original".utf8).write(to: file)
         let entry = try store.backUp(file)
         try Data("small".utf8).write(to: file)
+        try store.setOutput(file, for: entry)
         let output = folder.appendingPathComponent(outputName)
         if !FileManager.default.fileExists(atPath: output.path) { // case-sensitive volume
             try FileManager.default.createSymbolicLink(at: output, withDestinationURL: file)
@@ -408,6 +409,29 @@ final class LockedArray: @unchecked Sendable {
         #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty, "nothing went to the Trash")
     }
 
+    /// The manifest could not be written after the result was placed (a full disk): only the result
+    /// itself says which version is ours, and without that whatever is there goes to the Trash.
+    @Test(arguments: [true, false]) func aBackupThatWasNeverFinishedReplacesNoEdit(edited: Bool) throws {
+        for remembers in [true, false] {
+            let folder = try scratchFolder(), trash = try scratchFolder()
+            var store = BackupStore(root: folder.appendingPathComponent("backups"))
+            store.trash = { url in
+                let moved = trash.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.moveItem(at: url, to: moved)
+                return moved
+            }
+            let file = folder.appendingPathComponent("doc.pdf")
+            try Data("original".utf8).write(to: file)
+            let entry = try store.backUp(file)
+            try Data("small".utf8).write(to: file, options: .atomic)
+            var result = OptimisationResult(source: file, output: file, backup: entry.backup, kind: .pdf, bytesBefore: 8, bytesAfter: 5, startedAt: Date(), finishedAt: Date())
+            if remembers { result.placed = FileVersion(file) }
+            if edited { try Data("theirs".utf8.prefix(5)).write(to: file, options: .atomic) }
+            #expect(try store.restore(result).trashed.count == (edited || !remembers ? 1 : 0))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "original")
+        }
+    }
+
     /// V2: a restore leaves a mark the watcher honours (the optimised mark is gone), until the
     /// file changes again.
     @Test func aRestoredOriginalIsMarkedUntilItChanges() throws {
@@ -417,6 +441,7 @@ final class LockedArray: @unchecked Sendable {
         try Data("original".utf8).write(to: original)
         let entry = try store.backUp(original)
         try Data("optimised".utf8).write(to: original)
+        try store.setOutput(original, for: entry)
         try OptimisedMark.set(original)
         let finished = Date().addingTimeInterval(5)
         let result = OptimisationResult(source: original, output: original, backup: entry.backup, kind: .image, bytesBefore: 8, bytesAfter: 9, startedAt: Date(), finishedAt: finished)

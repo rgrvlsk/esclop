@@ -204,7 +204,7 @@ public struct StorePipelineRunner: PipelineRunning {
         }
         func result(_ prefix: [String] = []) -> OptimisationResult {
             let last = file.results.last
-            return OptimisationResult(
+            var result = OptimisationResult(
                 source: source, output: file.finalFile ?? source, backup: file.originalBackup,
                 kind: file.kind ?? MediaKind.of(source) ?? .image,
                 bytesBefore: before, bytesAfter: file.finalFile.map(Self.size) ?? 0,
@@ -212,6 +212,8 @@ public struct StorePipelineRunner: PipelineRunning {
                 startedAt: started, finishedAt: Date(),
                 steps: prefix + log + file.extraOutputs.map(ResultSummary.alsoWroteStep), requestID: requestID
             )
+            result.placed = file.finalVersion
+            return result
         }
         switch file.status {
         case .completed where untouched && file.log.contains(where: { $0.outcome == .unchanged }):

@@ -361,17 +361,21 @@ import UniformTypeIdentifiers
         let video = Data([0, 0, 0, 24]) + Data("ftypmp42\0\0\0\0isommp42".utf8) + Data("PlantedPlace".utf8)
         let box = Data([0, 0, 0, UInt8(video.count + 8)]) + Data("mpvd".utf8) + video
         let after = Data([0, 0, 0, 12]) + Data("freeKEEP".utf8)
-        for (name, type, tail) in [("a.jpg", UTType.jpeg, video), ("b.heic", .heic, box), ("c.heic", .heic, box + after)] {
+        let avif = try #require(UTType("public.avif"))
+        for (name, type, tail) in [("a.jpg", UTType.jpeg, video), ("b.heic", .heic, box), ("c.heic", .heic, box + after), ("d.avif", avif, box)] {
             let photo = world.file(name)
             try Personal.plant(photo, type: type, noise: true, width: 400, height: 300)
             var request = world.request(photo)
             request.stripMetadata = false
-            for _ in 0 ..< 4 { _ = try? await world.engine.optimise(photo, request: request, progress: { _ in }) }
+            // Smaller than an ordinary optimise makes it.
+            request.quality = .aggressive
+            for _ in 0 ..< 3 { _ = try? await world.engine.optimise(photo, request: request, progress: { _ in }) }
+            request.quality = world.request(photo).quality
             let data = try Data(contentsOf: photo) + tail
             try data.write(to: photo)
             #expect(try await images.privateData(photo) == .attached, "\(name)")
             request.stripMetadata = true
-            if type == .heic {
+            if type != .jpeg {
                 await #expect(throws: EsclopError.metadataKept, "\(name)") { try await world.engine.optimise(photo, request: request, progress: { _ in }) }
                 #expect(try Data(contentsOf: photo) == data, "\(name)")
             }

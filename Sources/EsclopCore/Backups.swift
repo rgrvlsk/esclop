@@ -182,7 +182,11 @@ public struct BackupStore: Sendable {
             // Seen before it is judged: an edit saved right after is not replaced.
             let there = Occupant(original)
             if there.version != nil {
-                if entry(forBackup: backup)?.placed.map({ $0 == there.version }) ?? Self.holdsOutput(of: result) {
+                let entry = entry(forBackup: backup)
+                // Backups made before 0.2.4 name an output and no version. One that names neither was
+                // never finished, so nobody knows whose file this is: it goes to the Trash.
+                let isOurs = (entry?.placed ?? result.placed).map { $0 == there.version } ?? (entry?.output != nil && Self.holdsOutput(of: result))
+                if isOurs {
                     try there.replace(with: staging)
                 } else {
                     do {

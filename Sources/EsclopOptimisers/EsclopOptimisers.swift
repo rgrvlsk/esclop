@@ -449,6 +449,7 @@ public struct EsclopEngine: OptimisationEngine {
         let bytes = fileSize(source)
         guard bytes <= target else { throw EsclopError.changedMeanwhile }
         var output = source
+        var placed = read
         var backup: URL?
         if request.location != .inPlace {
             let destination = request.location.destination(
@@ -471,7 +472,7 @@ public struct EsclopEngine: OptimisationEngine {
                     try fm.copyItem(at: source, to: staging)
                     try read?.checkStillThere(source)
                     // Apart: as the argument of `?.` it would not run without a pipeline.
-                    let placed = try there.replace(with: staging)
+                    placed = try there.replace(with: staging)
                     request.pipelineInput?.wrote(placed, at: destination)
                 } catch {
                     try? fm.removeItem(at: staging)
@@ -482,10 +483,12 @@ public struct EsclopEngine: OptimisationEngine {
                 if overInput { backup = overwritten?.backup }
             }
         }
-        return OptimisationResult(
+        var result = OptimisationResult(
             source: source, output: output, backup: backup, kind: kind, bytesBefore: bytes, bytesAfter: bytes,
             startedAt: started, finishedAt: Date(), steps: ["Already under \(ByteFormat.string(target))"], requestID: request.id
         )
+        result.placed = placed
+        return result
     }
 
     /// Agents (MCP) only overwrite originals when the person allowed it. Checked here to fail

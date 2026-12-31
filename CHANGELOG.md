@@ -21,7 +21,7 @@ into the body of its GitHub release.
 
 - Cropping or resizing a picture while converting it to PDF works: the PDF used to show the whole picture.
 - A cropped picture that keeps its metadata no longer carries a small preview of the uncropped picture. The camera, date, place, title, keywords, copyright and colour profile stay. Everything else that could hold one is left out: texts with long encoded data in them, the camera maker's private notes, edit history, depth maps, metadata of unknown kinds, and all XMP and comments of a GIF. Files cropped with an earlier version can still have it: crop them again from the original, or remove their metadata.
-- A result restored while its upload waits for its turn is no longer uploaded as the original, with the place and camera the result had left out. A copy is made as soon as the upload is asked for, also by the command line or an agent, and that copy is what goes up. If the file changes before the copy is made, the upload fails and says so.
+- A result restored while its upload waits for its turn is no longer uploaded as the original, with the place and camera the result had left out. A copy is made as soon as the upload is asked for, also by the command line, an agent or a workflow, and that copy is what goes up. If the file changes before the copy is made, the upload fails and says so.
 - A workflow that a filter stops, or that leaves the file as it was, no longer has its file uploaded on its own.
 - Files no longer wait for uploads to finish before they are optimised. A workflow's upload step still takes one of the places for optimising.
 - Many files written to a subfolder of a watched folder, as an install, a build or an unzip does, no longer make L'Esclop stop responding.

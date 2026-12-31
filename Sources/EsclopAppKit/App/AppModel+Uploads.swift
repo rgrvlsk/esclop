@@ -177,15 +177,16 @@ struct UploadCopy: Sendable {
 
     /// ponytail: a clone on the startup disk; from another volume it takes the file's time and
     /// space. Clone inside that volume if large videos on external disks make uploads wait.
-    /// `version` is what the file held when the upload was asked for: another one is not sent.
-    static func make(of file: URL, version: FileVersion? = nil) async -> Result<UploadCopy, EsclopError> {
+    /// `version` is what the file held when the upload was asked for: another one is not
+    /// sent, nor any where there was none (nil).
+    static func make(of file: URL, version: FileVersion?) async -> Result<UploadCopy, EsclopError> {
         let copy = UploadCopy(file: folder.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent(file.lastPathComponent), original: file)
         do {
-            guard FileManager.default.fileExists(atPath: file.path) else { throw EsclopError.fileNotFound(file.path) }
+            guard let version, FileManager.default.fileExists(atPath: file.path) else { throw EsclopError.fileNotFound(file.path) }
             try Paths.ensure(copy.file.deletingLastPathComponent())
             try FileManager.default.copyItem(at: file.resolvingSymlinksInPath(), to: copy.file)
             // Afterwards, so that it holds for the whole of the copy.
-            try version?.checkStillThere(file)
+            try version.checkStillThere(file)
             return .success(copy)
         } catch {
             copy.remove()
