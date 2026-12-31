@@ -69,9 +69,9 @@ final class FitRefusal: @unchecked Sendable {
 /// leaves the file alone, as `EsclopEngine` does (ChangedSourceTests).
 final class Meanwhile: @unchecked Sendable {
     private let lock = NSLock()
-    private var edits: [@Sendable (URL) -> Void] = []
-    func edit(_ change: @escaping @Sendable (URL) -> Void) { lock.withLock { edits.append(change) } }
-    func next() -> (@Sendable (URL) -> Void)? { lock.withLock { edits.isEmpty ? nil : edits.removeFirst() } }
+    private var edits: [@Sendable (URL) async -> Void] = []
+    func edit(_ change: @escaping @Sendable (URL) async -> Void) { lock.withLock { edits.append(change) } }
+    func next() -> (@Sendable (URL) async -> Void)? { lock.withLock { edits.isEmpty ? nil : edits.removeFirst() } }
 }
 
 struct ShrinkingEngine: OptimisationEngine {
@@ -94,7 +94,7 @@ struct ShrinkingEngine: OptimisationEngine {
         progress(OptimisationProgress(requestID: request.id, source: source, fraction: 0.5))
         if delay > .zero { try await Task.sleep(for: delay) }
         if let edit = meanwhile?.next() {
-            edit(source)
+            await edit(source)
             throw EsclopError.changedMeanwhile
         }
         if let failing {
@@ -135,7 +135,7 @@ struct ShrinkingEngine: OptimisationEngine {
         )
         result.placed = FileVersion(source)
         request.pipelineInput?.wrote(result.placed, at: source)
-        afterwards?.next()?(source)
+        await afterwards?.next()?(source)
         return result
     }
 

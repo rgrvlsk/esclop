@@ -1813,7 +1813,7 @@ struct SilentServer {
     @Test(arguments: [1, 2]) func aJobEndingDuringARestoreStaysUndone(restored: Int) async throws {
         let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
         uploader.answer()
-        let model = harness.model, slow = WorkGate(limit: 1), end = DispatchSemaphore(value: 0)
+        let model = harness.model, slow = WorkGate(limit: 1), end = WorkGate(limit: 1)
         try EsclopSettings.uploadAutomatically.set(["dropZone"], in: harness.settings.store)
         if restored == 2 { await model.run(harness.job(harness.temp.file("before.png"), origin: .app)) }
         let file = harness.temp.file("during.png")
@@ -1823,9 +1823,12 @@ struct SilentServer {
             await slow.release()
             return try await service.restoreBackup(of: result, deleteBackup: false)
         }
-        defer { end.signal() }
-        // As long as a busy Mac takes to ask for the undo: a job that ends before it may upload.
-        harness.afterwards.edit { _ in if end.wait(timeout: .now() + 120) == .timedOut { Issue.record("the job ended before the undo") } }
+        await end.acquire()
+        // Waits without holding a thread: the undo needs one, and a small Mac has few.
+        harness.afterwards.edit { _ in
+            await end.acquire()
+            await end.release()
+        }
         let run = Task { await model.run(harness.job(file, origin: .dropZone)) }
         try #require(await eventually { AppModel.size(of: file) == 40_000 })
         let originals = OriginalsModel(app: model)
@@ -1833,7 +1836,7 @@ struct SilentServer {
         try #require(originals.items.count == restored)
         let undo = Task { await originals.restore(originals.items) }
         try #require(await queued(1, at: slow))
-        end.signal()
+        await end.release()
         _ = await run.value
         try #require(!model.recent.isEmpty)
         // Enough others to push it out of Recent before its original is back.
