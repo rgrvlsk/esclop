@@ -11,6 +11,7 @@
 // callbacks or unwinding until both crates can use the same implementation.
 use crate::error::{EngineError, Result};
 use mozjpeg_sys::*;
+use rayon::prelude::*;
 use std::os::raw::{c_int, c_long, c_uint, c_ulong};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -82,6 +83,18 @@ pub trait JpegCodec: Send + Sync {
     fn name(&self) -> &'static str;
     /// Encodes 8-bit RGB or gray pixels.
     fn encode(&self, pixels: &[u8], width: u32, height: u32, layout: Layout, opts: &EncodeOptions) -> Result<Vec<u8>>;
+    /// Like `encode` with `fast_scans`, on every core: the image is quantised in strips and written
+    /// as one ordinary scan sequence. The bytes depend on the image alone, not on the machine.
+    /// `check` runs before each strip, and its error stops the encode.
+    fn encode_strips(
+        &self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        layout: Layout,
+        opts: &EncodeOptions,
+        check: &(dyn Fn() -> Result<()> + Sync),
+    ) -> Result<Vec<u8>>;
     /// Recompresses without touching the DCT coefficients.
     fn transcode(&self, jpeg: &[u8], opts: &TranscodeOptions) -> Result<Vec<u8>>;
     /// Estimates the quality a file was saved at, on this codec's 0..=100 scale.
@@ -148,15 +161,19 @@ impl Mozjpeg {
         layout: Layout,
         opts: &EncodeOptions,
     ) -> Result<Vec<u8>> {
-        let comps = layout.components();
-        if width == 0 || height == 0 || pixels.len() < (width as usize) * (height as usize) * comps {
-            return Err(EngineError::internal("jpeg encode: pixel buffer does not match the size"));
-        }
-        if width > 65500 || height > 65500 {
-            return Err(EngineError::unsupported("JPEG is limited to 65500 pixels per side"));
-        }
+        check_buffer(pixels, width, height, layout)?;
         guarded(|| unsafe { encode_unchecked(pixels, width, height, layout, opts) })
     }
+}
+
+fn check_buffer(pixels: &[u8], width: u32, height: u32, layout: Layout) -> Result<()> {
+    if width == 0 || height == 0 || pixels.len() < (width as usize) * (height as usize) * layout.components() {
+        return Err(EngineError::internal("jpeg encode: pixel buffer does not match the size"));
+    }
+    if width > 65500 || height > 65500 {
+        return Err(EngineError::unsupported("JPEG is limited to 65500 pixels per side"));
+    }
+    Ok(())
 }
 
 impl JpegCodec for Mozjpeg {
@@ -168,6 +185,24 @@ impl JpegCodec for Mozjpeg {
     fn encode(&self, pixels: &[u8], width: u32, height: u32, layout: Layout, opts: &EncodeOptions) -> Result<Vec<u8>> {
         let native = EncodeOptions { quality: Self::native_quality(opts.quality), ..opts.clone() };
         self.encode_native(pixels, width, height, layout, &native)
+    }
+
+    fn encode_strips(
+        &self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        layout: Layout,
+        opts: &EncodeOptions,
+        check: &(dyn Fn() -> Result<()> + Sync),
+    ) -> Result<Vec<u8>> {
+        check_buffer(pixels, width, height, layout)?;
+        let native = EncodeOptions { quality: Self::native_quality(opts.quality), fast_scans: true, ..opts.clone() };
+        if height <= strip_rows(width) {
+            check()?;
+            return self.encode_native(pixels, width, height, layout, &native);
+        }
+        guarded(|| unsafe { encode_strips_unchecked(pixels, width, height, layout, &native, check) })
     }
 
     fn transcode(&self, jpeg: &[u8], opts: &TranscodeOptions) -> Result<Vec<u8>> {
@@ -323,19 +358,13 @@ impl Drop for Decompressor {
     }
 }
 
-unsafe fn encode_unchecked(
-    pixels: &[u8],
-    width: u32,
-    height: u32,
-    layout: Layout,
-    opts: &EncodeOptions,
-) -> Result<Vec<u8>> {
+/// A compressor set up for `layout` and `opts`, not started.
+unsafe fn configured(width: u32, height: u32, layout: Layout, opts: &EncodeOptions) -> Compressor {
     unsafe {
         let mut c = Compressor::new();
-        let comps = layout.components();
         c.cinfo.image_width = width;
         c.cinfo.image_height = height;
-        c.cinfo.input_components = comps as c_int;
+        c.cinfo.input_components = layout.components() as c_int;
         c.cinfo.in_color_space = match layout {
             Layout::Rgb => J_COLOR_SPACE::JCS_RGB,
             Layout::Gray => J_COLOR_SPACE::JCS_GRAYSCALE,
@@ -357,9 +386,22 @@ unsafe fn encode_unchecked(
             }
         }
         c.set_scans(opts.progressive, !opts.fast_scans);
+        c
+    }
+}
+
+unsafe fn encode_unchecked(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    layout: Layout,
+    opts: &EncodeOptions,
+) -> Result<Vec<u8>> {
+    unsafe {
+        let mut c = configured(width, height, layout, opts);
         jpeg_start_compress(&mut c.cinfo, 1);
         c.write_markers(opts.markers);
-        let stride = width as usize * comps;
+        let stride = width as usize * layout.components();
         while c.cinfo.next_scanline < c.cinfo.image_height {
             let row = pixels[c.cinfo.next_scanline as usize * stride..].as_ptr();
             let rows = [row];
@@ -367,6 +409,122 @@ unsafe fn encode_unchecked(
         }
         jpeg_finish_compress(&mut c.cinfo);
         Ok(c.bytes())
+    }
+}
+
+/// Rows per strip of `encode_strips`: about a quarter of a megapixel, in whole MCU rows (at most
+/// 16 pixels high). It depends on the width alone, so every machine writes the same bytes.
+fn strip_rows(width: u32) -> u32 {
+    (STRIP_PIXELS / width.max(1)).div_ceil(16).max(1) * 16
+}
+
+const STRIP_PIXELS: u32 = 1 << 18;
+
+/// A component's coefficient rows inside libjpeg's whole-image array.
+struct Plane {
+    rows: JBLOCKARRAY,
+    height: usize,
+    /// Blocks per row, padded to whole MCUs.
+    width: usize,
+    /// Block rows per MCU row.
+    v: usize,
+}
+
+// SAFETY: strips write disjoint rows, and the compressor that owns them is not used meanwhile.
+unsafe impl Sync for Plane {}
+
+unsafe fn encode_strips_unchecked(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    layout: Layout,
+    opts: &EncodeOptions,
+    check: &(dyn Fn() -> Result<()> + Sync),
+) -> Result<Vec<u8>> {
+    unsafe {
+        let mut c = configured(width, height, layout, opts);
+        // the strips already chose the coefficients
+        jpeg_c_set_bool_param(&mut c.cinfo, J_BOOLEAN_PARAM::JBOOLEAN_TRELLIS_QUANT, 0);
+        let comps = std::slice::from_raw_parts(c.cinfo.comp_info, c.cinfo.num_components as usize);
+        let factors: Vec<(u32, u32)> = comps.iter().map(|i| (i.h_samp_factor as u32, i.v_samp_factor as u32)).collect();
+        let max_h = factors.iter().map(|f| f.0).max().unwrap_or(1);
+        let max_v = factors.iter().map(|f| f.1).max().unwrap_or(1);
+        let sizes: Vec<(u32, u32)> = factors
+            .iter()
+            .map(|&(h, v)| {
+                (
+                    (width * h).div_ceil(max_h * 8).next_multiple_of(h),
+                    (height * v).div_ceil(max_v * 8).next_multiple_of(v),
+                )
+            })
+            .collect();
+        let mem = c.cinfo.common.mem;
+        let request = (*mem).request_virt_barray.expect("set by libjpeg");
+        let access = (*mem).access_virt_barray.expect("set by libjpeg");
+        const IMAGE_POOL: c_int = 1;
+        // maxaccess is the whole height, so all rows can be held at once and filled in parallel
+        let mut arrays: Vec<*mut jvirt_barray_control> =
+            sizes.iter().map(|&(w, h)| request(&mut c.cinfo.common, IMAGE_POOL, 1, w, h, h)).collect();
+        jpeg_write_coefficients(&mut c.cinfo, arrays.as_mut_ptr());
+        c.write_markers(opts.markers);
+        let planes: Vec<Plane> = arrays
+            .iter()
+            .zip(&sizes)
+            .zip(&factors)
+            .map(|((&a, &(w, h)), &(_, v))| Plane {
+                rows: access(&mut c.cinfo.common, a, 0, h, 1),
+                height: h as usize,
+                width: w as usize,
+                v: v as usize,
+            })
+            .collect();
+
+        let stride = width as usize * layout.components();
+        let rows = strip_rows(width) as usize;
+        let baseline = EncodeOptions { progressive: false, markers: &[], ..opts.clone() };
+        pixels[..stride * height as usize].par_chunks(stride * rows).enumerate().try_for_each(|(i, strip)| {
+            check()?;
+            guarded(|| {
+                let jpeg = encode_unchecked(strip, width, (strip.len() / stride) as u32, layout, &baseline)?;
+                read_strip(&jpeg, &planes, i * rows / (max_v as usize * 8))
+            })
+        })?;
+        jpeg_finish_compress(&mut c.cinfo);
+        Ok(c.bytes())
+    }
+}
+
+/// Copies the coefficients of `jpeg`, a strip that starts at MCU row `first`, into `planes`.
+unsafe fn read_strip(jpeg: &[u8], planes: &[Plane], first: usize) -> Result<()> {
+    unsafe {
+        let mut err = error_mgr();
+        let mut dinfo: Box<jpeg_decompress_struct> = Box::new(std::mem::zeroed());
+        dinfo.common.err = &mut *err;
+        jpeg_create_decompress(&mut *dinfo);
+        let mut d = Decompressor { dinfo, _err: err };
+        jpeg_mem_src(&mut d.dinfo, jpeg.as_ptr(), jpeg.len() as c_ulong);
+        jpeg_read_header(&mut d.dinfo, 1);
+        let arrays = jpeg_read_coefficients(&mut d.dinfo);
+        if arrays.is_null() || d.dinfo.num_components as usize != planes.len() {
+            return Err(EngineError::internal("JPEG strip: could not read coefficients"));
+        }
+        let access = (*d.dinfo.common.mem).access_virt_barray.expect("set by libjpeg");
+        for (i, p) in planes.iter().enumerate() {
+            let info = &*d.dinfo.comp_info.add(i);
+            let width = info.width_in_blocks.next_multiple_of(info.h_samp_factor as u32) as usize;
+            let height = info.height_in_blocks.next_multiple_of(info.v_samp_factor as u32) as usize;
+            if width != p.width || first * p.v + height > p.height {
+                return Err(EngineError::internal("JPEG strip: does not line up with the image"));
+            }
+            for y in (0..height).step_by(p.v) {
+                let from = access(&mut d.dinfo.common, *arrays.add(i), y as u32, p.v as u32, 0);
+                for k in 0..p.v {
+                    ptr::copy_nonoverlapping(*from.add(k), *p.rows.add(first * p.v + y + k), width);
+                }
+            }
+        }
+        jpeg_finish_decompress(&mut d.dinfo);
+        Ok(())
     }
 }
 
@@ -580,5 +738,113 @@ mod tests {
         assert!(parts.check_complete(&baseline[..baseline.len() - 2]).is_ok());
         let cut = &baseline[..baseline.len() / 2];
         assert!(crate::meta::JpegParts::parse(cut).unwrap().check_complete(cut).is_err());
+    }
+
+    /// Busy pixels with sharp colour edges that cross every strip boundary.
+    fn busy(w: u32, h: u32, comps: usize) -> Vec<u8> {
+        let wave = |x: u32, y: u32, c: usize| (x * (3 + c as u32) + y * 5 + (x / 40 + y / 24) % 2 * 90) as u8 / 2 + 40;
+        (0..h).flat_map(|y| (0..w).flat_map(move |x| (0..comps).map(move |c| wave(x, y, c)))).collect()
+    }
+
+    fn strips(px: &[u8], w: u32, h: u32, layout: Layout, opts: &EncodeOptions) -> Vec<u8> {
+        codec().encode_strips(px, w, h, layout, opts, &|| Ok(())).unwrap()
+    }
+
+    fn mean_error(a: &[u8], b: &[u8]) -> f64 {
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / a.len() as f64
+    }
+
+    /// Heights around a strip and an MCU boundary, odd widths, every layout and both chroma
+    /// modes: the joined file is as close to the pixels as one encoded in one go, row by row.
+    #[test]
+    fn strips_join_into_one_ordinary_jpeg() {
+        let w = 2047;
+        let strip = strip_rows(w);
+        assert_eq!(strip % 16, 0);
+        for h in [strip + 1, strip + 8, 2 * strip - 1, 2 * strip, 2 * strip + 17] {
+            for (layout, chroma_full) in
+                [(Layout::Rgb, false), (Layout::Rgb, true), (Layout::Gray, false), (Layout::Cmyk, false)]
+            {
+                let n = layout.components();
+                let px = busy(w, h, n);
+                let markers = [(0xE1u8, b"Exif\0\0payload".to_vec())];
+                let opts =
+                    EncodeOptions { quality: 80, progressive: true, fast_scans: true, chroma_full, markers: &markers };
+                let joined = strips(&px, w, h, layout, &opts);
+                let whole = codec().encode(&px, w, h, layout, &opts).unwrap();
+                assert!(decodes_every_row(&joined), "{w}x{h} {layout:?}");
+                assert!(crate::meta::JpegParts::parse(&joined).unwrap().progressive());
+                assert!(joined.windows(12).any(|b| b == b"Exif\0\0payloa"), "markers are written");
+                assert!(joined.len().abs_diff(whole.len()) * 50 < whole.len(), "{} vs {}", joined.len(), whole.len());
+                let (a, b) = (decode_samples(&joined, 1 << 30).unwrap(), decode_samples(&whole, 1 << 30).unwrap());
+                assert_eq!((a.width, a.height, a.layout), (w, h, layout));
+                let row = w as usize * n;
+                for y in 0..h as usize {
+                    let r = y * row..(y + 1) * row;
+                    let (new, old) =
+                        (mean_error(&a.pixels[r.clone()], &px[r.clone()]), mean_error(&b.pixels[r.clone()], &px[r]));
+                    assert!(new < old + 1.0, "row {y} of {w}x{h} {layout:?}: error {new:.2}, in one go {old:.2}");
+                }
+                // a decoder that is not libjpeg reads the same picture
+                if layout != Layout::Cmyk {
+                    let other = image::load_from_memory(&joined).unwrap();
+                    assert!(mean_error(other.as_bytes(), &a.pixels) < 1.0, "{w}x{h} {layout:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strips_write_the_same_bytes_on_any_number_of_cores_and_stop_when_asked() {
+        let (w, h) = (1000, 1100);
+        let px = busy(w, h, 3);
+        let opts = EncodeOptions { quality: 70, progressive: true, fast_scans: true, chroma_full: false, markers: &[] };
+        let on = |threads| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| strips(&px, w, h, Layout::Rgb, &opts))
+        };
+        assert_eq!(on(1), on(7));
+
+        let left = std::sync::atomic::AtomicI32::new(2);
+        let check = || match left.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) {
+            n if n > 0 => Ok(()),
+            _ => Err(EngineError::cancelled()),
+        };
+        let stopped = codec().encode_strips(&px, w, h, Layout::Rgb, &opts, &check);
+        assert_eq!(stopped.unwrap_err().code, crate::error::ErrorCode::Cancelled);
+    }
+
+    #[test]
+    fn an_image_of_one_strip_is_encoded_as_before() {
+        let px = busy(300, 200, 3);
+        let opts = EncodeOptions { quality: 70, progressive: true, fast_scans: true, chroma_full: false, markers: &[] };
+        assert_eq!(
+            strips(&px, 300, 200, Layout::Rgb, &opts),
+            codec().encode(&px, 300, 200, Layout::Rgb, &opts).unwrap()
+        );
+    }
+
+    /// `fit` runs the scan search on a finished file instead of encoding the pixels again.
+    #[test]
+    fn the_scan_search_on_a_finished_file_equals_a_new_encode() {
+        for (w, h, layout) in [(301, 203, Layout::Rgb), (640, 480, Layout::Rgb), (333, 250, Layout::Gray)] {
+            let px = busy(w, h, layout.components());
+            for quality in [10, 50, 90] {
+                let markers = [(0xE1u8, b"Exif\0\0payload".to_vec())];
+                let mut opts = EncodeOptions {
+                    quality,
+                    progressive: true,
+                    fast_scans: true,
+                    chroma_full: false,
+                    markers: &markers,
+                };
+                let fast = codec().encode(&px, w, h, layout, &opts).unwrap();
+                opts.fast_scans = false;
+                let searched = codec().encode(&px, w, h, layout, &opts).unwrap();
+                let t = TranscodeOptions { progressive: true, markers: &markers };
+                assert!(codec().transcode(&fast, &t).unwrap() == searched, "{w}x{h} {layout:?} q{quality}");
+            }
+        }
     }
 }

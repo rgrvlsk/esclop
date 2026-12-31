@@ -14,6 +14,7 @@ into the body of its GitHub release.
 - A new PNG screenshot in a watched folder is optimised almost at once, instead of after about two seconds.
 - Cropping or downscaling an animated WebP takes a fraction of the time.
 - Cropping or downscaling a photo is several times faster, most of all for portrait photos from a phone.
+- Fitting a photo under a size limit as JPEG or WebP is several times faster. The limit is still checked on the finished file. JPEGs over 4 megapixels can come out slightly larger than before (flat artwork up to about a tenth), always under the limit.
 
 ### Fixed
 
