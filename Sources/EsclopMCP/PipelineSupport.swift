@@ -19,7 +19,13 @@ extension Pipeline {
 
     /// Steps that send the file away, to an upload target or with an upload app.
     public var sendsFiles: Bool {
-        usesUploads || allSteps.contains { if case .uploadWith = $0 { return true } else { return false } }
+        allSteps.contains { step in
+            switch step {
+            case .upload, .uploadWith: return true
+            case let .openWith(app): return isUploadApp(named: app)
+            default: return false
+            }
+        }
     }
 
     /// Steps that run the person's own code or Shortcuts.

@@ -7,6 +7,7 @@
 import AppKit
 import EsclopCore
 import EsclopIPC
+import EsclopMCP
 import EsclopOptimisers
 import EsclopPipelines
 import Foundation
@@ -181,6 +182,8 @@ extension AppModel {
                 job.request.sources = [copy]
             }
             Self.use(triggered, in: &job)
+            // What goes away is the file as it is now, not one put in its place before the job starts.
+            if triggered.sendsFiles, let source = job.request.sources.first { job.request.askedVersions = [source.path: .asked(source)] }
             return (url, triggered, job)
         }
         // A pipeline that hides its result keeps its files out of the batch window too.
@@ -479,10 +482,12 @@ extension AppModel {
         guard keepOriginals else {
             return optimise(files, origin: .dropZone, aggressive: aggressive, copy: nil, adjust: { choice?.apply(to: &$0.request) }, pipeline: pipeline)
         }
+        // As they are at the drop, for those a pipeline sends away.
+        let asked = files.map { pipeline($0)?.sendsFiles == true ? FileVersion.asked($0) : nil }
         Task {
             let protected = await Task.detached { ProtectedOriginals(files) }.value
             var sources: [URL] = []
-            for file in files {
+            for (file, asked) in zip(files, asked) {
                 guard pipeline(file) != nil else {
                     sources.append(file)
                     continue
@@ -491,7 +496,7 @@ extension AppModel {
                     // A watched folder must not take the copy for a new file to optimise.
                     let copy = try OutputPlanner.destination(for: file, location: .sameFolder, suffix: "optimised")
                     noteWritten([copy])
-                    let version = try await Self.copy(file, to: copy)
+                    let version = try await Self.copy(file, to: copy, asked: asked)
                     noteWritten([copy])
                     dropCopies[copy.standardizedFileURL.path] = (file, version)
                     sources.append(copy)
@@ -526,8 +531,8 @@ extension AppModel {
     /// Copies off the main thread. The copy beside the original is "photo-optimised.jpg",
     /// the default same-folder name, whatever `sameFolderNameTemplate` says.
     /// Returns the version put there.
-    nonisolated static func copy(_ file: URL, to copy: URL) async throws -> FileVersion? {
-        try MadeFile.copy(of: file, to: copy).version
+    nonisolated static func copy(_ file: URL, to copy: URL, asked: FileVersion? = nil) async throws -> FileVersion? {
+        try MadeFile.copy(of: file, to: copy, asked: asked).version
     }
 
     /// The saved pipelines with this trigger, by name: read once per copy or drop.

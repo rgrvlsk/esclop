@@ -175,8 +175,7 @@ public struct BackupStore: Sendable {
         var report = RestoreReport()
         // A name of its own in the same folder (same volume): never another restore's, never a
         // file that happens to be there.
-        let staging = original.deletingLastPathComponent()
-            .appendingPathComponent(".\(original.lastPathComponent).esclop-restore-\(UUID().uuidString.prefix(8))")
+        let staging = StagedFiles.name(beside: original)
         try fm.copyItem(at: backup, to: staging)
         do {
             // Seen before it is judged: an edit saved right after is not replaced.

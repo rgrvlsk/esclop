@@ -61,8 +61,16 @@ public struct CommandLinePipelineHost: PipelineHost {
     public func perform(_ action: PipelineHostAction, file: URL, options: PipelineRunOptions) async throws -> PipelineHostOutcome {
         switch action {
         case let .open(app):
-            let out = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-a", app, file.path], environment: nil, input: nil)
-            guard out.status == 0 else { throw EsclopError.toolFailed(tool: "open", exitCode: out.status, stderr: out.stderr) }
+            // The file as the run left it. An upload app gets a copy, as from the app: it reads the
+            // file when it likes, and by then the original may be back.
+            let version = options.fileVersion ?? .asked(file)
+            let copy = isUploadApp(named: app) ? try UploadCopy.copy(of: file, version: version, in: UploadCopy.handedOver) : nil
+            if copy == nil { try version.checkStillThere(file) }
+            let out = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-a", app, (copy?.file ?? file).path], environment: nil, input: nil)
+            guard out.status == 0 else {
+                copy?.remove()
+                throw EsclopError.toolFailed(tool: "open", exitCode: out.status, stderr: out.stderr)
+            }
             return .handled(nil)
         case let .copyToClipboard(format, relativeTo):
             guard format != .imageData else { return .unavailable("copying image data needs the L'Esclop app") }

@@ -263,12 +263,13 @@ func runJob(
 ) async throws {
     guard !inputs.items.isEmpty else { throw ValidationError("Give at least one file or folder.") }
     try await guarded(printing) {
-        var downloaded: Set<String> = []
-        var sources = try await inputs.sources(into: downloadInto) { downloaded.insert($0.path) }
+        var downloaded: [String: FileVersion] = [:]
+        var sources = try await inputs.sources(into: downloadInto) { downloaded[$0.path] = .asked($0) }
         // A download `keep` rejects (an address without an extension that served a video to
         // `optimise image`) was asked for by name: it is refused, and every download goes again.
-        if let refusal, let rejected = sources.first(where: { downloaded.contains($0.path) && !keep($0) }) {
-            downloaded.forEach { try? FileManager.default.removeItem(atPath: $0) }
+        if let refusal, let rejected = sources.first(where: { downloaded[$0.path] != nil && !keep($0) }) {
+            // Not a file someone saved under a download's name meanwhile.
+            for (path, version) in downloaded { Occupant.withdraw(version, at: URL(fileURLWithPath: path)) }
             let removed = downloaded.count == 1 ? "it was removed" : "the \(downloaded.count) downloads were removed"
             throw EsclopError.invalidArgument("\(PathInput.abbreviate(rejected)) was downloaded but \(refusal); \(removed).")
         }
@@ -300,6 +301,6 @@ func runJob(
         let report = try await service.perform(job) { progress.update($0) }
         progress.clear()
         finished(report)
-        return Output.report(summary(report), printing: printing, downloaded: downloaded)
+        return Output.report(summary(report), printing: printing, downloaded: Set(downloaded.keys))
     }
 }

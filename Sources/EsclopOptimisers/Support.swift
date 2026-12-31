@@ -256,7 +256,7 @@ enum ResultWriter {
 
         // Stage next to the destination so the final swap stays on one volume.
         let folder = destination.deletingLastPathComponent()
-        let staging = folder.appendingPathComponent(".\(destination.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        let staging = StagedFiles.name(beside: destination)
         let placed: FileVersion?
         do {
             try Paths.ensure(folder)
@@ -281,14 +281,13 @@ enum ResultWriter {
         // In place with a new extension: the converted file replaces the original.
         if location == .inPlace, !replacesSource, fm.fileExists(atPath: sourcePath) {
             do {
-                try read?.checkStillThere(source)
+                if let read { try Occupant.remove(read, at: source) } else { try fm.removeItem(at: source) }
             } catch {
                 // Only the file put there above: someone may have saved their own under that name.
                 Occupant.withdraw(placed, at: destination)
                 if let backup { try? env.backups.delete(backup) }
                 throw error
             }
-            try fm.removeItem(at: source)
         }
 
         request.pipelineInput?.wrote(placed, at: destination)

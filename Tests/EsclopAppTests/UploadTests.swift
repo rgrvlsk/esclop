@@ -9,6 +9,7 @@ import EsclopPipelines
 import Foundation
 import Security
 import SwiftUI
+import os
 import Testing
 
 /// A local S3 server (moto, with signatures checked), started by Scripts/s3-test-server.sh.
@@ -720,6 +721,79 @@ struct SilentServer {
             #expect(await eventually { model.cards.count == 2 && model.cards.last?.isWorking == false })
         }
         #expect(uploader.started.isEmpty)
+    }
+
+    /// A drop on a preset sends the file as it was at the drop, also through the ⌥ copy.
+    @Test(arguments: [false, true]) func aPresetDropUploadsWhatWasDropped(keep: Bool) async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let file = harness.temp.png("initial.png"), theirs = try Data(contentsOf: file) + Data("with its place".utf8)
+        try harness.model.service.context.pipelines.save(PipelineParser.parse("upload(to: \"Fake\")", name: "Send"))
+        harness.model.runPresetZone("Send", on: [file], keepOriginals: keep)
+        try theirs.write(to: file, options: .atomic)
+        #expect(await eventually { !harness.model.cards.isEmpty && harness.model.cards.last?.isWorking == false && harness.model.activeFiles == 0 })
+        #expect(uploader.started.isEmpty)
+    }
+
+    /// A card's file that is gone at the click is not whatever appears there later.
+    @Test func aMissingFileIsNotReplacedByALaterOne() async throws {
+        let gate = WorkGate(limit: 1)
+        let (harness, uploader) = try heldUploads(gate: gate, uploadGate: WorkGate(limit: 1))
+        uploader.answer()
+        let file = harness.temp.png("initial.png"), original = try Data(contentsOf: file)
+        await harness.model.run(harness.job(file))
+        let card = try #require(harness.model.cards.first)
+        try harness.model.service.context.pipelines.save(PipelineParser.parse("upload(to: \"Fake\")", name: "Send"))
+        try FileManager.default.removeItem(at: file)
+        await gate.acquire()
+        harness.model.runPipeline("Send", on: card)
+        try #require(await queued(1, at: gate))
+        try original.write(to: file)
+        await gate.release()
+        #expect(await eventually { harness.model.activeFiles == 0 })
+        #expect(uploader.started.isEmpty)
+    }
+
+    /// Restoring several at once stops their uploads too.
+    @Test func restoringSeveralStopsTheirUploads() async throws {
+        let (harness, uploader) = try heldUploads(gate: WorkGate(limit: 1), uploadGate: WorkGate(limit: 1))
+        await harness.model.run(harness.job(harness.temp.file("undo.png")))
+        await harness.model.run(harness.job(harness.temp.file("other.png")))
+        let card = try #require(harness.model.cards.first)
+        harness.model.upload(card)
+        try #require(await eventually { uploader.active == 1 })
+        let task = card.uploadTask
+        #expect(await harness.model.restore(harness.model.cards.compactMap(\.result)) == 2)
+        uploader.answer()
+        await task?.value
+        #expect(card.link == nil && card.upload == nil)
+    }
+
+    /// `openWith` an upload app is a step that sends files: held to its version, and from the
+    /// command line it gets a copy too.
+    @Test func openWithAnUploadAppSendsFiles() async throws {
+        let harness = Harness(), file = harness.temp.png("shared.png"), bytes = try Data(contentsOf: file)
+        #expect(try PipelineParser.parse("openWith(app: \"Dropshare\")", name: "a").sendsFiles)
+        #expect(try PipelineParser.parse("openWith(app: \"Dropshare 5.app\")", name: "a").sendsFiles)
+        #expect(try !PipelineParser.parse("openWith(app: \"Preview\")", name: "a").sendsFiles)
+        let commands = OpenedFiles()
+        let host = CommandLinePipelineHost(commands: commands)
+        for app in ["Dropshare", "Preview"] {
+            _ = await PipelineRunner(engine: harness.model.service.context.engine, host: host).run(steps: [.openWith(app: app)], on: [file])
+        }
+        let opened = commands.paths.withLock { $0 }
+        try #require(opened.count == 2)
+        #expect(opened[0] != file.path && opened[1] == file.path)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: opened[0])) == bytes)
+        try FileManager.default.removeItem(at: URL(fileURLWithPath: opened[0]).deletingLastPathComponent())
+    }
+
+    private final class OpenedFiles: CommandRunner {
+        let paths = OSAllocatedUnfairLock<[String]>(initialState: [])
+        func run(_: URL, _ arguments: [String], environment _: [String: String]?, input _: Data?) async throws -> CommandOutput {
+            paths.withLock { $0.append(arguments.last ?? "") }
+            return CommandOutput(status: 0, stdout: "", stderr: "")
+        }
     }
 
     /// The Share tab's upload app gets a copy too; any other app the file itself.

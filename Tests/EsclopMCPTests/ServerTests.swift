@@ -372,6 +372,42 @@ final class HoldingApp: AppRequestHandler, @unchecked Sendable {
         _ = try? await call.value
     }
 
+    /// A file replaced while the copies for an agent's workflow are made is not sent, nor one that
+    /// was not there: the rest of the batch is.
+    @Test func aCopyIsMadeOnlyOfWhatWasAskedFor() async throws {
+        let temp = TempDir()
+        let ports = IPCPorts(prefix: "dev.esclop.test.copies.\(UUID().uuidString.prefix(6))")
+        let app = HoldingApp()
+        let appServer = AppServer(handler: app, ports: ports)
+        try appServer.start()
+        defer { appServer.stop() }
+        let service = makeService(temp, origin: .mcp, allow: [.allowUploads], app: AppClient(ports: ports))
+        let bytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + [UInt8](repeating: 0, count: 100))
+        let files = (0..<80).map { temp.url.appendingPathComponent("p\($0).png") }
+        for file in files.dropLast() { try bytes.write(to: file) }
+        let first = temp.url.appendingPathComponent("p0-esclop.png"), late = files[78], theirs = bytes + Data("original".utf8)
+        let restoring = Task.detached {
+            let deadline = Date().addingTimeInterval(60)
+            while !FileManager.default.fileExists(atPath: first.path), Date() < deadline { usleep(50) }
+            try theirs.write(to: late, options: .atomic)
+        }
+        let call = Task {
+            try await service.perform(OptimisationJob(request: OptimisationRequest(sources: files, origin: .mcp, location: .sameFolder), operation: .pipeline("upload(to: \"Fake\")")))
+        }
+        try await restoring.value
+        let deadline = Date().addingTimeInterval(60)
+        while app.jobs.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        let request = try #require(app.jobs.first).request
+        #expect(!request.sources.contains(files[79]))
+        for source in request.sources {
+            #expect(try Data(contentsOf: source) == bytes)
+            #expect(request.askedVersions?[source.path] == FileVersion(source))
+        }
+        #expect(request.sources.count >= 78)
+        service.stop([try #require(app.jobs.first).id])
+        _ = try? await call.value
+    }
+
     /// A client that cancels a tool call (notifications/cancelled) stops the job the app runs for it.
     @Test func aCancelledCallStopsTheAppsJob() async throws {
         let temp = TempDir()

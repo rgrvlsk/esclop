@@ -91,6 +91,8 @@ public enum PageImageQuality: String, Codable, CaseIterable, Hashable, Sendable 
 public let shelfApps = ["yoink", "dockside", "dropover", "atoll"]
 /// Apps an `uploadWith` step can hand files to.
 public let uploadApps = ["dropshare"]
+/// Whether an `openWith` step's app is one of those: it sends what it opens, whatever step named it.
+package func isUploadApp(named name: String) -> Bool { uploadApps.contains { name.lowercased().contains($0) } }
 
 // MARK: - Filter conditions
 

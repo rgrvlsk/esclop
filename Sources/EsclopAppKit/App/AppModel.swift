@@ -337,7 +337,7 @@ public final class AppModel {
                 var again = job
                 again.request.id = UUID()
                 again.request.sources = [source]
-                again.request.askedVersions = nil
+                again.request.askedVersions = self.sendsFiles(again) ? [source.path: .asked(source)] : nil
                 Task { await self.run(again, displayName: displayName, context: context, copy: copy, onResult: onResult) }
             }
             tasks.append((source, task))
@@ -372,7 +372,7 @@ public final class AppModel {
     /// The version of `source` the job is for, taken before its task waits for its turn: the one
     /// whoever asked saw, or for a job that sends files the one there now. nil: any.
     private func versionAsked(of source: URL, job: OptimisationJob, sends: Bool) -> FileVersion? {
-        job.request.askedVersions?[source.path] ?? (sends ? FileVersion(source) : nil)
+        job.request.askedVersions?[source.path] ?? (sends ? .asked(source) : nil)
     }
 
     // MARK: Batches
@@ -498,6 +498,11 @@ public final class AppModel {
             row.editInTrash = editInTrash
             row.state = .restored(done)
             forgetUpload(of: row)
+        }
+        // An upload of the result, or its link, is not of the original that is back.
+        for card in cards {
+            guard let done = card.result, !keys.isDisjoint(with: Self.restoreKeys(of: done)) else { continue }
+            forgetUpload(of: card)
         }
     }
 
@@ -1251,8 +1256,6 @@ public final class AppModel {
             let card = shown ?? ResultCard(jobID: result.requestID ?? result.id, source: result.source, origin: result.origin ?? .app, bytesBefore: result.bytesBefore, phase: .restored(result))
             if shown == nil { add(card) }
             card.phase = .restored(result)
-            // An upload of the result, or its link, is not of the original this card now shows.
-            forgetUpload(of: card)
             card.loupe = nil
             card.editInTrash = editInTrash
             // The original is back as it was: no crop or scale left to make again, and a copy

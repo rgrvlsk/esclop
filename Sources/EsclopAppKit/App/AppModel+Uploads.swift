@@ -184,42 +184,11 @@ extension AppModel {
     public static let automaticUploadSources: [RequestOrigin] = [.clipboard, .dropZone, .watchedFolder, .finder]
 }
 
-/// The file an upload sends, as it was when the upload was asked for. An upload can wait a long
-/// time for its turn, and by then the file's path may hold another one: the original put back by
-/// Restore, with the place and camera the result left out.
-struct UploadCopy: Sendable {
-    static var folder: URL { Paths.temporary.appendingPathComponent("uploads", isDirectory: true) }
-    /// Copies given to another app, which may still read them after L'Esclop quits.
-    static var handedOver: URL { Paths.temporary.appendingPathComponent("handed-over", isDirectory: true) }
-
-    /// In a folder of its own, under the file's name.
-    let file: URL
-    /// Where the file was: the link's name comes from it.
-    let original: URL
-
-    /// ponytail: a clone on the startup disk; from another volume it takes the file's time and
-    /// space. Clone inside that volume if large videos on external disks make uploads wait.
-    /// `version` is what the file held when the upload was asked for: another one is not
-    /// sent, nor any where there was none (nil).
+extension UploadCopy {
+    /// Off the main actor, with the error as uploads show it.
     static func make(of file: URL, version: FileVersion?, in folder: URL = folder) async -> Result<UploadCopy, EsclopError> {
-        let copy = UploadCopy(file: folder.appendingPathComponent(UUID().uuidString, isDirectory: true).appendingPathComponent(file.lastPathComponent), original: file)
-        do {
-            guard let version, FileManager.default.fileExists(atPath: file.path) else { throw EsclopError.fileNotFound(file.path) }
-            try Paths.ensure(copy.file.deletingLastPathComponent())
-            try FileManager.default.copyItem(at: file.resolvingSymlinksInPath(), to: copy.file)
-            // Afterwards, so that it holds for the whole of the copy.
-            try version.checkStillThere(file)
-            return .success(copy)
-        } catch {
-            copy.remove()
-            return .failure(.wrap(error))
-        }
+        do { return .success(try copy(of: file, version: version, in: folder)) } catch { return .failure(.wrap(error)) }
     }
-
-    func remove() { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-
-    /// Copies an app that quit during an upload left behind.
-    static func removeLeftovers() { try? FileManager.default.removeItem(at: folder) }
 }
 
 /// Where an upload shows its progress and outcome: a floating result or a batch window row.

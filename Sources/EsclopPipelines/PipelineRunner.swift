@@ -645,7 +645,7 @@ struct FileRun {
         guard !exists || options.allowDelete else {
             throw EsclopError.notPermitted("\(dest.path) already exists and replacing files is not allowed here")
         }
-        let staging = dest.deletingLastPathComponent().appendingPathComponent(".\(dest.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        let staging = StagedFiles.name(beside: dest)
         // A copy, move or rename can bring an intermediate back onto the input's name.
         // The next engine step would back up that intermediate, too late for Undo.
         let isOriginal = isOriginalInput(dest)
@@ -670,8 +670,7 @@ struct FileRun {
             throw error
         }
         if move {
-            try read?.checkStillThere(current)
-            try fm.removeItem(at: current)
+            if let read { try Occupant.remove(read, at: current) } else { try fm.removeItem(at: current) }
         }
         return placed
     }

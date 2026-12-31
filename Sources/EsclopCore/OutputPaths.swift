@@ -60,6 +60,12 @@ package struct FileVersion: Hashable, Codable, Sendable {
         nanoseconds = info.st_mtimespec.tv_nsec
     }
 
+    private init() { (inode, size, seconds, nanoseconds) = (0, -1, 0, 0) }
+
+    /// The file someone asks for now. One that is not there gets a version no file has: whatever
+    /// appears at its path later is not what they asked for.
+    package static func asked(_ url: URL) -> FileVersion { FileVersion(url) ?? FileVersion() }
+
     /// Asked right before a result replaces `url`: throws `changedMeanwhile` when the file is no
     /// longer the version the result was made from.
     package func checkStillThere(_ url: URL) throws {
@@ -104,16 +110,63 @@ package struct Occupant: Sendable {
         let placed = FileVersion(staged)
         if let version, fm.fileExists(atPath: url.path) {
             try version.checkStillThere(url)
-            _ = try fm.replaceItemAt(url, withItemAt: staged)
+            // Someone can save between that look and the swap: the file it displaced is looked at
+            // too before it goes.
+            // ponytail: on APFS the swap is one step. Elsewhere the system makes it in two, and a save
+            // between them goes (2 of 22,574 forced on HFS+): move the file aside first if that shows.
+            let aside = StagedFiles.name(beside: url)
+            _ = try fm.replaceItemAt(url, withItemAt: staged, backupItemName: aside.lastPathComponent, options: .withoutDeletingBackupItem)
+            if let displaced = FileVersion(aside), displaced != version {
+                Self.putBack(aside, at: url, over: placed)
+                throw EsclopError.changedMeanwhile
+            }
+            try? fm.removeItem(at: aside)
         } else {
             try fm.moveToFree(staged, to: url)
         }
         return placed
     }
 
+    /// The file at `aside` was at `url` until a swap put `placed` there: it goes back, unless a
+    /// newer one was saved over `placed` meanwhile. That one stays, as if saved over both.
+    private static func putBack(_ aside: URL, at url: URL, over placed: FileVersion?) {
+        var last = placed, next = FileVersion(aside)
+        while renamex_np(aside.path, url.path, UInt32(RENAME_SWAP)) == 0 {
+            let out = FileVersion(aside)
+            // What came out is what was put there last: nobody saved in between.
+            if out == last { return (try? FileManager.default.removeItem(at: aside)) ?? () }
+            (last, next) = (next, out)
+        }
+        // Not every file system swaps.
+        withdraw(placed, at: url)
+        giveBack(aside, to: url)
+    }
+
+    /// Under its own name, or beside it when another file has that by now.
+    private static func giveBack(_ aside: URL, to url: URL) {
+        let fm = FileManager.default
+        do { try fm.moveToFree(aside, to: url) } catch { try? fm.moveToFree(aside, to: OutputLocation.unique(url)) }
+    }
+
+    /// Deletes the file at `url` when it is `version`, and throws when another one is there, also
+    /// one saved at the last moment: the file leaves its name first, and is looked at again.
+    package static func remove(_ version: FileVersion, at url: URL) throws {
+        let fm = FileManager.default
+        try version.checkStillThere(url)
+        let aside = StagedFiles.name(beside: url)
+        try fm.moveToFree(url, to: aside)
+        do {
+            try version.checkStillThere(aside)
+            try fm.removeItem(at: aside)
+        } catch {
+            giveBack(aside, to: url)
+            throw error
+        }
+    }
+
     /// Takes back a file L'Esclop put at `url`, unless another one is there by now.
     package static func withdraw(_ placed: FileVersion?, at url: URL) {
-        if let placed, placed == FileVersion(url) { try? FileManager.default.removeItem(at: url) }
+        if let placed { try? remove(placed, at: url) }
     }
 }
 
@@ -313,12 +366,14 @@ public struct MadeFile: Sendable {
     }
 
     /// Copies `file` to `copy`, whole or not at all, and never over a file that is there or that
-    /// appears meanwhile.
-    package static func copy(of file: URL, to copy: URL) throws -> MadeFile {
+    /// appears meanwhile. `asked`: the only version of `file` to copy.
+    package static func copy(of file: URL, to copy: URL, asked: FileVersion? = nil) throws -> MadeFile {
         let fm = FileManager.default
-        let staging = copy.deletingLastPathComponent().appendingPathComponent(".\(copy.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        let staging = StagedFiles.name(beside: copy)
         do {
             try fm.copyItem(at: file, to: staging)
+            // Afterwards, so that it holds for the whole of the copy.
+            try asked?.checkStillThere(file)
             let version = FileVersion(staging)
             try fm.moveToFree(staging, to: copy)
             return MadeFile(url: copy, version: version)
@@ -334,6 +389,12 @@ public struct MadeFile: Sendable {
 
 /// Files that only count as a set, such as a PDF's pages: all of them land, or none.
 public enum StagedFiles {
+    /// A hidden name in the folder of `url`, free of its own: short, so that a file with the
+    /// longest name there can be has one too. What a crash leaves there goes with `removeLeftovers`.
+    package static func name(beside url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent(".esclop-\(UUID().uuidString.prefix(8))")
+    }
+
     /// Calls `write` once per name with a path in a hidden folder inside `folder`, then moves
     /// each file to its name there, or to the next free one (`name 2.png`), so nothing that
     /// exists is replaced. A throw, or a name `write` did not fill, leaves nothing behind.
@@ -343,7 +404,7 @@ public enum StagedFiles {
         let fm = FileManager.default
         try Paths.ensure(folder)
         removeLeftovers(in: folder)
-        let staging = folder.appendingPathComponent(".esclop-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let staging = name(beside: folder.appendingPathComponent("pages"))
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }
         let staged = names.map { staging.appendingPathComponent($0) }

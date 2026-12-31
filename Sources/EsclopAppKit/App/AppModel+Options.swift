@@ -176,8 +176,7 @@ extension AppModel {
         let fm = FileManager.default
         // What the person agreed to replace in the panel.
         let there = Occupant(target)
-        let staging = target.deletingLastPathComponent()
-            .appendingPathComponent(".\(target.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        let staging = StagedFiles.name(beside: target)
         try fm.copyItem(at: file, to: staging)
         do {
             try there.replace(with: staging)
@@ -407,7 +406,7 @@ extension AppModel {
         job.request.showResultUI = true
         // The file the card shows now, not one put back before the job starts.
         let file = card.shownFile
-        if sendsFiles(job), let version = FileVersion(file) { job.request.askedVersions = [file.path: version] }
+        if sendsFiles(job) { job.request.askedVersions = [file.path: .asked(file)] }
         Task { await run(job) }
     }
 }

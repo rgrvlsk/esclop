@@ -137,7 +137,7 @@ public struct EsclopEngine: OptimisationEngine {
         guard let produced = try? await ImageEngine(env: env).process(url, plan: plan, work: work, progress: .none),
               OutputFormat.of(url: produced.url) == OutputFormat.of(url: url), fileSize(produced.url) < fileSize(url)
         else { return image }
-        let staging = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        let staging = StagedFiles.name(beside: url)
         do {
             try FileManager.default.moveItem(at: produced.url, to: staging)
             return MadeFile(url: url, version: try Occupant(url, known: read).replace(with: staging))
@@ -479,8 +479,7 @@ public struct EsclopEngine: OptimisationEngine {
                 let original = request.pipelineInput?.original(at: destination) ?? destination
                 let overInput = request.pipelineInput.map { isSameName($0.url, destination) } == true
                 let overwritten = there.version == nil ? nil : try env.backups.backUp(original, requestID: request.id)
-                let staging = destination.deletingLastPathComponent()
-                    .appendingPathComponent(".\(destination.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+                let staging = StagedFiles.name(beside: destination)
                 do {
                     try fm.copyItem(at: source, to: staging)
                     try read?.checkStillThere(source)

@@ -84,7 +84,7 @@ public struct PDFPageTools: Sendable {
     func write(_ document: PDFDocument, to output: Occupant, replacing source: URL, read: FileVersion?) throws -> FileVersion? {
         let folder = output.url.deletingLastPathComponent()
         try Paths.ensure(folder)
-        let staging = folder.appendingPathComponent(".\(output.url.lastPathComponent).esclop-\(UUID().uuidString.prefix(8))")
+        let staging = StagedFiles.name(beside: output.url)
         do {
             guard document.write(to: staging) else { throw EsclopError.other("Cannot write \(output.url.path)") }
             if output.url.standardizedFileURL == source.standardizedFileURL { try read?.checkStillThere(source) }
